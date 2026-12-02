@@ -1,9 +1,9 @@
 {
   "run": {
-    "instructions_executed": 209691383434,
+    "instructions_executed": 210129212945,
     "stopped_at": null,
-    "log_sha256": "e9538e83fcaad1ffeb5f484a5cf6d7a7316b6c254c40fa8d3919aa3a91e313bc",
-    "archive": "20261202-124820-404b5051ee",
+    "log_sha256": "9ce32d58d7a317af5afe12fe662d27eba1841751635c0123985a04d8bece62da",
+    "archive": "20261202-153111-101792be0c",
     "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
     "live_exe_sha256": "6fe9963b7e987b47f2148ecdefa2f4f2affbd56ef3a81822599f51120358f86b",
     "lifted_dll_sha256": "5d79e67892ef3a497fe426e71fa87ee92e578f4667bba294e6088e998c07ae9b",
@@ -19,7 +19,7 @@
     ],
     "client_area": "3840x2160",
     "compat_layer": "none",
-    "source_commit": "404b5051ee323c60a8a0ac72549449e31af5c6cf",
+    "source_commit": "101792be0cf81bfe83cf8d2acf96fd13ff16564e",
     "source_changed": false
   },
   "rungs": [
@@ -31,7 +31,7 @@
       "reached": true,
       "evidence": "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
       "compared": true,
-      "comparison": "compare_orig.py: 10,916 import calls against the original's 10,916, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
+      "comparison": "compare_orig.py: 10,922 import calls against the original's 10,922, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
     },
     {
       "id": "entry_point",
@@ -41,7 +41,7 @@
       "reached": true,
       "evidence": "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
       "compared": true,
-      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,257 import calls against the original's 61,257, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
+      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,263 import calls against the original's 61,263, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
     },
     {
       "id": "vfs",
@@ -49,7 +49,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (21565ms delta, 21594ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (22215ms delta, 22245ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": true,
       "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same"
     },
@@ -89,7 +89,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 416 times",
+      "evidence": "IDXGISwapChain#8 called 415 times",
       "compared": false,
       "comparison": "compare_d3d.py on the watched records through the first \"IDXGISwapChain::Present(\" line: 260 lines of the lifted run against the original's 267, threads that differ: 1; thread 1 is the same for 75 calls, then original: create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true) | lifted: create Texture2D(pID3D11Resource=* pIDXGISurface=* pID3D11Device=* Dimension=3 Usage=0 Width=2560 Height=1440 Depth=1 MipLevels=1 ArraySize=1 Format=28 SampleCount=1 SampleQuality=0 BindFlags=32 CPUAccessFlags=0 MiscFlags=8 StructureByteStride=0 hKMResource=h hUMResource=* UMResourceMiscFlags=8)"
     },
@@ -99,7 +99,7 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 101seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 104seconds",
       "compared": true,
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)"
     },
@@ -109,7 +109,7 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 211.876 s, thread 29660",
+      "evidence": "REACHED: guest address 1018583f, first at 217.350 s, thread 30120",
       "compared": true,
       "comparison": "battle_ticks.py compare of the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick), SHA-256 9371485c6b4c1aca...: 388 ticks logged on both sides (original 388, lifted 388), 388 identical (5,738 entries), tick 0 identical; the conflict phase (MANAGER::set_battle_phase 7) at tick 276 on both; no replay desync"
     }
