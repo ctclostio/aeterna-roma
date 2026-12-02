@@ -1003,7 +1003,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`); 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 1,050: 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`), 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv`; and 293 start-up rows (291 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); on unless live.exe is given `--native 0`, which hands every call to the lifted function |
 
@@ -1110,6 +1110,26 @@ trial tier does):
   established.
 - `ledger` took the extra batches of the run of "Directed search": `live_extra_ledger.tsv` and
   `live_extra_trials.tsv` came out byte for byte as that run's with the 7 `hot` forms above.
+
+Results of 2026-12-02, with the 293 start-up rows (`hot_list.py --profile
+port/lifted_live/startup_windows/start_to_first_frame.tsv --share 0.00005 --extra`: the cold functions with at least
+0.005% of the main thread's or all threads' lifted cycles from `live.exe`'s start to the game's TIME TO FIRST FRAME line
+in lane q-startup's profiled menu run P; 291 inventory and 2 extra functions, holding 4.8% of the main thread's lifted
+cycles there, where every cold form together ran 4.22 s of the main thread's 109.4 s):
+
+- `hot`, all 1,050 in 42 batches (5 min 42 s, 16 workers): all verified in their `/O2` form, none mismatching: 16,373
+  comparable first trials, all matching; 187,538 of 227,774 instructions reached, 622 functions in full; 936 exact,
+  114 without their atomic forms. All 1,050 reach what their `/Od` row reaches. The new rows: 4,589 trials, 55,880 of
+  67,768 instructions, 190 in full, 248 exact and 45 without atomic forms. Four earlier rows came out with other trial
+  counts, all still verified: `0x101145e0`, `0x1158e490` and `0x115f28a0` 15 (16), `0x113f6170` 11 (16); `0x1158e490`
+  now reaches 150 instructions, what its `/Od` row reaches (165 in the run above).
+- `ledger`: in `live_extra_ledger.tsv` only the `live_form` of the 2 extra functions changed (`10e85b80` same, `10eae990`
+  atomic, both now `hot`).
+- Measured (lane q-startup, 2026-12-02, exclusive menu runs to the game's TIME TO FIRST FRAME line, interleaved with
+  the build before, each on a fresh profile holding only `gfx_fullscreen false;`, `--dpi-aware 0`, client area
+  2560x1440, the display mode the same at the start and the end, no `cl.exe` or `link.exe` on the machine during
+  them): 108.98 s and 109.11 s against 110.43 s for the build before (its other run, 112.35 s, had a compile in its
+  first 13 s); 1.4 s less. The Pydna replay is 388 of 388 ticks identical with it.
 
 ### What a profiled run executes
 
