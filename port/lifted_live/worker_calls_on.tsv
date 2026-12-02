@@ -1,0 +1,52 @@
+# worker_profile.py calls generated/lifted/q_worker/c_on/trace.tsv: ticks 280-387, 107 model ticks; W ms n 107, median 78.9, p10 75.9, p90 86.7, min 68.6, max 149.4
+# calls: site, target, vtable, calls a model tick, processor ms a model tick (call to return, the thread's cycles), us a call (median of cycles), wall ms a model tick
+calls	vfn 8 at 0x101b6240	103ec120	1176e490	4428.0	28.297	4.90	28.911
+calls	vfn 0xc at 0x101b63aa	103a1990	1176e490	4428.0	10.340	2.00	10.713
+calls	vfn 8 at 0x101b6240	105f8100	11786d1c	1029.0	7.260	5.10	7.588
+calls	vfn 0xc at 0x101b63aa	1059e630	11786d1c	1029.0	5.338	3.70	5.656
+calls	vfn 8 at 0x101b6240	10318250	11762c60	41.0	0.374	7.60	0.376
+calls	vfn 8 at 0x101b6240	103ec120	11768f8c	48.0	0.372	6.20	0.377
+calls	vfn 8 at 0x101b6240	103ec120	11769a1c	31.0	0.219	5.90	0.223
+calls	vfn 0xc at 0x101b63aa	102e7870	11762c60	41.0	0.118	2.10	0.124
+calls	vfn 0xc at 0x101b63aa	103a1990	11768f8c	48.0	0.111	1.80	0.123
+calls	vfn 8 at 0x101b6240	103192c0	117627f0	13.0	0.098	4.20	0.100
+calls	vfn 0xc at 0x101b63aa	103a1990	11769a1c	31.0	0.094	2.30	0.094
+calls	vfn 8 at 0x101b6240	103ec120	11768c84	2.0	0.090	56.00	0.098
+calls	vfn 0xc at 0x101b63aa	103a1990	117627f0	13.0	0.041	2.60	0.045
+calls	vfn 0xc at 0x101b63aa	103a1990	11768c84	2.0	0.009	4.95	0.009
+# pool: probe (par_*_n: N, eax at the lea of 2N+2; par_*_chunks: the chunk count 0x101a16b0 gave, ebx), the thread that hit it (worker: a thread while it ran a model tick or another; main; other), inside or between the model ticks, hits, values (value: hits)
+pool	par_a_chunks	worker	in a model tick	107 hits	values {57: 107}
+pool	par_a_n	worker	in a model tick	107 hits	values {23: 107}
+pool	par_b_chunks	worker	in a model tick	107 hits	values {0: 107}
+pool	par_b_n	worker	in a model tick	107 hits	values {23: 107}
+# chunks: thread (all: summed), own (the thread running that model tick) or other, the chunks of 0x1012eac0's body (0x10185a20 calling 0x1015e3f0) begun inside a model tick, a model tick, and their processor ms a model tick
+chunks	all	own	2.52 chunks a model tick	1.091 processor ms a model tick
+chunks	all	other	54.48 chunks a model tick	24.080 processor ms a model tick
+chunks	23620	other	2.79 chunks a model tick	1.150 processor ms a model tick
+chunks	27900	other	2.75 chunks a model tick	1.158 processor ms a model tick
+chunks	31672	other	2.71 chunks a model tick	1.125 processor ms a model tick
+chunks	31060	other	2.70 chunks a model tick	1.185 processor ms a model tick
+chunks	30580	other	2.69 chunks a model tick	1.148 processor ms a model tick
+chunks	30292	other	2.68 chunks a model tick	1.045 processor ms a model tick
+chunks	10992	other	2.54 chunks a model tick	1.069 processor ms a model tick
+chunks	21336	other	2.50 chunks a model tick	1.095 processor ms a model tick
+chunks	21768	other	2.37 chunks a model tick	1.091 processor ms a model tick
+chunks	31512	other	2.28 chunks a model tick	1.044 processor ms a model tick
+chunks	27776	other	2.28 chunks a model tick	1.036 processor ms a model tick
+chunks	20476	other	2.28 chunks a model tick	1.056 processor ms a model tick
+chunks	31464	other	2.23 chunks a model tick	1.023 processor ms a model tick
+chunks	27288	other	2.23 chunks a model tick	1.019 processor ms a model tick
+chunks	30664	other	2.21 chunks a model tick	1.009 processor ms a model tick
+chunks	16660	other	2.17 chunks a model tick	0.788 processor ms a model tick
+chunks	25992	other	2.15 chunks a model tick	0.999 processor ms a model tick
+chunks	25580	own	2.12 chunks a model tick	0.921 processor ms a model tick
+chunks	30788	other	2.09 chunks a model tick	0.966 processor ms a model tick
+chunks	14224	other	2.08 chunks a model tick	0.992 processor ms a model tick
+chunks	26512	other	2.08 chunks a model tick	0.965 processor ms a model tick
+chunks	16596	other	2.08 chunks a model tick	1.009 processor ms a model tick
+chunks	28360	other	2.08 chunks a model tick	1.002 processor ms a model tick
+chunks	23592	other	2.05 chunks a model tick	0.938 processor ms a model tick
+chunks	25580	other	0.43 chunks a model tick	0.167 processor ms a model tick
+chunks	30292	own	0.20 chunks a model tick	0.089 processor ms a model tick
+chunks	23620	own	0.10 chunks a model tick	0.041 processor ms a model tick
+chunks	10992	own	0.10 chunks a model tick	0.039 processor ms a model tick

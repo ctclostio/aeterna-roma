@@ -8,6 +8,7 @@ live.exe's ptrace_write prints (a test input, not a record of a run).
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -151,6 +152,104 @@ class TextTests(unittest.TestCase):
         self.assertEqual(header["cpu_class"], {0: 1, 1: 1, 16: 0, 0x102: 0})
         self.assertEqual(header["cpu_core"], {0: 0, 1: 0, 16: 16, 0x102: 2})
         self.assertEqual([(h.name, h.cycles, h.cpu) for h in hits], [("job_tick", 500, 1), ("job_done", 90500, 16)])
+
+
+# An excerpt in the form tracerpt writes a watched launch's trace (records/original_20261202_010315.etl, decoded): the
+# events' System blocks as they were, their times replaced by test times, and one Direct3D 11 event to be passed over.
+def present(pid: int, tid: int, opcode: int, stamp: str, data: str) -> str:
+    return f"""<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="Microsoft-Windows-DXGI" Guid="{{ca11c036-0102-4a2d-a6ad-f03cfed5d3c9}}" />
+		<EventID>{177 + opcode}</EventID>
+		<Version>0</Version>
+		<Level>0</Level>
+		<Task>80</Task>
+		<Opcode>{opcode}</Opcode>
+		<Keywords>0x4000000000000000</Keywords>
+		<TimeCreated SystemTime="{stamp}" />
+		<Correlation ActivityID="{{00000000-0000-0000-0000-000000000000}}" />
+		<Execution ProcessID="{pid}" ThreadID="{tid}" ProcessorID="0" KernelTime="270" UserTime="1590" />
+		<Channel>Microsoft-Windows-DXGI/Logging</Channel>
+		<Computer />
+	</System>
+	<EventData>
+{data}
+	</EventData>
+	<RenderingInfo Culture="en-US">
+		<Level>Log Always </Level>
+		<Opcode>{"Start" if opcode == 1 else "Stop"} </Opcode>
+		<Task>IDXGISwapChain_Present</Task>
+		<Channel>Microsoft-Windows-DXGI/Logging</Channel>
+	</RenderingInfo>
+</Event>
+"""
+
+
+OTHER = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+	<System>
+		<Provider Name="Microsoft-Windows-Direct3D11" Guid="{db6f6ddb-ac77-4e88-8253-819df9bbf140}" />
+		<EventID>22</EventID>
+		<Version>0</Version>
+		<Level>0</Level>
+		<Task>9</Task>
+		<Opcode>1</Opcode>
+		<Keywords>0x2000000000000002</Keywords>
+		<TimeCreated SystemTime="2026-12-02T01:03:19.000000000-07:00" />
+		<Correlation ActivityID="{00000000-0000-0000-0000-000000000000}" />
+		<Execution ProcessID="5836" ThreadID="3940" ProcessorID="0" KernelTime="210" UserTime="1590" />
+		<Channel>Microsoft-Windows-Direct3D11/PerfTiming</Channel>
+		<Computer />
+	</System>
+	<EventData>
+	</EventData>
+	<RenderingInfo Culture="en-US">
+		<Level>Log Always </Level>
+		<Opcode>Start </Opcode>
+		<Task>KMDDeviceCreate</Task>
+		<Channel>Microsoft-Windows-Direct3D11/PerfTiming</Channel>
+	</RenderingInfo>
+</Event>
+"""
+
+
+class OriginalTests(unittest.TestCase):
+    def test_system_time_to_filetime(self):
+        # 2026-12-02 08:03:19.5 UTC; FILETIME of 1970-01-01 is 116444736000000000
+        utc = 116444736000000000 + 1796198599 * 10_000_000 + 5_000_000
+        self.assertEqual(pace_trace.filetime("2026-12-02T01:03:19.500000000-07:00"), utc)
+        self.assertEqual(pace_trace.filetime("2026-12-02T08:03:19.5Z"), utc)
+        self.assertEqual(pace_trace.filetime("2026-12-02T10:03:19.500000000+02:00"), utc)
+        self.assertEqual(pace_trace.filetime("2026-12-02T01:03:19.0000001-07:00") - pace_trace.filetime("2026-12-02T01:03:19-07:00"), 1)
+
+    def test_presents_and_ticks(self):
+        # four Presents 5 ms apart, each 0.1 ms long; tick logs written 3 ms into the first and the third interval
+        xml = ['<Events>\n', OTHER]
+        for k in range(4):
+            ms = 500 + 5 * k
+            xml.append(present(5836, 3940, 1, f"2026-12-02T01:03:19.{ms:03d}000000-07:00",
+                               '\t\t<Data Name="pThis">0x17AFCED0</Data>\n\t\t<Data Name="SyncInterval">       0</Data>\n'
+                               '\t\t<Data Name="dwFlags">       0</Data>'))
+            xml.append(present(5836, 3940, 2, f"2026-12-02T01:03:19.{ms:03d}100000-07:00", '\t\t<Data Name="m_Ret">       0</Data>'))
+        xml.append('</Events>\n')
+        with tempfile.TemporaryDirectory() as d:
+            trace = Path(d) / "trace.xml"
+            trace.write_text("".join(xml), encoding="utf-8", newline="\n")
+            w = pace_trace.read_watched(trace)
+            ticks = Path(d) / "ticks"
+            ticks.mkdir()
+            base = pace_trace.filetime("2026-12-02T01:03:19.500000000-07:00")
+            for tick, at in ((7, 30_000), (8, 130_000)):  # 100 ns after the first Present's start
+                f = ticks / f"sync_logger_tick_{tick}_replay.txt"
+                f.write_bytes(b"")
+                ns = (base + at - 116444736000000000) * 100
+                os.utime(f, ns=(ns, ns))
+            got = pace_trace.tick_filetimes(ticks)
+        self.assertEqual(w.providers, {"Microsoft-Windows-Direct3D11": 1, "Microsoft-Windows-DXGI": 8})
+        self.assertEqual(w.sync, {5836: {0}})
+        self.assertEqual([(s - base, e - s) for s, e in w.presents[5836]],
+                         [(0, 1000), (50_000, 1000), (100_000, 1000), (150_000, 1000)])
+        self.assertEqual(got, {7: base + 30_000, 8: base + 130_000})
+        self.assertEqual(w.tick_opens, [])
 
 
 if __name__ == "__main__":

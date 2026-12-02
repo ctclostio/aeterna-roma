@@ -5944,8 +5944,12 @@ static void probe_first_hit(lift_ctx *c, uint32_t i) {
  * every Present's QueryPerformanceCounter (g_frame_qpc) to <path> as text (scripts/lift/pace_trace.py reads it), with
  * the time-stamp counter's rate over the run and each logical processor's efficiency class and core
  * (GetSystemCpuSetInformation; on a hybrid processor the performance cores have the higher class). Without the option
- * no hit costs more than its count. A lifted.dll without live_probe_set_each traces nothing. */
+ * no hit costs more than its count. A lifted.dll without live_probe_set_each traces nothing. With --probe-trace-last
+ * N the trace keeps the last N hits instead of the first PTRACE_MAX (a ring: probes hit every tick fill PTRACE_MAX
+ * long before the ticks a run is measured on). */
 #define PTRACE_MAX (1u << 20)
+static uint32_t g_ptrace_cap = PTRACE_MAX;
+static int g_ptrace_ring;
 typedef struct {
     LONG64 qpc;
     ULONG64 cycles;
@@ -5961,8 +5965,11 @@ static void probe_each_hit(lift_ctx *c, uint32_t i) {
     LARGE_INTEGER now;
     PROCESSOR_NUMBER pn;
     LONG k = _InterlockedIncrement(&g_ptrace_n) - 1;
-    if ((uint32_t)k >= PTRACE_MAX) {
-        return;
+    if ((uint32_t)k >= g_ptrace_cap) {
+        if (!g_ptrace_ring) {
+            return;
+        }
+        k = (LONG)((uint32_t)k % g_ptrace_cap);
     }
     QueryPerformanceCounter(&now);
     QueryThreadCycleTime(GetCurrentThread(), &g_ptrace[k].cycles);
@@ -6001,7 +6008,7 @@ static void ptrace_write(void) {
     fprintf(out, "# live.exe --probe-trace: qpc_frequency %lld started_qpc %lld now_qpc %lld now_filetime %llu hits %lu kept %lu "
             "frames %llu tsc_hz %.0f\n", (long long)freq.QuadPart, (long long)g_started.QuadPart, (long long)now.QuadPart,
             ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime, (unsigned long)n,
-            (unsigned long)(n < PTRACE_MAX ? n : PTRACE_MAX), (unsigned long long)frames,
+            (unsigned long)(n < g_ptrace_cap ? n : g_ptrace_cap), (unsigned long long)frames,
             (double)(tsc - g_ptrace_tsc0) * (double)freq.QuadPart / (double)(now.QuadPart - g_ptrace_qpc0.QuadPart));
     {
         ULONG len = 0u, at;
@@ -6031,8 +6038,8 @@ static void ptrace_write(void) {
         free(sets);
     }
     fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\n");
-    for (k = 0u; k < n && k < PTRACE_MAX; ++k) {
-        const ptrace_rec *p = &g_ptrace[k];
+    for (k = g_ptrace_ring && n > g_ptrace_cap ? n - g_ptrace_cap : 0u; k < n && (g_ptrace_ring || k < g_ptrace_cap); ++k) {
+        const ptrace_rec *p = &g_ptrace[k % g_ptrace_cap];
         if (p->qpc == 0) {
             continue; /* a hit still being written as the run ended */
         }
@@ -6049,7 +6056,7 @@ static void ptrace_write(void) {
     }
     fclose(out);
     printf("probe trace:                  %lu hits (%lu kept), %llu Presents written to %s\n", (unsigned long)n,
-           (unsigned long)(n < PTRACE_MAX ? n : PTRACE_MAX), (unsigned long long)frames, g_ptrace_path);
+           (unsigned long)(n < g_ptrace_cap ? n : g_ptrace_cap), (unsigned long long)frames, g_ptrace_path);
 }
 
 static void probes_init(void) {
@@ -6060,7 +6067,7 @@ static void probes_init(void) {
     if (g_ptrace_path[0] != '\0') {
         void (*set_each)(live_probe_fn) = (void (*)(live_probe_fn))GetProcAddress(GetModuleHandleA("lifted.dll"),
                                                                                   "live_probe_set_each");
-        g_ptrace = set_each != NULL ? calloc(PTRACE_MAX, sizeof *g_ptrace) : NULL;
+        g_ptrace = set_each != NULL ? calloc(g_ptrace_cap, sizeof *g_ptrace) : NULL;
         if (g_ptrace == NULL) {
             die(set_each == NULL ? "--probe-trace: this lifted.dll has no live_probe_set_each" : "--probe-trace: out of memory");
         }
@@ -6625,6 +6632,10 @@ int main(int argc, char **argv) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--probe-trace") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_ptrace_path, g_ptrace_path, NULL);
+        } else if (strcmp(argv[i], "--probe-trace-last") == 0) {
+            g_ptrace_cap = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+            g_ptrace_ring = 1;
+            if (g_ptrace_cap == 0u || g_ptrace_cap > (1u << 26)) die("--probe-trace-last: 1 to 67108864 hits");
         } else if (strcmp(argv[i], "--survey") == 0) {
             load_signatures(argv[i + 1]);
         } else if (strcmp(argv[i], "--selftest-reenter") == 0) {
@@ -6687,6 +6698,7 @@ int main(int argc, char **argv) {
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
+            "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
             INP_STOP_USAGE
             INP_USAGE);
     }

@@ -1655,6 +1655,112 @@ the main thread's stand-in makes the worker's tick slower is not established.
 For both to rise with it, R would have to come under about 62 ms, i.e. W
 under about 53 ms.
 
+#### The original's pace, and where the worker's model tick goes (lane q-worker)
+
+The original runs the same rule; it keeps 10 ticks a second with fast frames
+because its frames are short against R. `pace_trace.py original` reads a
+watched run's ETL trace (DXGI `IDXGISwapChain_Present` start and stop, QPC
+times) against that run's tick logs (their file times). Records on disk, the
+original not launched:
+
+| record | Presents/s, Present to Present ms (p10-p90) | inside Present, ms | ticks 280-387, ticks/s | tick to tick, ms (p10-p90) | Presents between tick logs |
+|---|---|---|---|---|---|
+| `runs/20261201_212129` (`original_20261201_220002.etl`, pid 32580, never in front) | 30.00, 33.3 (31.6-35.0) | 27.6 | 10.16 | 100.0 (66.7-133.1) | 3 at 66 of 107 (2: 20, 4: 19, 1: 2) |
+| `runs/20261202_000213` (`original_20261202_010315.etl`, pid 5836, in front 3.05-83.06 s) | 213.44, 4.6 (4.2-5.3) | 0.1 | 10.12 | 100.0 (97.1-102.5) | 18-24 (21-22 most) |
+
+SyncInterval is 0 in both. In the first, a tick log is written 27.9 ms after
+its interval's Present started, just after it returns. Ticks 0-275 ran at 88-97
+a second (start-up). The traces have no Kernel-File events, so a tick's time is
+its log's file time, and they show nothing of the original's worker (no W, no
+pool threads) or of what reached the screen. A watched run would need
+Kernel-File keyword 0x80 (create, event 12, keeping its TimeCreated) or 0x200
+(write) for per-tick times, DxgKrnl for flip and display times, and CPU
+sampling or context switches for the pool threads.
+
+Under the rule the period of a tick is P = F·ceil(R/F) when the game clock does
+not hold it back, so ticks are lost only when that passes 100 ms: with R 74 ms,
+frames between 50 and 74 ms. `whatif.py` (scratch; the rule replayed with fixed
+frame times and a trace's per-tick R, a model, not a measurement):
+
+| R series | F 84.8 | F 62.6 | F 33.3 | F 16.7 | F 4.7 |
+|---|---|---|---|---|---|
+| q_worker def_1 (R median 73.9) | 10.00 | 7.63 | 9.42 | 10.01 | 10.00 |
+| q_worker on_1 (`--native-on 1156d710`, R 85.3) | 7.58 | 7.63 | 9.36 | 9.83 | 10.00 |
+
+At the stand-in's frames (62.6 ms) the default R loses as many ticks as the
+stand-in's R does. The model holds R fixed; R grows with frames a tick (below).
+
+Merged build (lane q-native2 `6e32da1` into q-worker `d886245`, lifted.dll
+`f86d52bd`), profiled Pydna replays under one exclusive hold, interleaved,
+no compiler at any start or end, each 388 of 388 ticks identical to
+`pydna_replay_ebbe18b_20261201_0152`, 0 Presents occluded; ticks 280-387:
+
+| run | stand-ins | ticks/s | Presents/s, ms | frames a tick | W, ms (p10-p90) | R, ms |
+|---|---|---|---|---|---|---|
+| def_1 | default | 10.249 | 11.60, 84.8 | 1 | 64.9 (62.0-72.3) | 73.9 |
+| on_1 | `--native-on 1156d710` | 7.786 | 15.89, 62.6 | 2 | 76.2 (72.5-83.7) | 85.3 |
+| on_2 | `--native-on 1156d710` | 7.902 | 16.34, 61.1 | 2 | 74.0 (69.4-80.5) | 82.9 |
+| def_2 | default | 10.228 | 12.16, 82.8 | 1 | 64.0 (61.5-68.5) | 72.9 |
+
+`worker_profile.py table` splits each samples line of a pool thread by the
+share of its interval inside the model ticks that thread ran (the worker,
+whichever pool thread it was that tick) and inside the others' (the rest of the
+pool). `port/lifted_live/worker_profile.tsv` (def_1 and def_2, 214 model ticks)
+ranks the worker's 58.8 ms of processor time a model tick: lifted /O2 28.5 ms,
+before a wait 14.4, the runner's dispatch loop 5.8, cold /Od 5.2, helpers 4.6;
+`0x103ec120` 2.5, `0x103c0230` 2.5, `0x103886c0` 2.2, `0x10341c30` 1.6 lead.
+`worker_profile_on.tsv` is the same for on_1 and on_2.
+
+The two call sites in `0x101b5d90` (`worker_profile.py calls`, a build with
+its probes: live.exe `6fd7cec3`, lifted.dll `0f48c174`; c_def and c_on, 388 of
+388 ticks identical, 0 occluded) carry most of W. `port/lifted_live/worker_calls.tsv`:
+vfn 8 at `0x101b6240` reaches `0x103ec120` (vtable `0x1176e490`) 4428 times a
+tick, 28.1 ms of processor, 4.6 us a call at the median, and `0x105f8100`
+(`0x11786d1c`) 1029 times, 6.8 ms; vfn 0xc at `0x101b63aa` reaches `0x103a1990`
+(`0x1176e490`) 4428 times, 6.5 ms, and `0x1059e630` (`0x11786d1c`) 1029 times,
+3.6 ms; the other targets add 1.3 ms. That is 46 ms of c_def's W of 69.7 (the
+probes add four hits an entity).
+
+The parallel paths are not where W goes. At all 107 model ticks `0x1012eac0`
+read N = 23 from its pool (`[ecx+0x1c]`), asked `0x101a16b0` for 2N+2 = 48 parts
+and got 57 chunks: 54.3 a tick ran on other pool threads (25.3 ms of processor)
+and 2.7 on the tick's own thread (1.2 ms). `0x1012e5a0` read N = 23 and got 0
+chunks each time. Pool size: N is 23 on this machine (24 cores, 32 logical
+processors); 24 threads ran `0x1012eac0`'s chunks in the model ticks, and 28-29
+threads start at `0x1169b4e1` in these runs. The image names GetSystemInfo,
+GetNativeSystemInfo, GetProcessAffinityMask, GetCurrentProcessorNumber and
+SetThreadAffinityMask, and no GetLogicalProcessorInformation(Ex) or
+GetActiveProcessorCount. live.exe answers GetSystemInfo with at most 32
+processors and the mask's low 32 bits, GetProcessAffinityMask with the low 32
+bits, and CPUID is the host's: what WOW64 gives a 32-bit process on this
+machine, so the original would size its pool the same here (from the shims
+and the import names, not from a run of the original). How 0x10100e50's CPUID
+table becomes 23 was not traced.
+
+Why `1156d710` makes the tick slower (W 64.5 to 75.3 ms over the pairs; c_def
+69.7 to c_on 78.9). With two frames a tick instead of one, the other pool
+threads did 650 ms of processor work a model tick against 354 (`0x11357e10`
+31.6 to 101.3 ms, `0x113e1550` 50.5 to 87.0, `0x11448aa0` 11.6 to 24.7), and
+two things land on the worker:
+
+1. It runs render tasks: `0x11357e10` on the worker in its own model tick, 0.26
+   to 5.60 ms a tick. `0x11357e10` is called from `0x11364fa0`, the run slot of
+   task vtable `0x118a2238`, whose destructor slot (`0x101617e0`) is the one of
+   `0x1012eac0`'s chunk tasks (`0x11750658`, run `0x10185a20`). After queueing
+   its chunks, `0x1012eac0` calls `0x101865d0`, which takes the head of the pool's
+   one queue and runs it until the queue is empty, then waits; a pool thread
+   takes any task (`0x1136edf0` finds the caller among the pool's threads, so
+   the skip flag is 0). Render tasks queued before the chunks run first.
+2. The vfn 0xc targets do more: `0x103a1990` 6.6 to 10.6 ms a tick over the
+   same 4522 calls (median 1.4 to 2.0 us, p90 2.2 to 4.4), `0x1059e630` 3.6 to
+   5.3; vfn 8's `0x103ec120` stays at 28.8 to 29.0. `0x103a1990` calls
+   `0x10341c30` or `0x10340da0`; in the samples, callees of `0x10341c30` that
+   hardly ran by default run with the stand-in (`0x1035d4c0` 0.14 to 1.33 ms,
+   `0x1037c190` 0 to 0.36, `0x1038c3d0` 0 to 0.29) and `0x103d5060` and
+   `0x103d1790` run less. The ticks logged are identical, so the model tick
+   takes other paths on state the tick logs do not hold; which state is not
+   established.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by

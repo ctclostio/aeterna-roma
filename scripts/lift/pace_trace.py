@@ -2,6 +2,10 @@
 
     python scripts/lift/pace_trace.py probes
     python scripts/lift/pace_trace.py report <trace.tsv> [--ticks DIR] [--from-tick N] [--to-tick M]
+    python scripts/lift/pace_trace.py original <records/original_<stamp>.etl> --ticks <runs/<stamp>/ticks> [--from-tick N]
+
+original reads a watched launch of the original game (run_original.py, watch_game.py): each IDXGISwapChain::Present's
+start and return from the monitor's DXGI trace, and each tick log's write time from its file time; the same wall clock.
 
 probes prints the --log-at list of PROBES (build_live.py --log-at "$(python scripts/lift/pace_trace.py probes)");
 report reads the file live.exe --probe-trace wrote in a run of that build (battle_ticks.py run ... --live-args
@@ -345,6 +349,176 @@ def report(args) -> int:
     return 0
 
 
+# ---- the original game's pace, from a watched run's records (run_original.py, watch_game.py) --------------------------
+# The monitor's trace (records/original_<stamp>.etl) is of Microsoft-Windows-DXGI and Microsoft-Windows-Direct3D11 for
+# the watched program, its events stamped from the performance counter (etw_scope.start_session); tracerpt gives each
+# event's time as a local SystemTime with 9 decimals and its offset. IDXGISwapChain::Present is the DXGI task named
+# below (events 178, its start, and 179, its return, in the traces of 2026-12-01/02). Its file opens (Kernel-File
+# event 12) are a separate session whose raw trace the monitor deletes once it has kept the lines without times
+# (watch_game.py), so the tick logs' write times come from their file times in runs/<stamp>/ticks (run_original.py
+# copies them with shutil.copy2, which keeps them), the same wall clock as the trace's (UTC FILETIME).
+PRESENT_TASK = "IDXGISwapChain_Present"
+STAMP = re.compile(r'SystemTime="(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)"')
+FILE_EPOCH = 116444736000000000  # FILETIME of 1970-01-01 UTC
+
+
+def filetime(stamp: str) -> int:
+    """tracerpt's SystemTime ("2026-12-01T22:00:06.545350800-07:00") as a FILETIME: 100 ns since 1601, UTC."""
+    import calendar
+    m = STAMP.search(f'SystemTime="{stamp}"')
+    if not m:
+        raise ValueError(f"not a SystemTime: {stamp}")
+    y, mo, d, h, mi, s, frac, zone = m.groups()
+    secs = calendar.timegm((int(y), int(mo), int(d), int(h), int(mi), int(s)))
+    if zone != "Z":
+        secs -= (1 if zone[0] == "+" else -1) * (int(zone[1:3]) * 3600 + int(zone[4:6]) * 60)
+    return FILE_EPOCH + secs * 10_000_000 + int(((frac or "") + "0000000")[:7])
+
+
+def decoded_events(path: Path):
+    """The events of a trace, one XML element at a time: a .xml tracerpt wrote, or an .etl decoded into a temporary
+    folder (never beside the trace: the records folder is not written)."""
+    import subprocess
+    import tempfile
+    if path.suffix.lower() == ".xml":
+        yield from _xml_events(path)
+        return
+    with tempfile.TemporaryDirectory(prefix="pace_trace_") as tmp:
+        xml = Path(tmp) / "trace.xml"
+        proc = subprocess.run(["tracerpt", str(path), "-o", str(xml), "-of", "XML", "-lr", "-y"], capture_output=True, text=True,
+                              errors="replace")
+        if proc.returncode != 0 or not xml.exists():
+            raise SystemExit(f"tracerpt {path}: {(proc.stdout + proc.stderr).strip()[-400:]}")
+        yield from _xml_events(xml)
+
+
+def _xml_events(xml: Path):
+    part: list[str] = []
+    with open(xml, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if "<Event " in line:
+                part = [line]
+            elif part:
+                part.append(line)
+            if part and "</Event>" in line:
+                yield "".join(part)
+                part = []
+
+
+@dataclass
+class Watched:
+    presents: dict = field(default_factory=dict)  # pid -> [(start, return) FILETIMEs] in order
+    sync: dict = field(default_factory=dict)  # pid -> SyncInterval values seen
+    providers: dict = field(default_factory=dict)  # provider name -> events
+    tick_opens: list = field(default_factory=list)  # (FILETIME, path) of Kernel-File events naming a tick log
+    events: int = 0
+
+
+def read_watched(path: Path) -> Watched:
+    w = Watched()
+    begun: dict[str, int] = {}
+    for ev in decoded_events(path):
+        w.events += 1
+        prov = re.search(r'<Provider Name="([^"]+)"', ev)
+        name = prov.group(1) if prov else "(trace header)"
+        w.providers[name] = w.providers.get(name, 0) + 1
+        stamp = STAMP.search(ev)
+        where = re.search(r'ProcessID="(\d+)" ThreadID="(\d+)"', ev)
+        if not stamp or not where:
+            continue
+        t = filetime(stamp.group(0)[len('SystemTime="'):-1])
+        if name == "Microsoft-Windows-Kernel-File":
+            fname = re.search(r'<Data Name="FileName">([^<]*)</Data>', ev)
+            if fname and "sync_logger_tick_" in fname.group(1):
+                w.tick_opens.append((t, fname.group(1)))
+            continue
+        if name != "Microsoft-Windows-DXGI" or f"<Task>{PRESENT_TASK}</Task>" not in ev:
+            continue
+        op = re.search(r"<Opcode>(\d+)</Opcode>", ev)
+        pid, tid = where.groups()
+        if op and op.group(1) == "1":
+            begun[tid] = t
+            si = re.search(r'<Data Name="SyncInterval">\s*(\d+)</Data>', ev)
+            if si:
+                w.sync.setdefault(int(pid), set()).add(int(si.group(1)))
+        elif op and op.group(1) == "2" and tid in begun:
+            w.presents.setdefault(int(pid), []).append((begun.pop(tid), t))
+    return w
+
+
+def tick_filetimes(ticks: Path) -> dict[int, int]:
+    """Each tick log's file time as a FILETIME (UTC, 100 ns since 1601)."""
+    out = {}
+    for name in os.listdir(ticks):
+        m = TICK_LOG.match(name)
+        if m:
+            out[int(m.group(1))] = os.stat(ticks / name).st_mtime_ns // 100 + FILE_EPOCH
+    return out
+
+
+def original(args) -> int:
+    import bisect
+    import collections
+    w = read_watched(Path(args.trace))
+    print(f"original pace: {args.trace}")
+    print(f"  trace: {w.events} events; " + ", ".join(f"{k} {v}" for k, v in sorted(w.providers.items())))
+    if not w.tick_opens:
+        print("  no Microsoft-Windows-Kernel-File event names a tick log: the tick logs' write times are their file times")
+    if not w.presents:
+        print("  no IDXGISwapChain::Present in the trace")
+        return 1
+    pid = args.pid or max(w.presents, key=lambda p: len(w.presents[p]))
+    pres = w.presents[pid]
+    starts = [s for s, _ in pres]
+    print(f"  process {pid}: {len(pres)} Presents, each with its own time (SyncInterval {sorted(w.sync.get(pid, ()))}), "
+          f"over {(starts[-1] - starts[0]) / 1e7:.1f} s")
+    if not args.ticks:
+        return 0
+    tk = tick_filetimes(Path(args.ticks))
+    lo, hi = args.from_tick, args.to_tick if args.to_tick is not None else max(tk)
+    if lo not in tk or hi not in tk or hi <= lo:
+        raise SystemExit(f"ticks {lo}-{hi}: not both in {args.ticks}")
+    span = (tk[hi] - tk[lo]) / 1e7
+    gaps = [(tk[k] - tk[k - 1]) / 1e4 for k in range(lo + 1, hi + 1) if k in tk and k - 1 in tk]
+    per = [bisect.bisect(starts, tk[k]) - bisect.bisect(starts, tk[k - 1]) for k in range(lo + 1, hi + 1) if k in tk and k - 1 in tk]
+    print(f"  tick logs: {len(tk)} in {args.ticks} (ticks {min(tk)}-{max(tk)}), ticks {min(tk)}-{max(tk)} over "
+          f"{(tk[max(tk)] - tk[min(tk)]) / 1e7:.2f} s")
+    print(f"  ticks {lo}-{hi}: {hi - lo} ticks in {span:.3f} s: {(hi - lo) / span:.2f} ticks a second")
+    print(f"    tick to tick, ms: {spread(gaps)}")
+    print(f"    Presents from one tick log to the next: {', '.join(f'{k} x{v}' for k, v in sorted(collections.Counter(per).items()))}")
+    i, j = bisect.bisect_left(starts, tk[lo]), bisect.bisect_right(starts, tk[hi])
+    win = pres[i:j]
+    if len(win) < 2:
+        print("    the trace has no Presents over these ticks")
+        return 0
+    frame = [(win[k][0] - win[k - 1][0]) / 1e4 for k in range(1, len(win))]
+    inside = [(e - s) / 1e4 for s, e in win]
+    outside = [(win[k][0] - win[k - 1][1]) / 1e4 for k in range(1, len(win))]
+    print(f"  Presents over the same span: {len(win)}, {len(win) / span:.2f} a second")
+    print(f"    Present to Present, ms: {spread(frame)}")
+    print(f"    inside Present (its start to its return), ms: {spread(inside)}")
+    print(f"    from a Present's return to the next Present, ms: {spread(outside)}")
+    holding, at = set(), []
+    for k in range(lo, hi + 1):
+        n = bisect.bisect(starts, tk[k])
+        if 0 < n < len(starts):
+            holding.add(n)
+            at.append((tk[k] - starts[n - 1]) / 1e4)
+    with_tick = [(starts[n] - starts[n - 1]) / 1e4 for n in sorted(holding)]
+    others = [(starts[n] - starts[n - 1]) / 1e4 for n in range(i + 1, j) if n not in holding]
+    print(f"    the Present-to-Present interval holding a tick log's write, ms: {spread(with_tick)}")
+    print(f"    the other intervals, ms: {spread(others)}")
+    print(f"    a tick log's write after its interval's Present started, ms: {spread(at)}")
+    if args.list:
+        print("\n  tick  ms_from_first   gap  presents")
+        for k in range(lo, hi + 1):
+            if k in tk:
+                g = "" if k == lo or k - 1 not in tk else f"{(tk[k] - tk[k - 1]) / 1e4:6.1f}"
+                p = "" if k == lo or k - 1 not in tk else bisect.bisect(starts, tk[k]) - bisect.bisect(starts, tk[k - 1])
+                print(f"  {k:4d} {(tk[k] - tk[lo]) / 1e4:13.1f} {g:>6} {p:>5}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -355,10 +529,19 @@ def main(argv=None) -> int:
     r.add_argument("--from-tick", type=int, default=280)
     r.add_argument("--to-tick", type=int)
     r.add_argument("--list", action="store_true", help="one line per tick")
+    o = sub.add_parser("original", help="the original game's pace, from a watched run's trace and its tick logs")
+    o.add_argument("trace", help="records/original_<stamp>.etl (decoded by tracerpt) or the .xml tracerpt wrote of it")
+    o.add_argument("--ticks", help="the run's runs/<stamp>/ticks folder (tick log file times)")
+    o.add_argument("--pid", type=int, help="the watched process (default: the one with the most Presents)")
+    o.add_argument("--from-tick", type=int, default=280)
+    o.add_argument("--to-tick", type=int)
+    o.add_argument("--list", action="store_true", help="one line per tick")
     args = ap.parse_args(argv)
     if args.cmd == "probes":
         print(",".join(f"{a:08x}" for a in PROBES))
         return 0
+    if args.cmd == "original":
+        return original(args)
     return report(args)
 
 
