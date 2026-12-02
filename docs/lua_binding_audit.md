@@ -528,13 +528,40 @@ The math library's functions (`math.sin` calls `libm_sse2` `sinf` `0x1169b6ce`, 
 the host's here, which is not established to match either.
 
 **Build and test.** `python scripts/lift/build_lua.py` copies the sources to `generated/lua_native/src` with that
-`luaconf.h` in place, compiles them for x64 (`/O2`, no warnings at `/W3`) into `generated/lua_native/lua51img.lib`,
+`luaconf.h` in place, compiles them for x64 (`/W3 /O2`, 46 warnings: below) into `generated/lua_native/lua51img.lib`,
 and runs `port/lua_native/test_lua_native.c`: 20 checks, 0 failed on 2026-12-02. They are facts of the image or of
 C's float: `lua_ident` is the image's; `lua_Number` and `lua_Integer` are 4 bytes; `short_src` is 255 bytes; the
 string table starts at `0x800`; `lua_checkstack` allows `0x800` slots and not `0x801`; `lua_dump`'s header is the
 image's `luaU_header` (`1b 4c 75 61 51 00 01 04 04 04 04 00`) but for `size_t`, 8 here; `1/3` is the float quotient
 and prints as `%.14g` of it; `16777217` reads as `16777216`; `%` floors; `lua_tointeger` truncates and gives
 `0x80000000` for `3e9`; `pcall` and `lua_pcall` catch errors; `string.format`'s bad-option message is 5.1's.
+
+**Warnings.** The build is not free of warnings. An earlier version of this section, and commit 2fe9995's message,
+said it was; `build_lua.py` then discarded cl's output, so nothing had checked that. It now prints every warning cl,
+lib and link give, then a count by code. On 2026-12-02, cl at `/W3` gives 46 warnings in the library's 29 sources
+and none in `luaimg_host.c` or `test_lua_native.c`; lib and link give none. All 46 are in the release's unedited
+sources:
+
+| Code | Count | Conversion | Where |
+|---|---:|---|---|
+| C4244 | 32 | double to `lua_Number` (float) | lmathlib.c (27 lines: the math functions return double, for example `sin` at line 32), lcode.c(644) and lvm.c(325, 486) (`luai_nummod`'s double `floor`), lobject.c(92) (`lua_str2number`, the text-to-number hook, returns double), loslib.c(189) (`difftime`) |
+| C4305 | 1 | double constant to `lua_Number` | lmathlib.c(253) (`PI`) |
+| C4244 | 1 | int to `lua_Number` | lbaselib.c(212) (`collectgarbage`'s result) |
+| C4244, C4267 | 5 + 1 + 3 | `__int64`, `ptrdiff_t`, `size_t` to `lua_Integer` (int) | lstrlib.c(477, 506, 523, 524, 562), (109), (31, 507, 651) |
+| C4334 | 3 | a 32-bit shift widened to 64 bits | lgc.c(288), ltable.c(323, 376) |
+
+- The 35 conversions to `lua_Number` come from the image's float `lua_Number` in sources written for double; C
+  rounds to float where the code assigns or passes the value. They mark where a native result can differ from the
+  image's if the image computed at another precision there. For example, the image's `math.sin` calls `sinf`
+  (above), while lmathlib.c(32) calls `sin` in double and rounds. Whether each one matches is **not established**:
+  this is the math-library and CRT question above. The binding's trace compare (section 12, step 7) checks them.
+- The 9 conversions to `lua_Integer` narrow x64's 64-bit sizes and pointer differences to the image's 32-bit
+  `lua_Integer`. In the image, `size_t` and `ptrdiff_t` are 32 bits, so nothing is narrowed there. A length or
+  offset below 2^31 converts exactly.
+- The 3 shifts are `twoto(lsizenode)` (`1<<x` in int, lobject.h:359-360). `lsizenode` is set only at
+  ltable.c:292, after `setnodevector` raises "table overflow" for more than `MAXBITS` bits, and at ltable.c:366
+  (0). `MAXBITS` is 26 when `int` has 32 bits (ltable.c:39-43). So the shift is at most `1<<26`, and it never
+  overflows before it is widened.
 
 Consequence of the header: a native Lua cannot load the image's precompiled chunks (`ui\coreutils.luac`, section 5)
 without converting their 4-byte `size_t` fields; whether the engine loads any is still open.
@@ -584,7 +611,9 @@ at all; step 7 measures it.
    nothing changes, and `run()` is untouched. Every lifted call to an entry leaves through the dispatch loop (for
    example `c->eip = 0x10f44b80u; goto leave` for the call at `0x101c61cf`, `batch_f013.c`). No lifted form calls a
    Lua entry's function directly (checked in `generated/lifted/live/core` on 2026-12-02), so the table is the one
-   place to intercept.
+   place to intercept. `lua51img.lib` keeps `build_lua.py`'s flags. Its sources are the release's, unedited, and
+   give 46 warnings at `/W3` (section 11), so it cannot build with the runner's `/W4 /WX`. `lua_bind.c` builds with
+   them.
 2. **Adapters,** generated from section 3's table (entry, name, tags) and `lua.h`'s prototypes, not written by hand
    one by one. An adapter reads the cdecl arguments at guest ESP+4, calls the native function, sets EAX, and pops the
    return address into eip. By tag:

@@ -14,15 +14,20 @@ pow and the error longjmp. The library leaves them undefined; luaimg_host.c defi
 the test (port/lua_native/test_lua_native.c), and a binding in the live runner can define them with the image's own.
 
 Compiled as C (the image's OP_MOD floors in double after a float divide, 0x10f4c946-0x10f4c99f: C's floor, not
-C++'s float overload), x64, /O2, without the interpreter and compiler programs (lua.c, luac.c, print.c).
+C++'s float overload), x64, /W3 /O2, without the interpreter and compiler programs (lua.c, luac.c, print.c).
 Output: generated/lua_native/ (src/, obj/, lua51img.lib, luaimg_host.obj, test_lua_native.exe). Exit 0 when the
 sources match SOURCE.json and the test passes.
+
+Warnings are not errors here (the release's sources are not edited), but they are not hidden either: every warning
+cl, lib and link give is printed as the tool gives it, then a count by warning code for the library and for the test.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +42,21 @@ PORT = ROOT / "port" / "lua_native"
 OUT = ROOT / "generated" / "lua_native"
 PROGRAMS = ("lua.c", "luac.c", "print.c")  # the release's stand-alone programs, not the library
 CFLAGS = ["/nologo", "/std:c17", "/TC", "/W3", "/O2", "/Z7", "/guard:cf-", "/GS-", "/D_CRT_SECURE_NO_WARNINGS"]
+# A compiler or linker warning line: "<file>(<line>[,<column>]): warning C<code>: <text>" from cl,
+# "<where> : warning LNK<code>: <text>" from link or lib.
+WARNING = re.compile(r"^(?P<where>.*?)\s*:\s*warning (?P<code>(?:C|LNK)\d+)\s*:\s*(?P<text>.*)$")
+
+
+def warnings_of(output: str) -> list[str]:
+    """The warning lines of a cl, link or lib output, in its order, one per warning as the tool reports it."""
+    return [line.strip() for line in output.splitlines() if WARNING.match(line.strip())]
+
+
+def warning_counts(warnings: list[str]) -> str:
+    """'<n> warning(s)' with the count of each code, for example '46 warnings (C4244 x45, C4334 x1)'."""
+    codes = collections.Counter(WARNING.match(w).group("code") for w in warnings)
+    detail = ", ".join(f"{code} x{n}" for code, n in sorted(codes.items()))
+    return f"{len(warnings)} warning{'' if len(warnings) == 1 else 's'}" + (f" ({detail})" if detail else "")
 
 
 def check_sources() -> list[str]:
@@ -56,8 +76,9 @@ def check_sources() -> list[str]:
     return problems
 
 
-def build() -> Path:
-    """Copies the sources with the image's luaconf.h, compiles them and makes the library. Returns its path."""
+def build() -> tuple[Path, list[str]]:
+    """Copies the sources with the image's luaconf.h, compiles them and makes the library. Returns its path and
+    the warnings of cl and lib."""
     src, obj = OUT / "src", OUT / "obj"
     shutil.rmtree(src, ignore_errors=True)
     shutil.rmtree(obj, ignore_errors=True)
@@ -69,20 +90,24 @@ def build() -> Path:
     shutil.copyfile(PORT / "luaconf.h", src / "luaconf.h")
     shutil.copyfile(PORT / "luaimg.h", src / "luaimg.h")
     sources = sorted(str(p) for p in src.glob("*.c"))
-    run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/Fo{obj}\\", *sources], cwd=OUT)
+    warnings = warnings_of(run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/Fo{obj}\\", *sources], cwd=OUT))
     lib = OUT / "lua51img.lib"
-    run_tool(["lib", "/nologo", "/Brepro", f"/OUT:{lib}", *sorted(str(p) for p in obj.glob("*.obj"))], cwd=OUT)
-    return lib
+    warnings += warnings_of(run_tool(["lib", "/nologo", "/Brepro", f"/OUT:{lib}", *sorted(str(p) for p in obj.glob("*.obj"))],
+                                     cwd=OUT))
+    return lib, warnings
 
 
-def build_test(lib: Path) -> Path:
+def build_test(lib: Path) -> tuple[Path, list[str]]:
+    """Compiles the hooks and the test and links them with the library. Returns the test's path and the warnings of
+    cl and link."""
     src = OUT / "src"
     host = OUT / "luaimg_host.obj"
-    run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/Fo{host}", str(PORT / "luaimg_host.c")], cwd=OUT)
+    warnings = warnings_of(run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/Fo{host}", str(PORT / "luaimg_host.c")], cwd=OUT))
     exe = OUT / "test_lua_native.exe"
-    run_tool(["cl", *CFLAGS, f"/I{src}", f"/Fo{OUT / 'test_lua_native.obj'}", f"/Fe{exe}", str(PORT / "test_lua_native.c"),
-              "/link", "/INCREMENTAL:NO", str(lib), str(host)], cwd=OUT)
-    return exe
+    warnings += warnings_of(run_tool(["cl", *CFLAGS, f"/I{src}", f"/Fo{OUT / 'test_lua_native.obj'}", f"/Fe{exe}",
+                                      str(PORT / "test_lua_native.c"), "/link", "/INCREMENTAL:NO", str(lib), str(host)],
+                                     cwd=OUT))
+    return exe, warnings
 
 
 def main(argv=None) -> int:
@@ -99,11 +124,15 @@ def main(argv=None) -> int:
     if args.check:
         return 0
     try:
-        lib = build()
-        exe = build_test(lib)
+        lib, lib_warnings = build()
+        exe, test_warnings = build_test(lib)
     except BuildError as error:
         print(str(error)[-4000:], file=sys.stderr)
         return 1
+    for warning in lib_warnings + test_warnings:
+        print(warning)
+    print(f"/W3: {warning_counts(lib_warnings)} in the library's {len(list((OUT / 'src').glob('*.c')))} sources, "
+          f"{warning_counts(test_warnings)} in luaimg_host.c and test_lua_native.c")
     print(f"{lib} ({lib.stat().st_size} bytes)")
     result = subprocess.run([str(exe)], cwd=OUT, capture_output=True, text=True, timeout=60)
     print(result.stdout.rstrip())

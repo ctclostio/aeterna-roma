@@ -40,6 +40,19 @@ class BuildLuaTest(unittest.TestCase):
                 self.assertTrue("image:" in text or "port/lua_native/luaconf.h" in text or '#include "luaimg.h"' in text
                                 or not "".join(added).strip(), text)
 
+    def test_warnings_are_counted(self) -> None:
+        """build_lua.py keeps the warnings of cl, lib and link and leaves out the rest of their output. The outputs are
+        the tools' own, from runs on 2026-12-02: cl with build_lua.CFLAGS on the build's lgc.c and lapi.c, and lib
+        given an unknown option."""
+        cl = ("lgc.c\nX:\\Sandbox\\aeterna-q-lua\\generated\\lua_native\\src\\lgc.c(288): warning C4334: '<<': result of "
+              "32-bit shift implicitly converted to 64 bits (was 64-bit shift intended?)\nlapi.c\nGenerating Code...\n")
+        lib = "LINK : warning LNK4044: unrecognized option '/FOO'; ignored\n"
+        warnings = build_lua.warnings_of(cl) + build_lua.warnings_of(lib)
+        self.assertEqual(warnings, [cl.splitlines()[1], lib.strip()])
+        self.assertEqual(build_lua.warning_counts(warnings), "2 warnings (C4334 x1, LNK4044 x1)")
+        self.assertEqual(build_lua.warning_counts(build_lua.warnings_of(cl)), "1 warning (C4334 x1)")
+        self.assertEqual(build_lua.warning_counts([]), "0 warnings")
+
 
 if __name__ == "__main__":
     unittest.main()
