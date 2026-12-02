@@ -13,8 +13,9 @@ runs listed in "Where the numbers come from" at the end.
   function. M4 made three functions in four days (2026-11-28 to 2026-12-01); at that rate 77,000 would take
   about 280 years.
 - **Raised route (this prototype).** It is mechanical: no hand-written lines per function, and at most 0.02 s to
-  lift and raise each one. Across ten pilots it was bit-exact with the lifted function on 199,752 randomised calls
-  and 22,504 recorded calls.
+  lift and raise each one. Across ten pilots it was bit-exact with the lifted function on 199,745 randomised calls
+  and 45,008 recorded calls. That holds in the harness, where every guest page is read/write; faults that come
+  from the guest's page protections in `live.exe` are not covered yet (risk 4).
   - With the flags kept exact, its median speedup per function over the lifted /O2 code is 1.10 to 4.33 across
     the ten pilots; the middle two pilots are 1.31 and 1.34.
   - On the recorded calls of the two M4 functions it is 2.45 to 2.46 and 4.69 to 4.73 times as fast, against the
@@ -66,15 +67,16 @@ statement mechanically.
 | guest registers `c->r[0..7]` | C locals `eax`..`edi`. They are loaded from `c` at the entry and at each return address of the function's calls, and stored back at every exit. |
 | status flags `c->cf`..`c->of` | A local `rz_flags fl`, written by copies of the `fast_inc/lift_rt.h` helpers (`raised_rt.h`), so the compiler can drop a flag nothing reads. |
 | `LIFT_I` (step count, budget check, `c->eip`, coverage byte) | Dropped. |
-| guest memory accesses | Every byte an instruction may touch is checked first: the page is mapped, the range does not wrap, and 16-byte operands are aligned. Then the instruction accesses memory directly at the identity address. A failed check hands the instruction back: state to `c`, `c->eip` set, the lifted function runs from there and takes the fault itself. |
+| guest memory accesses | Every byte an instruction may touch is checked first: the page is mapped (`c->pt`), the range does not wrap, and a 16-byte operand is aligned where the lifter requires it (every instruction but `ops/thunks.py`'s `UNALIGNED_OK`, such as `movups`). Then the instruction accesses memory directly at the identity address. A failed check hands the instruction back: state to `c`, `c->eip` set, the lifted function runs from there and takes the fault itself. The check sees whether a page is mapped, not its protection (risk 4). |
 | calls, returns, indirect jumps | Unchanged protocol: push, store, `lift_leave`. A return re-enters the raised function through a switch on `c->eip`. A computed jump inside the function goes through a local switch. |
-| XMM, x87, MXCSR | Unchanged: `c->xmm` through `live_sse.h`, x87 through the lifter's thunks. A function with x87 or SSE code runs raised only while every FP exception is masked and none is pending. This is checked at the entry, at each resume point and after any load of the control word or MXCSR; otherwise the lifted function runs. |
+| XMM, x87, MXCSR | Unchanged: `c->xmm` through `live_sse.h`, x87 through the lifter's thunks. A function with x87, MMX or SSE code runs raised only while every FP exception is masked and none is pending. This is checked at the entry, at each resume point and after any load of the control word or MXCSR; otherwise the lifted function runs. What counts as such code (`raiser.is_fp`): an x87 or `cvt*` mnemonic, an x87/MMX/XMM register operand, capstone's x87 and SIMD groups, or a lifted statement that runs a host FP or SIMD instruction or thunk. The groups take the conversions from memory that name no XMM register (`cvttss2si r32, m32` and the like), which the first version missed (section 3). |
 | anything else (string instructions, LOCK forms, `lift_rt.c`'s out-of-line helpers such as DIV or rotates, x87 environment images, inlined leaves) | Handed back unconditionally at that instruction. |
 
 There are two variants:
 
-- `--flags exact` (the default) stores all six flags at a hand-back. A run that faults therefore leaves `c` exactly
-  as the lifted function would.
+- `--flags exact` (the default) stores all six flags at a hand-back. A run that faults on an unmapped page therefore
+  leaves `c` exactly as the lifted function would. That is all the harness can show: it maps every guest page
+  read/write. `live.exe` also faults on pages the guest has protected, which the check does not see (risk 4).
 - `--flags live` stores only the flags that the raiser's liveness finds live there.
 
 Raised code is still machine-level C. It names registers, not fields, and it does not recover types or 64-bit
@@ -131,29 +133,37 @@ The randomised states have these properties:
 
 - 30, 60 or 85% of dwords are pointers into a data region;
 - half the cases draw their values from a small per-case pool, so that equal values happen;
-- the image is mapped at its own address.
+- one call in three starts with another x87 control word and one in three with another MXCSR, drawn from the set
+  `test_native64.c`'s `make_cells` uses; 0x027e and 0x1f00 unmask invalid-operation (added with the review fix
+  below; timed calls keep the masked defaults);
+- the image is mapped at its own address, and every guest page is read/write.
 
-0x1018ce70 and 0x1156a650 use the input makers of `test_native64.c` instead. The recorded calls are the two cases
-files of `live.exe --native-capture` (`%LOCALAPPDATA%\aeterna\native_cases`), which hold calls of the M4
-functions only.
+0x1018ce70 and 0x1156a650 use the input makers of `test_native64.c` instead. The recorded calls are the four cases
+files of `live.exe --native-capture` (`%LOCALAPPDATA%\aeterna\native_cases`: `0e899f9b`, `63259b93`, `79bb5aba`,
+`97e1a98f`), which hold calls of the M4 functions only.
+
+The figures below are from the re-run after the review fixes (2026-12-02 05:14 to 05:34). The first run's figures,
+with the generic maker's FP control state fixed at 0x027f / 0x1f80 and two cases files, are in
+`results/stage1/`: 199,752 randomised calls and 22,504 recorded calls, 0 mismatches under `--flags exact`.
 
 ### Results, `--flags exact`: no difference
 
 | entry | randomised calls compared | mismatches | returned / faulted | instructions reached (lifted) | recorded calls (each file) | mismatches |
 |---|---|---|---|---|---|---|
-| 100f28a0 | 19,806 | 0 | 7,569 / 12,237 | 26 of 26 | not established | |
-| 10d99350 | 20,000 | 0 | 16,125 / 3,875 | 43 of 43 | not established | |
-| 100ff8f0 | 19,946 | 0 | 6,732 / 13,214 | 111 of 114 | not established | |
-| 112ee440 | 20,000 | 0 | 7,941 / 12,059 | 132 of 138 | not established | |
-| 103c0230 | 20,000 | 0 | 2,409 / 17,591 | 115 of 115 | not established | |
-| 1026c890 | 20,000 | 0 | 7,994 / 12,006 | 98 of 98 | not established | |
-| 1033fd90 | 20,000 | 0 | 74 / 19,926 | 131 of 131 | not established | |
-| 10407790 | 20,000 | 0 | 146 / 19,850 | 143 of 195 | not established | |
-| 1018ce70 | 20,000 | 0 | 19,745 / 255 | 239 of 240 | 10,205 (230 of 240 reached) | 0 |
-| 1156a650 | 20,000 | 0 | 19,800 / 200 | 417 of 521 | 1,047 (521 of 521 reached) | 0 |
+| 100f28a0 | 19,802 | 0 | 7,638 / 12,164 | 26 of 26 | not established | |
+| 10d99350 | 20,000 | 0 | 16,084 / 3,916 | 43 of 43 | not established | |
+| 100ff8f0 | 19,943 | 0 | 6,728 / 13,215 | 111 of 114 | not established | |
+| 112ee440 | 20,000 | 0 | 8,027 / 11,973 | 132 of 138 | not established | |
+| 103c0230 | 20,000 | 0 | 2,293 / 17,707 | 115 of 115 | not established | |
+| 1026c890 | 20,000 | 0 | 7,930 / 12,070 | 98 of 98 | not established | |
+| 1033fd90 | 20,000 | 0 | 76 / 19,924 | 131 of 131 | not established | |
+| 10407790 | 20,000 | 0 | 127 / 19,869 | 143 of 195 | not established | |
+| 1018ce70 | 20,000 | 0 | 19,745 / 255 | 239 of 240 | 10,205 in each of 4 files (230 of 240 reached) | 0 |
+| 1156a650 | 20,000 | 0 | 19,800 / 200 | 417 of 521 | 1,047 in each of 4 files (521 of 521 reached) | 0 |
 
-On the same recorded calls the M4 stand-ins also match the lifted functions, under their own admission rule (the
-stack below the final ESP left out). On the whole stack they do not, because they write that dead stack
+That is 199,745 randomised and 45,008 recorded calls with no difference. In the first run, on the recorded calls
+of its two files, the M4 stand-ins also matched the lifted functions, under their own admission rule (the stack
+below the final ESP left out). On the whole stack they do not, because they write that dead stack
 differently.
 
 **Recorded inputs for the eight other pilots: not established.** The capture records only the stand-ins' entries.
@@ -166,15 +176,44 @@ Examples:
 
 | entry | mismatches |
 |---|---|
-| 100f28a0 | 176 |
-| 1033fd90 | 19,549 |
+| 100f28a0 | 187 |
+| 1033fd90 | 17,937 |
 | 1018ce70 | 84 |
 | 1156a650 | 198 |
 
-The recorded calls matched in full, because none of them faults. This is the expected price of the variant: the
+Over the ten pilots, 87,534 of the 199,745 randomised calls differed, all of them in the flags at a fault. The
+recorded calls matched in full, because none of them faults. This is the expected price of the variant: the
 flags that are dead at the faulting instruction are stale in `c`. In `live.exe` a guest fault becomes a guest SEH
 exception, whose CONTEXT carries EFLAGS. So this variant is not behaviour-identical by construction, and it would
 need the owner's decision (listed at the end).
+
+### The FP guard: a gap the review found, and its fix
+
+- **What was wrong.** `raiser.is_fp` decides whether a function gets the guard. It counted an instruction as
+  floating point by an x87 mnemonic, a load of the control word or MXCSR, or an x87/MMX/XMM register operand. The
+  SSE conversions from memory to an integer register (`cvttss2si`, `cvtss2si`, `cvttsd2si`, `cvtsd2si` with an
+  `r32, m32/m64` form) name no XMM register, so it missed them. The fast-SSE form runs them as `_mm_cvttss_si32`
+  and the like on the host, which traps when invalid-operation is unmasked.
+- **How many functions.** `scan_image.py`: 291 of the image's 81,280 functions have such a conversion, and in 35
+  of them it is the only floating-point instruction, so those would have been raised with no guard. No pilot was
+  among them: the raised code of all ten pilots is byte for byte the same before and after the fix.
+- **Why the harness did not see it.** Only the 1018ce70 input maker varied the x87 control word and MXCSR.
+- **The fix.** `is_fp` now also counts `cvt*` mnemonics, capstone's x87 and SIMD instruction groups, and any
+  lifted statement that runs a host FP or SIMD instruction or thunk. The generic input maker now draws the control
+  word and MXCSR as above.
+- **The check.** Five of the 35 functions, raised with the fix (10540bf0, 1114c750, 1103c960, 10d65d20,
+  10640090): 0 mismatches on 5 x 20,000 randomised calls. The same five with the guard taken out (`--mutate
+  fpguard`): found in 3. In 10540bf0, case 565 (MXCSR 0x1f00), the lifted run stops at 10540bf3, the
+  `cvttss2si`, with EAX holding the pointer it loaded. The mutant traps in raised code (host exception
+  `c0000090`, invalid operation) and stops with EIP 10540bf0, the entry, and EAX as it was at the entry. That is
+  the stale state the guard exists to prevent.
+  - Not found in 10d65d20, at 20,000 calls or at 100,000 with seed 0x9e3779b9: its conversion runs only after two
+    loads give 0 and a third gives a mapped pointer, which these inputs rarely combine with an unmasked control
+    word and an invalid operand.
+  - Not found in 10640090: these inputs never reached its conversion (10 of 28 instructions reached).
+- **The ten pilots with the guard taken out:** found in 5 of the 7 that have a guard (103c0230, 1026c890,
+  1033fd90, 10407790, 1018ce70; 3 to 141 mismatches). It cannot be found in 112ee440 and 1156a650: their only SIMD
+  instructions are moves (`movq`, `movups`), which raise no FP exception, so their guard has no observable effect.
 
 ### How sensitive the comparison is: mutations
 
@@ -185,12 +224,13 @@ place.
 | bug put in | found |
 |---|---|
 | the first conditional jump negated (`cond`) | 10 of 10 |
-| the first CMP computes flags as an ADD (`flags`) | 9 of 10 at 20,000 calls; the tenth (1033fd90) found at 100,000 calls with another seed (1 mismatch) |
+| the first CMP computes flags as an ADD (`flags`) | 10 of 10 (1033fd90 with 3 mismatches; in the first run it took 100,000 calls with another seed) |
 | the first base+displacement load reads the next dword (`disp`) | 10 of 10 |
 | the first 32-bit store dropped (`store`) | 8 of 8 (two pilots have none). In 1018ce70 the raised loop also ran for ever: the first try hit `check_raised.py`'s 900 s timeout, and the harness now has a 20 s watchdog that reports it |
 | the first memory check through a register other than ESP removed (`nocheck`) | 7 of 10 |
+| the FP guard at the entry removed (`fpguard`) | 5 of 7 pilots that have one (above); 3 of the 5 conversion functions |
 
-- **Why `flags` took 100,000 calls in 1033fd90.** Its CMP is `cmp byte [ebx+0x3b], 1`. Done as an ADD, it changes
+- **Why `flags` is rare in 1033fd90.** Its CMP is `cmp byte [ebx+0x3b], 1`. Done as an ADD, it changes
   ZF, which the following `jne` and `je` read, only when that byte is 1 or 0xff. Even then the `addss` that the
   `jne` skips adds 0.0f, the image's value at 0x11bd17f8.
 - **Why three `nocheck` mutants were not found.** The removed checks guard accesses that cannot fault under these
@@ -216,7 +256,7 @@ place.
   - The differential check is generic: no per-function harness code, and it holds the raised function to every
     byte and every flag.
   - Its weakness is input coverage, not interpretation. Random states reach rare paths unevenly: 10407790 reached
-    143 of 195 instructions, and 1033fd90 returned on 74 of 20,000 calls. For the M4 functions the recorded calls
+    143 of 195 instructions, and 1033fd90 returned on 76 of 20,000 calls. For the M4 functions the recorded calls
     reach what the replay reaches.
   - Because the transformation is uniform, a raiser bug tends to show up in many functions at once, as the
     mutation table shows. A bug that only rare inputs expose would need recorded calls to find.
@@ -250,6 +290,10 @@ a second exclusive run (`bench_2`, 03:56:37 to about 04:20). In that run 2 of 24
 only in the first run, 4 for 100f28a0, 5 / 4 (exact / live) for 103c0230, and 5 for 1033fd90 and 1156a650.
 The lifted column is taken from the exact build's runs; the live build's runs time the lifted function again and
 agree within 5% (the widest is 1026c890: 926 against 968 ns median).
+
+The review fixes that followed (section 3) did not change what was timed, so these figures were not measured
+again: the raised code of all ten pilots is byte for byte the same before and after them, and timed calls draw
+the same states (the new FP control draws are made only for untimed calls).
 
 Recorded calls were timed as well, with the cases mode, once per repeat. Each recorded call ran once per form, in
 the same order: lifted, raised, native. Each run started after the harness rewrote the case's memory. The figures
@@ -347,7 +391,7 @@ establishes what callers read from the image:
 |---|---|---|
 | per function, written by a person | 183 / 210 / 311 lines of core C, plus wrapper and harness changes (+1,446 / -122 lines in `155525b` for the third) | none |
 | per function, machine time | a compile | lift and raise: 0.00 to 0.02 s; one hot-shard compile |
-| one-off tooling | `verify_native.py` (548 lines), `test_native32.c` / `test_native64.c` (2,527 / 1,128 lines today), `check_native.py` | `raiser.py`, `raised_rt.h`, `harness.c`, `check_raised.py`, `contract.py` (2,326 lines with `rz_pilot.h`); `test_raise.py` (153 lines, 12 tests) |
+| one-off tooling | `verify_native.py` (548 lines), `test_native32.c` / `test_native64.c` (2,527 / 1,128 lines today), `check_native.py` | `raiser.py`, `raised_rt.h`, `harness.c`, `check_raised.py`, `contract.py`, `scan_image.py` (2,458 lines with `rz_pilot.h`); `test_raise.py` (195 lines, 17 tests) |
 | functions so far | 3 in 2026-11-28 to 2026-12-01 (a fourth in progress in lane q-native2) | 10 pilots in one lane session; all passed with no hand-back |
 | what it scales with | a person's reading of each function | the raiser's vocabulary: an instruction outside it is handed back, not mistranslated |
 
@@ -365,22 +409,48 @@ counts and dates are.
    covers them, and the safety budget cannot stop a raised function that loops. The `store` mutant of 1018ce70 did
    exactly that; the harness now has a 20 s watchdog. In live.exe, a raised function that hangs would hang the
    thread.
-3. **Fault state.** `--flags exact` keeps it bit for bit. `--flags live` does not (section 3). In both variants a
-   host-level FP trap is avoided only by running lifted while an exception is unmasked. The first build had no such
-   guard and failed exactly there: 25 mismatches in 1018ce70 under unmasked MXCSR, where `c->eip` and the
-   registers were stale.
-4. **Coverage of the check.** Randomised inputs miss rare paths, and recorded calls exist only for the M4 entries.
+3. **Fault state.** `--flags exact` keeps it bit for bit for the faults the harness produces: an access to an
+   unmapped page, under the harness's all-read/write mapping, which the check hands back to the lifted function.
+   `--flags live` does not (section 3). In both variants a host-level FP trap is avoided only by running lifted
+   while an exception is unmasked. The first build had no such guard and failed exactly there: 25 mismatches in
+   1018ce70 under unmasked MXCSR, where `c->eip` and the registers were stale. The guard's first rule then missed
+   the SSE conversions from memory (`cvttss2si r32, m32` and the like), which name no XMM register: 291
+   functions of the image have one, and in 35 it is the only FP instruction, so they would have been
+   raised with no guard. Only the 1018ce70 input maker varied the FP control state, so the harness could not see
+   it in the other pilots. Both are fixed and checked (section 3).
+4. **Faults the harness cannot produce: guest page protections.** The memory check (`raised_rt.h` `rz_ok`) sees
+   only whether `c->pt` maps a page. `live.exe` applies the guest's page protections as host protections
+   (`--page-protections`, on by default) and keeps those pages in `c->pt` (`live_main.c` `vm_set`, `vm_protect`):
+   the image's headers and sections (`protect_image`), file views mapped for reading (`map_view`, behind the
+   `MapViewOfFile` shims), and whatever the guest asks of `VirtualAlloc` and `VirtualProtect`, including
+   `PAGE_GUARD` and committed `PAGE_NOACCESS` pages.
+   - A raised access that such a protection forbids, such as a store to a read-only page or any access to a guard
+     page, passes the check and faults on the host inside raised code.
+   - `guest_page_fault` then raises the guest fault from `c->eip` and `c->r`, which hold the state at the entry or
+     the last resume point, not at the faulting instruction (if the raised code is outside `lifted.dll`, the fault
+     goes on to `lift_rt.c`'s handler, which ends the run as a harness failure). Either way the result differs
+     from the lifted function's, `--flags exact` or not.
+   - So the install path needs a protection-aware check first: for example a per-page protection bit beside
+     `c->pt` (readable, writable, not a guard page) that `vm_set` and `vm_protect` keep and `rz_ok` tests, with a
+     failed test handing back as an unmapped page does. Not prototyped; its cost is not measured.
+   - The same shape had a second case, now fixed in the raiser: `live_sse.h`'s packed forms (`addps xmm, m128`,
+     the other packed arithmetic and bitwise forms, `shufps`, `pshufd`) check the operand's alignment inside the
+     helper and call `lift_fault_gp` from raised code. The raiser used to check alignment only where the lifted
+     statement named an `_a16` form. It now takes the lifter's own rule (`ops/thunks.py`: a 16-byte operand is
+     aligned unless the instruction is one of `UNALIGNED_OK`), so a misaligned operand hands back first.
+     1,001 functions of the image have such a packed operand; none of the pilots does.
+5. **Coverage of the check.** Randomised inputs miss rare paths, and recorded calls exist only for the M4 entries.
    A raiser bug that only a rare path exposes can pass the per-function check, which is why the replay check per
    batch (section 8) is part of the proposal, not an option.
-5. **Same semantics, same bugs.** A raised function is checked against the lifted function, not against the
+6. **Same semantics, same bugs.** A raised function is checked against the lifted function, not against the
    original. A lifter bug is carried over, and caught only by the ledger (which covers lifted against original)
    and by the replay.
-6. **Not prototyped:** installing raised functions in `live.exe` and admitting them. That needs changes to
+7. **Not prototyped:** installing raised functions in `live.exe` and admitting them. That needs changes to
    `verify_native.py`, `live_native.c` and `build_live.py`. Lane q-native2 has uncommitted changes in those files,
    so this lane did not touch them, and no raised function ran in `live.exe` (section 9).
-7. **Compile time and code size at 77,000 functions** were not measured. Raised C has about 1.2 to 1.3 times the
+8. **Compile time and code size at 77,000 functions** were not measured. Raised C has about 1.2 to 1.3 times the
    lifted C's lines, and the hot shards already take the longest to compile.
-8. **Checks that can never fail**, such as `[ebp+8]` after `mov ebp, esp`, are still emitted. Removing them is a
+9. **Checks that can never fail**, such as `[ebp+8]` after `mov ebp, esp`, are still emitted. Removing them is a
    further optimisation and was not done.
 
 ## 8. Checking per subsystem
@@ -409,9 +479,12 @@ function. The audit's text is not in the repository, so this section works only 
    between raised and native speed pays. The M4 pilots show that gap: on their recorded calls the hand-written
    code runs 13.3 to 13.6 and 29.6 to 29.8 times the lifted speed, against 2.45 to 2.46 and 4.69 to 4.73 for
    exact raised code. Hand-write only after a function has been raised and measured.
-2. **Keep `--flags exact`** unless the owner accepts stale flags at a fault.
+2. **Keep `--flags exact`** unless the owner accepts stale flags at a fault. Its state at a fault is bit-exact for
+   faults on unmapped pages; for faults from the guest's page protections it needs the protection-aware check of
+   risk 4 first.
 3. **Prove one subsystem end to end** before scaling:
    - an install path (the function table's row runs the raised function, with the lifted one as its fallback);
+   - a memory check that sees the guest's page protections (risk 4);
    - an admission rule extended for raised functions;
    - a generic call capture for recorded inputs;
    - one battle batch checked by the replay.
@@ -425,6 +498,8 @@ function. The audit's text is not in the repository, so this section works only 
 1. Whether M5's bulk is raised code: machine-level C, faster but not readable, and not a step toward 64-bit data.
    Native hand-written C would stay the exception.
 2. The fault-state rule: exact flags at a fault (`--flags exact`, measured above), or the contract-only variant.
+   The measurement covers faults on unmapped pages only; with either rule, faults that come from the guest's page
+   protections stay wrong until the check of risk 4 exists.
 3. The admission rule for raised code: the per-function differential plus the replay per subsystem batch (section
    8), instead of M4's per-function four-part admission.
 4. Whether raised functions may run without step counting. That gives up the per-function step profile and the
@@ -437,8 +512,17 @@ function. The audit's text is not in the repository, so this section works only 
   `generated/lifted/raised/<flags>/`, against this checkout's `generated/lifted/live/lifted.dll` (built from
   `7b29024`). The results are in `generated/lifted/raised/results/functional_{exact,live}.json`, which is not
   committed.
-- Mutations: `check_raised.py --mutate cond|flags|disp|store|nocheck` (`results/mutate_*.json`). The extra
+- Mutations: `check_raised.py --mutate cond|flags|disp|store|nocheck|fpguard` (`results/mutate_*.json`), and
+  `--mutate fpguard` on the five conversion functions (`results/mutate_fpguard_fpprobe.json`). The extra 10d65d20
+  run was `raise_harness.exe ... random 10d65d20 100000 0x9e3779b9` with the conversion functions' build in
+  `mutate_fpguard/` (since rebuilt for the pilots); the first run's extra
   1033fd90 run was `raise_harness.exe ... random 1033fd90 100000 0x9e3779b9` in `mutate_flags/`.
+- The re-run after the review fixes: every functional and mutation run above, in one shared slot
+  (`live_lock.py run`), 2026-12-02 05:14:39 to 05:34:28 (`results/chain2.log`), with
+  `check_raised.py 10540bf0 1114c750 1103c960 10d65d20 10640090` for the conversion functions
+  (`results/functional_fpprobe_exact.json`). The first run's results are in `results/stage1/`.
+- Image scan: `python scripts/lift/raise/scan_image.py --json generated/lifted/raised/results/scan_image.json`
+  (conversions from memory, packed operands that must be aligned).
 - Contract: `python scripts/lift/raise/contract.py <ten entries>` (`results/contract.json`).
 - Speed: `python scripts/lift/live_lock.py run --exclusive -- python -I scripts/lift/raise/check_raised.py
   --bench-only --bench 20000 --rounds 3 --json generated/lifted/raised/results/bench_1.json` (2026-12-02 02:44 to
