@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-02T02:46:51",
+  "written": "2026-12-02T07:31:25",
   "tool": "scripts/lift/verify_native.py admit",
   "rules": "A stand-in is admitted when all of these hold for the sources it is built from:\n  (a) ledger    the lifted function it hands calls to is verified and is what the build compiles: its inventory\n                ledger row (port/lifted/ledger_part*.tsv) and its hot row (live_hot_ledger.tsv, form exact) say\n                verified, the build's lifting is the inventory row's (core/functions.tsv's lift_sha256) and the\n                hot form lifted now is the hot row's (live_verify.live_form);\n  (b) original  port/native/test_native32.c: the function's original bytes against the native core, on randomised\n                calls and on the calls recorded from the replay run of (d) (live.exe --native-capture);\n  (c) lifted    port/native/test_native64.c: the stand-in against the lifted function under the live runner's\n                protocol (return registers, flags, XMM, MXCSR, x87 state, every guest byte written), on the same\n                two sets of calls;\n  (d) replay    the Pydna replay's 388 ticks are identical with the stand-ins off and on: two battle_ticks.py runs\n                of this checkout's build, the first with --native 0 --native-capture (the recorded calls), the\n                second with the stand-ins on, and every tick and the conditions of both the same.",
   "functions": [
@@ -7,12 +7,12 @@
       "entry": "1018ce70",
       "core": "port/native/grid_cells.h",
       "sources": {
-        "port/native/live_native.c": "78662899c44664cd4d8cb4ea49cedd9a5311b73ac7607f59de92397fb857e99f",
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
         "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
         "port/native/grid_cells.h": "09e6a206f681441736110b46cef4c3db61dd532e36dd3c9345a56e219d72b12a",
-        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
-        "port/native/test_native32.c": "9707bb783125216a74109e55812544115eb3c8cb0c6172d9f42cf6df97f3adc1",
-        "port/native/test_native64.c": "7a7cc7c478a1b88fbf14fb672b221f7f6a337115746ef2981ee58a271029597b"
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
       },
       "ledger": {
         "inventory": {
@@ -51,16 +51,16 @@
         "recorded": {
           "cases": 10205,
           "mismatches": 0,
-          "compared": 10199,
-          "handed_back": 6,
-          "own": 2510,
-          "moved": 7695,
+          "compared": 10201,
+          "handed_back": 4,
+          "own": 2529,
+          "moved": 7676,
           "unmapped": 0,
           "image_differs": 0,
           "with_blocks": 0,
           "blocks": 0,
-          "grows": 6,
-          "appends": 3099178
+          "grows": 4,
+          "appends": 3125069
         }
       },
       "lifted": {
@@ -72,7 +72,7 @@
         "recorded": {
           "cases": 10205,
           "mismatches": 0,
-          "handed_back": 6,
+          "handed_back": 4,
           "unmapped": 0,
           "image_differs": 0
         }
@@ -90,15 +90,111 @@
       }
     },
     {
+      "entry": "1038a6a0",
+      "core": "port/native/cell_pairs.h",
+      "sources": {
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
+        "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
+        "port/native/cell_pairs.h": "299ef2112833dd1adfde0d5f8755aa940e5bd08af87525aca74b5f54aeb96c8f",
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
+      },
+      "ledger": {
+        "inventory": {
+          "file": "port/lifted/ledger_part1.tsv",
+          "status": "verified",
+          "bytes_sha256": "262371bc860fb22bad376a87292a8d95f4e96aab86a0b8a354c4c6d17c8296dd",
+          "lift_sha256": "140160d5fc14eae5eb08e6c2a738a0b6f3354584e477f49036b82f40ce71e59f",
+          "trials": 16,
+          "matched": 16,
+          "insn_total": 449,
+          "insn_covered": 336
+        },
+        "hot": {
+          "file": "port/lifted/live_hot_ledger.tsv",
+          "status": "verified",
+          "form": "exact",
+          "live_sha256": "4c4b950af84c3c4802e7c6de9bee3ce8ff73bbf4f982ac99e9d8dec6b1b5bcd6",
+          "checked_sha256": "4c4b950af84c3c4802e7c6de9bee3ce8ff73bbf4f982ac99e9d8dec6b1b5bcd6",
+          "trials": 16,
+          "matched": 16,
+          "insn_total": 449,
+          "insn_covered": 336
+        }
+      },
+      "built": {
+        "core_lift_sha256": "140160d5fc14eae5eb08e6c2a738a0b6f3354584e477f49036b82f40ce71e59f",
+        "hot_live_sha256": "4c4b950af84c3c4802e7c6de9bee3ce8ff73bbf4f982ac99e9d8dec6b1b5bcd6"
+      },
+      "original": {
+        "randomised": {
+          "cases": 20000,
+          "mismatches": 0,
+          "compared": 18722
+        },
+        "recorded": {
+          "cases": 6884,
+          "mismatches": 0,
+          "compared": 6884,
+          "raised": 0,
+          "handed_back": 0,
+          "own": 6,
+          "moved": 6878,
+          "unmapped": 0,
+          "image_differs": 0,
+          "from_entry": 641,
+          "from_push": 5954,
+          "from_pair": 236,
+          "from_kind8": 53,
+          "ret": 5322,
+          "at_pair": 1499,
+          "at_push": 12,
+          "at_kind8": 51,
+          "at_other": 0,
+          "grows": 28,
+          "entries": 63954,
+          "appended": 32931,
+          "pairs": 236
+        }
+      },
+      "lifted": {
+        "randomised": {
+          "cases": 20000,
+          "mismatches": 0,
+          "handed_back": 2004
+        },
+        "recorded": {
+          "cases": 6884,
+          "mismatches": 0,
+          "handed_back": 0,
+          "unmapped": 0,
+          "image_differs": 0,
+          "core_runs": 10496
+        }
+      },
+      "replay": {
+        "on": {
+          "ran": 917411,
+          "handed_back": 0
+        },
+        "recorded": {
+          "calls": 6787238,
+          "recorded": 6884,
+          "not_recorded": 0
+        }
+      }
+    },
+    {
       "entry": "11357e10",
       "core": "port/native/layer_blend.h",
       "sources": {
-        "port/native/live_native.c": "78662899c44664cd4d8cb4ea49cedd9a5311b73ac7607f59de92397fb857e99f",
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
         "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
         "port/native/layer_blend.h": "6b37ae0c667412a2f3c365f51bbc54480185747b679279653de548ba79da992e",
-        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
-        "port/native/test_native32.c": "9707bb783125216a74109e55812544115eb3c8cb0c6172d9f42cf6df97f3adc1",
-        "port/native/test_native64.c": "7a7cc7c478a1b88fbf14fb672b221f7f6a337115746ef2981ee58a271029597b"
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
       },
       "ledger": {
         "inventory": {
@@ -135,18 +231,18 @@
           "handed_back": 9279
         },
         "recorded": {
-          "cases": 128,
+          "cases": 136,
           "mismatches": 0,
-          "compared": 128,
+          "compared": 136,
           "handed_back": 0,
           "own": 0,
-          "moved": 128,
+          "moved": 136,
           "unmapped": 0,
           "image_differs": 0,
           "no_rows": 0,
           "no_elements": 0,
-          "rows": 498,
-          "elements": 115712
+          "rows": 520,
+          "elements": 119808
         }
       },
       "lifted": {
@@ -156,7 +252,7 @@
           "handed_back": 10341
         },
         "recorded": {
-          "cases": 128,
+          "cases": 136,
           "mismatches": 0,
           "handed_back": 0,
           "unmapped": 0,
@@ -165,12 +261,12 @@
       },
       "replay": {
         "on": {
-          "ran": 25404,
+          "ran": 28304,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 16588,
-          "recorded": 128,
+          "calls": 18444,
+          "recorded": 136,
           "not_recorded": 0
         }
       }
@@ -179,12 +275,12 @@
       "entry": "11448aa0",
       "core": "port/native/frustum_classify.h",
       "sources": {
-        "port/native/live_native.c": "78662899c44664cd4d8cb4ea49cedd9a5311b73ac7607f59de92397fb857e99f",
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
         "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
         "port/native/frustum_classify.h": "5fdbe3ca4c94884f4bd4ae204a5968ecedbe2c89a8844857118bda9070506396",
-        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
-        "port/native/test_native32.c": "9707bb783125216a74109e55812544115eb3c8cb0c6172d9f42cf6df97f3adc1",
-        "port/native/test_native64.c": "7a7cc7c478a1b88fbf14fb672b221f7f6a337115746ef2981ee58a271029597b"
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
       },
       "ledger": {
         "inventory": {
@@ -221,18 +317,18 @@
           "handed_back": 4635
         },
         "recorded": {
-          "cases": 2809,
+          "cases": 3096,
           "mismatches": 0,
-          "compared": 2809,
+          "compared": 3096,
           "handed_back": 0,
-          "own": 278,
-          "moved": 2531,
+          "own": 329,
+          "moved": 2767,
           "unmapped": 0,
           "image_differs": 0,
           "no_frustums": 0,
-          "frustums": 11236,
-          "tested": 3577,
-          "planes": 5873
+          "frustums": 12384,
+          "tested": 3996,
+          "planes": 6560
         }
       },
       "lifted": {
@@ -242,7 +338,7 @@
           "handed_back": 5947
         },
         "recorded": {
-          "cases": 2809,
+          "cases": 3096,
           "mismatches": 0,
           "handed_back": 0,
           "unmapped": 0,
@@ -251,12 +347,12 @@
       },
       "replay": {
         "on": {
-          "ran": 4012258,
+          "ran": 4472037,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 2614520,
-          "recorded": 2809,
+          "calls": 2908781,
+          "recorded": 3096,
           "not_recorded": 0
         }
       }
@@ -265,12 +361,12 @@
       "entry": "1156a650",
       "core": "port/native/dxt1_strip.h",
       "sources": {
-        "port/native/live_native.c": "78662899c44664cd4d8cb4ea49cedd9a5311b73ac7607f59de92397fb857e99f",
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
         "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
         "port/native/dxt1_strip.h": "da82901f98aeb56d245939a6ad0987f660f2f7d6a9c4abd80583dd927499c73b",
-        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
-        "port/native/test_native32.c": "9707bb783125216a74109e55812544115eb3c8cb0c6172d9f42cf6df97f3adc1",
-        "port/native/test_native64.c": "7a7cc7c478a1b88fbf14fb672b221f7f6a337115746ef2981ee58a271029597b"
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
       },
       "ledger": {
         "inventory": {
@@ -311,8 +407,8 @@
           "mismatches": 0,
           "compared": 1047,
           "handed_back": 0,
-          "own": 120,
-          "moved": 927,
+          "own": 86,
+          "moved": 961,
           "unmapped": 0,
           "image_differs": 0,
           "with_blocks": 1047,
@@ -351,12 +447,12 @@
       "entry": "1156d710",
       "core": "port/native/tile_feedback.h",
       "sources": {
-        "port/native/live_native.c": "78662899c44664cd4d8cb4ea49cedd9a5311b73ac7607f59de92397fb857e99f",
+        "port/native/live_native.c": "26d9b912493b0ea45bda86256fcaa993b794307777307a6a410927c500d94960",
         "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
         "port/native/tile_feedback.h": "bda2a5d38cdb1ade8e234f54bc205b69b8178cfeb5882bc796bacd71d6c1a3e3",
-        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
-        "port/native/test_native32.c": "9707bb783125216a74109e55812544115eb3c8cb0c6172d9f42cf6df97f3adc1",
-        "port/native/test_native64.c": "7a7cc7c478a1b88fbf14fb672b221f7f6a337115746ef2981ee58a271029597b"
+        "port/native/native_cases.h": "e36b22029c6e0ec5778f4552f359d24f6b5cd89209667adfc2ee475d4b8d6f85",
+        "port/native/test_native32.c": "7191e2fbecb68fbafd713717d349907c1b8f026b7643d26e9808f6894919c6c2",
+        "port/native/test_native64.c": "e240edd7ed7b87d79b5bdfb54c657609991253b3d03ca3565f023722bcf56a02"
       },
       "ledger": {
         "inventory": {
@@ -431,13 +527,13 @@
       },
       "replay": {
         "on": {
-          "ran": 225,
+          "ran": 250,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 11632,
+          "calls": 12941,
           "recorded": 64,
-          "not_recorded": 0
+          "not_recorded": 7
         }
       }
     }
@@ -445,8 +541,8 @@
   "trials": {
     "randomised_per_function": 20000,
     "recorded_calls": {
-      "sha256": "63259b93925d3610b891579a9f22143854e2fe62e7fb1e676576d7bf394a63d0",
-      "bytes": 1249639672
+      "sha256": "692c298fff6d9b4f211fb9d4c6aa313edc9e0575afe050d906a64e777523efd0",
+      "bytes": 1340113352
     }
   },
   "replay": {
@@ -469,17 +565,17 @@
       }
     },
     "conditions_same": true,
-    "written": "2026-12-02T02:32:26",
+    "written": "2026-12-02T07:27:39",
     "sides": {
       "off": {
         "verdict": "reached tick 387",
         "clean": true,
-        "seconds": 229.8,
+        "seconds": 226.2,
         "tick_logs": 388,
         "desync": false,
-        "live_exe_sha256": "c7ffdb69ce7006b48ed1947d44e2352ee4075706aec646e27589ae95d060ff55",
-        "lifted_dll_sha256": "8bff013111c583db4a4f180e3036b86bdc5479e66ddb6b55617d723d04b68ffa",
-        "source_commit": "7b29024ee2c861607fc133e7474536e64e182155",
+        "live_exe_sha256": "ed0aaca3770007a4377b6e7534a5f0eae453a89b9139c7e9075a2348863d0c48",
+        "lifted_dll_sha256": "080d997ade51575cdff9d6b65d67acb4b61aad5a0c131e9d253bbf2dacf32c76",
+        "source_commit": "013248e97f388c41db639adff0eaeae796fcad0a",
         "source_changed": true,
         "native": {
           "mode": "off",
@@ -502,6 +598,10 @@
           "11448aa0": {
             "ran": 0,
             "handed_back": 0
+          },
+          "1038a6a0": {
+            "ran": 0,
+            "handed_back": 0
           }
         },
         "capture": {
@@ -516,18 +616,23 @@
             "not_recorded": 0
           },
           "1156d710": {
-            "calls": 11632,
+            "calls": 12941,
             "recorded": 64,
-            "not_recorded": 0
+            "not_recorded": 7
           },
           "11357e10": {
-            "calls": 16588,
-            "recorded": 128,
+            "calls": 18444,
+            "recorded": 136,
             "not_recorded": 0
           },
           "11448aa0": {
-            "calls": 2614520,
-            "recorded": 2809,
+            "calls": 2908781,
+            "recorded": 3096,
+            "not_recorded": 0
+          },
+          "1038a6a0": {
+            "calls": 6787238,
+            "recorded": 6884,
             "not_recorded": 0
           }
         }
@@ -535,12 +640,12 @@
       "on": {
         "verdict": "reached tick 387",
         "clean": true,
-        "seconds": 276.5,
+        "seconds": 230.4,
         "tick_logs": 388,
         "desync": false,
-        "live_exe_sha256": "c7ffdb69ce7006b48ed1947d44e2352ee4075706aec646e27589ae95d060ff55",
-        "lifted_dll_sha256": "8bff013111c583db4a4f180e3036b86bdc5479e66ddb6b55617d723d04b68ffa",
-        "source_commit": "7b29024ee2c861607fc133e7474536e64e182155",
+        "live_exe_sha256": "ed0aaca3770007a4377b6e7534a5f0eae453a89b9139c7e9075a2348863d0c48",
+        "lifted_dll_sha256": "080d997ade51575cdff9d6b65d67acb4b61aad5a0c131e9d253bbf2dacf32c76",
+        "source_commit": "013248e97f388c41db639adff0eaeae796fcad0a",
         "source_changed": true,
         "native": {
           "mode": "on",
@@ -553,15 +658,19 @@
             "handed_back": 41
           },
           "1156d710": {
-            "ran": 225,
+            "ran": 250,
             "handed_back": 0
           },
           "11357e10": {
-            "ran": 25404,
+            "ran": 28304,
             "handed_back": 0
           },
           "11448aa0": {
-            "ran": 4012258,
+            "ran": 4472037,
+            "handed_back": 0
+          },
+          "1038a6a0": {
+            "ran": 917411,
             "handed_back": 0
           }
         },

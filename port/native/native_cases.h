@@ -51,6 +51,9 @@ typedef struct native_case_ptr {
 } native_case_ptr;
 
 #define NATIVE_RANGE_IMAGE 1u /* addressed by the code as a constant (an image table): never moved */
+#define NATIVE_RANGE_FIXED 2u /* addressed by the code as a constant (a variable of the image's .data): never moved; its
+                                 bytes are the run's */
+#define NATIVE_RANGE_VCALL 4u /* a dword the function calls through (a vtable slot): a harness puts its own stub there */
 
 typedef struct native_case_range {
     uint32_t addr, len, flags;

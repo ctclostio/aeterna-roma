@@ -67,7 +67,7 @@ RUNS = {"off": "native_admit_off", "on": "native_admit_on"}  # battle_ticks.py r
 # Each stand-in's core: the header live_native.c includes for it.
 CORES = {0x1156A650: "port/native/dxt1_strip.h", 0x1018CE70: "port/native/grid_cells.h",
          0x1156D710: "port/native/tile_feedback.h", 0x11357E10: "port/native/layer_blend.h",
-         0x11448AA0: "port/native/frustum_classify.h"}
+         0x11448AA0: "port/native/frustum_classify.h", 0x1038A6A0: "port/native/cell_pairs.h"}
 COMMON = ("port/native/live_native.c", "port/native/native_guest.h")
 HARNESS = ("port/native/native_cases.h", "port/native/test_native32.c", "port/native/test_native64.c")
 
@@ -78,7 +78,7 @@ NATIVE_LINE = re.compile(r"^native stand-ins:\s+(on|off \(--native 0\)): (.*?) \
 NATIVE_ITEM = re.compile(r"([0-9a-f]{8}) ran (\d+), handed back (\d+)")
 CAPTURE_LINE = re.compile(r"^native capture:\s+(.*)$", re.M)
 CAPTURE_ITEM = re.compile(r"([0-9a-f]{8}) (\d+) calls, (\d+) recorded, (\d+) not recorded")
-INDEX = {0x1156A650: 0, 0x1018CE70: 1, 0x1156D710: 2, 0x11357E10: 3, 0x11448AA0: 4}  # the stand-ins' order in live.exe's report lines
+INDEX = {0x1156A650: 0, 0x1018CE70: 1, 0x1156D710: 2, 0x11357E10: 3, 0x11448AA0: 4, 0x1038A6A0: 5}  # the stand-ins' order in live.exe's report lines
 # Counts of a recorded-calls run that depend on where the 32-bit process has free memory (its build and layout),
 # not on the calls: how many went to their own addresses and how many were moved.
 PLACEMENT = ("own", "moved")

@@ -6089,14 +6089,16 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
  * --native-capture, calls at each entry, records written and sampled calls not recorded; for 0x1156d710 (whose
  * entries are its resume points) where its runs ended, the texels read and the pushes made; for 0x11357e10 (whose
  * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
- * the frustums walked, those tested against planes and the planes tested. */
-#define LIVE_NATIVE_N 5
-static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0"};
+ * the frustums walked, those tested against planes and the planes tested; for 0x1038a6a0 (whose entries are its entry
+ * and the returns of its calls) where its runs ended, the entries walked, the ids appended and the pairs resumed. */
+#define LIVE_NATIVE_N 6
+static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0"};
 void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
 void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
 void live_native_tiles_stats(uint64_t out[6]);
 void live_native_blend_stats(uint64_t out[2]);
 void live_native_frustum_stats(uint64_t out[3]);
+void live_native_pairs_stats(uint64_t out[8]);
 int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
@@ -6227,9 +6229,10 @@ static void report(int stopped) {
                (long)g_display_ignored);
     }
     {
-        uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3];
+        uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3], pr[8];
         int k;
         live_native_counts(n);
+        live_native_pairs_stats(pr);
         live_native_tiles_stats(t);
         live_native_blend_stats(b);
         live_native_frustum_stats(fr);
@@ -6253,6 +6256,11 @@ static void report(int stopped) {
                (unsigned long long)b[1]);
         printf("native 11448aa0 runs:         %llu frustums walked, %llu of them tested against %llu planes\n",
                (unsigned long long)fr[0], (unsigned long long)fr[1], (unsigned long long)fr[2]);
+        printf("native 1038a6a0 runs:         ended %llu at the ret, handed back %llu at the call of 1038a450, %llu at an "
+               "append to grow, %llu at a kind-8 entry, %llu elsewhere; %llu entries walked, %llu ids appended, %llu pairs "
+               "resumed\n", (unsigned long long)pr[0], (unsigned long long)pr[1], (unsigned long long)pr[2],
+               (unsigned long long)pr[3], (unsigned long long)pr[4], (unsigned long long)pr[5], (unsigned long long)pr[6],
+               (unsigned long long)pr[7]);
         if (g_native_capture[0] != '\0') {
             uint64_t calls[LIVE_NATIVE_N], written[LIVE_NATIVE_N], skipped[LIVE_NATIVE_N];
             live_native_capture_counts(calls, written, skipped);
@@ -6424,7 +6432,7 @@ int main(int argc, char **argv) {
             g_native_on = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }
