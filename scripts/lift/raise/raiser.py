@@ -22,9 +22,18 @@ state lives (raised_rt.h):
   calls, exits   unchanged protocol: push the return address, store the state, set c->eip, lift_leave; a return
                  into the function re-enters the raised function at the resume point;
   XMM, x87       unchanged: c->xmm through live_sse.h, the x87 unit and MXCSR through the same thunks; a
-                 function with x87 or SSE instructions runs raised only while every FP exception is masked and none
-                 is pending (raised_rt.h rz_fp_masked: at the entry, at a resume point and after an instruction that
-                 loads the control word or MXCSR), since a trapping instruction is reported from c->eip and c.
+                 function with x87, MMX or SSE instructions (is_fp: also the conversions from memory that name no
+                 XMM register, such as cvttss2si r32, m32) runs raised only while every FP exception is masked and
+                 none is pending (raised_rt.h rz_fp_masked: at the entry, at a resume point and after an instruction
+                 that loads the control word or MXCSR), since a trapping instruction is reported from c->eip and c.
+                 A 16-byte operand is checked for alignment too where the lifter requires it (ops/thunks.py
+                 UNALIGNED_OK), before live_sse.h's packed forms would raise #GP from inside the helper.
+
+The memory check sees only whether a page is mapped (c->pt), which is the whole rule in the harness (every guest page
+read/write). live.exe also applies the guest's page protections (read-only, PAGE_GUARD, committed PAGE_NOACCESS) with
+host VirtualProtect and keeps those pages in c->pt: an access the guest's protection forbids passes the check and
+faults on the host inside raised code, with c->eip and c->r stale. Installing raised code needs a protection-aware
+check first (docs/m5_method_proposal.md, risk 4).
 
 An instruction outside the raised vocabulary (string instructions, LOCK forms, helpers lift_rt.c keeps out of line
 such as DIV, MUL with EDX:EAX, rotates, BSF, x87 environment images, an inlined leaf) is handed back at that
@@ -43,6 +52,7 @@ import argparse
 import re
 import sys
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 LIFT = Path(__file__).resolve().parent.parent
@@ -66,6 +76,9 @@ ALLOWED_CALL = re.compile(r"\b(rz_\w+|RZ_\w+|live_sse_\w+|LIVE_SSE_\w+|LIFT_TXR?
                           r"_mm_\w+|if|switch|sizeof)\s*\(")
 SSE_FLAG_WRITERS = re.compile(r"\blive_sse_u?comis[sd]_")
 FP_OPERAND = re.compile(r"\b(x?mm\d|st\(\d\)|st)\b")
+# A lifted statement that runs an instruction on the host's x87 or SIMD unit: live_sse.h's helpers and macros, an
+# intrinsic, or a thunk (ops/thunks.py). Such an instruction traps on the host when its exception is unmasked.
+HOST_FP = re.compile(r"\b(live_sse_\w+|LIVE_SSE_\w+|_mm_\w+|LIFT_TXR?|LIFT_TS)\s*\(")
 # Instructions that load the x87 control word or MXCSR: they may unmask an exception (raised_rt.h rz_fp_masked).
 FP_CONTROL = frozenset(("fldcw", "ldmxcsr", "fldenv", "frstor", "fxrstor"))
 
@@ -147,6 +160,7 @@ def stack_accesses(i, ea_text) -> list | None:
     """The bytes an instruction may touch, as (C expression over the raised locals, size, aligned): explicit memory
     operands and the stack rules. None when the raiser has no rule for the instruction."""
     from capstone import x86_const as X
+    from ops.thunks import MEM_SIZE_FIX, UNALIGNED_OK  # noqa: PLC0415
     mnem, ops_ = i.mnem, i.ops
     out = []
     for o in ops_:
@@ -156,7 +170,11 @@ def stack_accesses(i, ea_text) -> list | None:
             return None
         if o.mem.segment in (X.X86_REG_DS, X.X86_REG_SS):
             return None
-        out.append((ea_text(o), o.size, o.size == 16))
+        # the lifter's rule (ops/thunks.py): a 16-byte operand must be aligned unless the instruction is one of
+        # UNALIGNED_OK; live_sse.h's packed forms (live_sse_addps_rm, LIVE_SSE_SHUFPS_RM, ...) check it inside
+        # the helper, where a failure would be lift_fault_gp from raised code, so the check here comes first
+        size = MEM_SIZE_FIX.get(mnem, o.size)
+        out.append((ea_text(o), size, size == 16 and mnem not in UNALIGNED_OK))
     if mnem in ("push", "call"):
         out.append(("esp - 4u", 4 if mnem == "call" or ops_[0].size == 4 else 2, False))
         if mnem == "push" and ops_[0].size != 4:
@@ -272,10 +290,25 @@ def handback(x: Insn, flags, at: int | None = None) -> str:
     return f"{{ RZ_SPILL_R(); {stores + ' ' if stores else ''}c->eip = 0x{addr:08x}u; RZ_FALLBACK(); }}"
 
 
-def is_fp(cs) -> bool:
-    """An x87, MMX or SSE instruction: one that may raise a floating-point exception."""
+@lru_cache(maxsize=1)
+def fp_groups() -> frozenset:
+    """Capstone's instruction groups of the x87 and SIMD units: ops/thunks.py's SIMD_GROUPS, the x87 group and the
+    other SIMD extensions."""
+    from capstone import x86_const as X  # noqa: PLC0415
+    from ops.thunks import SIMD_GROUPS  # noqa: PLC0415
+    return SIMD_GROUPS | {X.X86_GRP_FPU, X.X86_GRP_SSE4A, X.X86_GRP_AVX, X.X86_GRP_AVX2, X.X86_GRP_AVX512,
+                          X.X86_GRP_FMA, X.X86_GRP_FMA4, X.X86_GRP_F16C, X.X86_GRP_XOP}
+
+
+def is_fp(cs, body: str = "") -> bool:
+    """An x87, MMX or SSE instruction: one that may raise a floating-point exception on the host. By its mnemonic
+    (x87, cvt*, the control loads), an x87/MMX/XMM register operand, capstone's x87 and SIMD groups (which take the
+    SSE conversions with a memory source, cvttss2si r32, m32 and the like, that name no XMM register), or its lifted
+    statement (body) running a host FP or SIMD instruction."""
     mnem = cs.mnemonic.split()[-1]
-    return mnem.startswith("f") or mnem in FP_CONTROL or mnem == "stmxcsr" or bool(FP_OPERAND.search(cs.op_str))
+    return (mnem.startswith(("f", "cvt")) or mnem in FP_CONTROL or mnem == "stmxcsr"
+            or bool(FP_OPERAND.search(cs.op_str)) or not fp_groups().isdisjoint(cs.groups)
+            or bool(HOST_FP.search(body)))
 
 
 def raise_function(entry: int, flags: str = "exact") -> Raised:
@@ -294,7 +327,7 @@ def raise_function(entry: int, flags: str = "exact") -> Raised:
         if m:
             lines[int(m.group(1), 16)] = (int(m.group(3)), m.group(4))
     starts = {cs.address for cs in meta.insns}
-    fp = any(is_fp(cs) for cs in meta.insns)
+    fp = any(is_fp(cs, lines[cs.address][1]) for cs in meta.insns)
     fp_control = {cs.address: (cs.address + cs.size) & 0xFFFFFFFF for cs in meta.insns
                   if cs.mnemonic.split()[-1] in FP_CONTROL}
     insns, resume = [], []
@@ -316,7 +349,7 @@ def raise_function(entry: int, flags: str = "exact") -> Raised:
             raised, why = None, "memory access with no operand"
         if raised is not None:
             x.raised = raised
-            x.accesses = [(a, n, aligned and "_a16" in body) for a, n, aligned in acc]
+            x.accesses = acc
             x.reads, x.kills = flag_effects(body)
         else:
             x.why = why

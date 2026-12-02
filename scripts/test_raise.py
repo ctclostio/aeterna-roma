@@ -90,6 +90,36 @@ class FloatingPoint(unittest.TestCase):
         self.assertFalse(raiser.is_fp(decode(bytes.fromhex("8b442404"))))  # mov eax, [esp+4]
         self.assertFalse(raiser.is_fp(decode(bytes.fromhex("85c0"))))  # test eax, eax
 
+    def test_conversions_from_memory_name_no_xmm_register(self):
+        # cvt*2si r32, m32/m64: no XMM operand, but the host conversion traps when invalid-operation is unmasked
+        for code in ("f30f2c442404", "f30f2d442404", "f20f2c442404", "f20f2d442404"):
+            cs = decode(bytes.fromhex(code))
+            self.assertNotRegex(cs.op_str, r"xmm", code)
+            self.assertTrue(raiser.is_fp(cs), f"{cs.mnemonic} {cs.op_str}")
+
+    def test_a_lifted_statement_on_the_host_fp_unit_counts(self):
+        mov = decode(bytes.fromhex("8b442404"))
+        self.assertTrue(raiser.is_fp(mov, "LIFT_TX(lx_d9e8c3)(0);"))
+        self.assertTrue(raiser.is_fp(mov, "c->r[0] = live_sse_cvttss2si_rm(c, c->r[4] + 0x4u);"))
+        self.assertFalse(raiser.is_fp(mov, "c->r[0] = lift_r32(c, c->r[4] + 0x4u);"))
+
+
+class Alignment(unittest.TestCase):
+    """16-byte operands follow the lifter's rule (ops/thunks.py UNALIGNED_OK): live_sse.h's packed forms check
+    the alignment inside the helper, so the raised check has to come first."""
+
+    def accesses(self, code: str):
+        import ops  # noqa: PLC0415
+        return raiser.stack_accesses(ops.Ins(decode(bytes.fromhex(code))), lambda o: "a")
+
+    def test_packed_operands_must_be_aligned(self):
+        self.assertEqual(self.accesses("0f5800"), [("a", 16, True)])  # addps xmm0, [eax]: live_sse_addps_rm
+        self.assertEqual(self.accesses("0f2800"), [("a", 16, True)])  # movaps xmm0, [eax]
+
+    def test_unaligned_forms_and_size_fixes(self):
+        self.assertEqual(self.accesses("0f1000"), [("a", 16, False)])  # movups xmm0, [eax]
+        self.assertEqual(self.accesses("660f2f00"), [("a", 8, False)])  # comisd xmm0, [eax]: 8 bytes (MEM_SIZE_FIX)
+
 
 class Contract(unittest.TestCase):
     def test_instruction_effects(self):
@@ -125,6 +155,10 @@ class Mutations(unittest.TestCase):
             self.assertEqual(len(out.splitlines()), len(self.CODE.splitlines()), kind)
         out = check_raised.mutate(self.CODE, "nocheck")
         self.assertNotIn("RZ_OK", out)
+        guarded = self.CODE.replace("{\n", "{\n    if (!rz_fp_masked()) RZ_FALLBACK(); /* lifted */\n", 1)
+        out = check_raised.mutate(guarded, "fpguard")
+        self.assertEqual(out, self.CODE)
+        self.assertIsNone(check_raised.mutate(self.CODE, "fpguard"))
         self.assertIsNone(check_raised.mutate("void raised_1(lift_ctx *c) {\n}\n", "cond"))
 
 
@@ -147,6 +181,14 @@ class RaiseARealFunction(unittest.TestCase):
         self.assertTrue(r.stats["fp_guard"])
         self.assertIn("if (!rz_fp_masked()) RZ_FALLBACK();", r.code)
         self.assertEqual(r.stats["resume_points"], 3)  # its three calls
+
+    def test_a_conversion_from_memory_alone_is_guarded(self):
+        # 0x10540bf0: mov eax, [ecx+4]; cvttss2si eax, [eax+0x4c]; ret (one of 35 functions whose only FP
+        # instruction is such a conversion)
+        r = raiser.raise_function(0x10540bf0)
+        self.assertIn("cvttss2si", " ".join(x.text for x in r.insns))
+        self.assertTrue(r.stats["fp_guard"])
+        self.assertIn("if (!rz_fp_masked()) RZ_FALLBACK();", r.code)
 
 
 if __name__ == "__main__":

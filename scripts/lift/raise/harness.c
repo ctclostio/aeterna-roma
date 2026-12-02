@@ -482,7 +482,19 @@ static void begin_data(uint32_t used) {
     g_used = used;
 }
 
-static void make_generic(start_state *s) {
+/* x87 control words and MXCSR values a randomised call may start with (make_cells' set, from test_native64.c):
+ * 0x027e and 0x1f00 unmask the invalid-operation exception, so a raised function's FP guard (raised_rt.h
+ * rz_fp_masked) is exercised, and a function raised without one is reported from a stale c->eip (the mutation
+ * check_raised.py --mutate fpguard). */
+static const uint16_t g_fcws[] = {0x027fu, 0x007fu, 0x037fu, 0x0e7fu, 0x067fu, 0x0a7fu, 0x027eu};
+static const uint32_t g_csrs[] = {0x1f80u, 0x1f80u, 0x1f80u, 0x1f80u, 0x9f80u, 0x3f80u, 0x1fc0u, 0x1f00u, 0x1f81u, 0x1fa0u};
+
+static void fp_control(start_state *s) {
+    s->fcw = rnd() % 3u == 0u ? g_fcws[rnd() % (sizeof g_fcws / sizeof g_fcws[0])] : 0x027fu;
+    s->mxcsr = rnd() % 3u == 0u ? g_csrs[rnd() % (sizeof g_csrs / sizeof g_csrs[0])] : 0x1f80u;
+}
+
+static void make_generic(start_state *s, int bench) {
     static const uint32_t dens[] = {30u, 60u, 85u};
     uint32_t k, used = 0x4000u + (rnd() % 8u) * 0x2000u;
     begin_data(used);
@@ -499,8 +511,9 @@ static void make_generic(start_state *s) {
     base_state(s);
     for (k = STACK_LO; k < STACK_LO + STACK_SIZE; k += 4u) G32(k) = rich();
     G32(s->esp0) = SENTINEL;
-    snprintf(g_note, sizeof g_note, "generic, %u bytes of data, %u%% pointers, pool %u, esp %08x", used, g_pdens, g_pool_n,
-             s->esp0);
+    if (!bench) fp_control(s); /* timed calls keep the masked defaults (and the same draws as before) */
+    snprintf(g_note, sizeof g_note, "generic, %u bytes of data, %u%% pointers, pool %u, esp %08x, fcw %04x, mxcsr %04x", used,
+             g_pdens, g_pool_n, s->esp0, s->fcw, s->mxcsr);
 }
 
 /* 0x1156a650 and 0x1018ce70: the input makers of port/native/test_native64.c (make_dxt, make_cells), to their
@@ -582,8 +595,6 @@ static uint32_t odd_float(void) {
 }
 
 static void make_cells(start_state *s, int bench) {
-    static const uint16_t fcws[] = {0x027fu, 0x007fu, 0x037fu, 0x0e7fu, 0x067fu, 0x0a7fu, 0x027eu};
-    static const uint32_t csrs[] = {0x1f80u, 0x1f80u, 0x1f80u, 0x1f80u, 0x9f80u, 0x3f80u, 0x1fc0u, 0x1f00u, 0x1f81u, 0x1fa0u};
     uint32_t grid, centre, arr, data, cap, count, maxi, kind = bench ? 0u : rnd() % 16u;
     float cs = bench ? 1.0f : (float)(1u + rnd() % 8u) * 0.5f, cx, cy, r;
     begin_data(0u);
@@ -646,8 +657,7 @@ static void make_cells(start_state *s, int bench) {
                 G32(grid + 0x14u) = maxi;
             }
         }
-        s->fcw = rnd() % 3u == 0u ? fcws[rnd() % (sizeof fcws / sizeof fcws[0])] : 0x027fu;
-        s->mxcsr = rnd() % 3u == 0u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])] : 0x1f80u;
+        fp_control(s);
     }
     snprintf(g_note, sizeof g_note, "cells kind %u cap %u count %u maxi %u", kind, cap, count, maxi);
 }
@@ -658,7 +668,7 @@ static void make(start_state *s, int bench) {
     } else if (g_pilot->entry == 0x1018ce70u) {
         make_cells(s, bench);
     } else {
-        make_generic(s);
+        make_generic(s, bench);
     }
     /* the case's bytes, for restores; then the write watch starts from here */
     memcpy(g_snap_data, GP(DATA_LO), g_used);

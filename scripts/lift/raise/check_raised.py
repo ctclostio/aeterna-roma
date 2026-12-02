@@ -5,7 +5,7 @@ recorded (where a cases file exists), and a time per call. The M5 prototype's me
     python scripts/lift/raise/check_raised.py [<entry> ...] [--cases N] [--flags exact|live] [--json PATH]
         builds generated/lifted/raised/<flags>/raise_harness.exe and checks each function: randomised calls, and the
         recorded calls where a cases file holds some (the M4 functions)
-    python scripts/lift/raise/check_raised.py --mutate cond|flags|disp|store|nocheck [<entry> ...]
+    python scripts/lift/raise/check_raised.py --mutate cond|flags|disp|store|nocheck|fpguard [<entry> ...]
         builds each function with one bug of that kind put in and reports whether the randomised calls find it
     python scripts/lift/raise/check_raised.py --bench-only [--bench N] [--rounds R] [<entry> ...]
         times the exact and live builds made before (a speed measurement: run it under live_lock.py run --exclusive)
@@ -103,6 +103,9 @@ MUTATIONS = {
     "store": (re.compile(r"rz_st32\("), lambda m: "(void)("),
     # the first check of an access through a register other than ESP is left out
     "nocheck": (re.compile(r"\n    if \(!\(RZ_OK\((?!esp)[^\n]*"), lambda m: ""),
+    # the FP guard at the entry is left out (raised_rt.h rz_fp_masked): an unmasked exception then traps in raised
+    # code, which the runner reports from a stale c->eip
+    "fpguard": (re.compile(r"\n    if \(!rz_fp_masked\(\)\) RZ_FALLBACK\(\);[^\n]*"), lambda m: ""),
 }
 
 

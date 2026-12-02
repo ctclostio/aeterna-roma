@@ -87,7 +87,10 @@ typedef struct rz_flags {
 #define RZ_CC_G (!(fl.zf | (fl.sf != fl.of)))
 
 /* ---- guest memory: checked before the instruction (RZ_OK), accessed directly here ---- */
-/* Every byte of [a, a + n) is on a mapped guest page and the range does not wrap (n is at most 512). */
+/* Every byte of [a, a + n) is on a mapped guest page and the range does not wrap (n is at most 512). Mapped is all
+ * it checks: enough in the harness, where every guest page is read/write, not in live.exe, whose guest page
+ * protections (read-only views and image sections, PAGE_GUARD, committed PAGE_NOACCESS) are host protections on
+ * pages c->pt still maps; an access they forbid would fault inside raised code (raiser.py). */
 static __forceinline int rz_ok(uint8_t *const *pt, uint32_t a, uint32_t n) {
     uint32_t last = a + (n - 1u);
     return last >= a && pt[a >> 12] != NULL && (((a ^ last) >> 12) == 0u || pt[last >> 12] != NULL);
