@@ -9,6 +9,9 @@
  *   lift_stub_insn  a trial writes seed-derived values; here CPUID, RDTSC,
  *                   RDTSCP and XGETBV execute on the host.
  *
+ * and REP STOS and REP MOVS (lift_stos, lift_movs) run lift_rt.c's loop with
+ * whole-page blocks between its iterations (see "string instructions").
+ *
  * Faults, exceptions, untranslated instructions and the instruction budget
  * keep lift_rt.c's behaviour and end the run (LIVE_JMP_STOP).
  */
@@ -27,12 +30,16 @@ static int live_env_access_fault(const lm_env *env, uint32_t addr, uint32_t len,
 #define lm_env_access_fault live_env_access_fault
 #define lift_leave lift_leave_trial
 #define lift_stub_insn lift_stub_insn_trial
+#define lift_movs lift_movs_trial
+#define lift_stos lift_stos_trial
 #include "../lifted_runtime/lift_rt.c"
 #undef g_ctx
 #undef lm_access_fault
 #undef lm_env_access_fault
 #undef lift_leave
 #undef lift_stub_insn
+#undef lift_movs
+#undef lift_stos
 
 static __declspec(thread) lift_ctx *live_thread_ctx;
 static lift_ctx **live_ctx_slot(void) {
@@ -149,6 +156,98 @@ void lift_stub_insn(lift_ctx *c, uint32_t kind) {
         break;
     default:
         lift_exc(c, LM_X_TRAP);
+    }
+}
+
+/* ---- string instructions --------------------------------------------------------------------------------------------
+ * REP STOS and REP MOVS with DF clear run lift_rt.c's loop (one iteration through lift_w8/16/32 and lift_r8/16/32,
+ * then rep_next), and after each iteration the iterations that follow wholly on the guest pages that iteration wrote
+ * (STOS) or read and wrote (MOVS) run as one block: the host's REP STOS fills the destination, memmove copies the
+ * source, and ECX, EDI and ESI move and the step count grows as that many iterations move and count them. An
+ * iteration that reaches another page runs alone, so an unmapped page, or a page whose guest protection forbids the
+ * access (protection is the same across a page), faults where lift_rt.c's loop faults, with that iteration's registers
+ * and step count. A block stops one iteration short of the last, whose ECX of 0 ends the loop, and short of the step
+ * budget (rep_next calls lift_step_limit from c->budget on). A MOVS block is not taken when its destination starts
+ * inside its source, after the start (the loop would read bytes it wrote there). DF set, no REP prefix, an exploration
+ * record or a trace: lift_rt.c's helper as it is (lift_stos_trial, lift_movs_trial).
+ * scripts/lift/check_live_rt.py (test_live_rt.c, part string) compares both with lift_rt.c's. */
+
+/* How many iterations of size bytes from next on lie wholly on the page of last (the last byte the iteration before
+ * accessed), at most limit. */
+static uint32_t live_rep_room(uint32_t last, uint32_t next, uint32_t size, uint32_t limit) {
+    uint32_t room;
+    if ((last >> 12) != (next >> 12)) {
+        return 0u;
+    }
+    room = (LM_PAGE - (next & (LM_PAGE - 1u))) / size;
+    return room < limit ? room : limit;
+}
+
+/* The iterations a block may take: ECX less the last one, and no more rep_next calls than reach c->budget. */
+static uint32_t live_rep_limit(const lift_ctx *c) {
+    uint64_t left = c->budget > c->steps ? c->budget - c->steps : 0u;
+    uint32_t n = c->r[LM_ECX] - 1u;
+    return left < n ? (uint32_t)left : n;
+}
+
+void lift_stos(lift_ctx *c, uint32_t size, uint32_t rep) {
+    if (rep == LIFT_REP_NONE || c->df || c->xp != NULL || c->trace != NULL) {
+        lift_stos_trial(c, size, rep);
+        return;
+    }
+    if (c->r[LM_ECX] == 0u) {
+        return;
+    }
+    for (;;) {
+        uint32_t next = c->r[LM_EDI] + size, n;
+        wr_n(c, c->r[LM_EDI], c->r[LM_EAX], size);
+        c->r[LM_EDI] = next;
+        if (--c->r[LM_ECX] == 0u) {
+            return;
+        }
+        rep_next(c);
+        n = live_rep_room(next - 1u, next, size, live_rep_limit(c));
+        if (n != 0u) {
+            uint8_t *p = c->pt[next >> 12] + (next & (LM_PAGE - 1u));
+            if (size == 1u) {
+                __stosb(p, (uint8_t)c->r[LM_EAX], n);
+            } else if (size == 2u) {
+                __stosw((unsigned short *)p, (unsigned short)c->r[LM_EAX], n);
+            } else {
+                __stosd((unsigned long *)p, c->r[LM_EAX], n);
+            }
+            c->r[LM_EDI] = next + n * size;
+            c->r[LM_ECX] -= n;
+            c->steps += n;
+        }
+    }
+}
+
+void lift_movs(lift_ctx *c, uint32_t size, uint32_t rep, uint32_t seg_base) {
+    if (rep == LIFT_REP_NONE || c->df || c->xp != NULL || c->trace != NULL) {
+        lift_movs_trial(c, size, rep, seg_base);
+        return;
+    }
+    if (c->r[LM_ECX] == 0u) {
+        return;
+    }
+    for (;;) {
+        uint32_t src = seg_base + c->r[LM_ESI] + size, dst = c->r[LM_EDI] + size, n;
+        wr_n(c, c->r[LM_EDI], rd_n(c, seg_base + c->r[LM_ESI], size), size);
+        c->r[LM_ESI] += size;
+        c->r[LM_EDI] = dst;
+        if (--c->r[LM_ECX] == 0u) {
+            return;
+        }
+        rep_next(c);
+        n = live_rep_room(src - 1u, src, size, live_rep_room(dst - 1u, dst, size, live_rep_limit(c)));
+        if (n != 0u && (dst == src || dst - src >= n * size)) {
+            memmove(c->pt[dst >> 12] + (dst & (LM_PAGE - 1u)), c->pt[src >> 12] + (src & (LM_PAGE - 1u)), (size_t)n * size);
+            c->r[LM_ESI] += n * size;
+            c->r[LM_EDI] = dst + n * size;
+            c->r[LM_ECX] -= n;
+            c->steps += n;
+        }
     }
 }
 

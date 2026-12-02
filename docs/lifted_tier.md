@@ -1001,7 +1001,7 @@ than that into `lifted.dll`:
 
 | Code | Functions | What differs from the verified C |
 | --- | ---: | --- |
-| inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
+| inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`), and runs REP STOS and REP MOVS with DF clear (`lift_stos`, `lift_movs`) as `lift_rt.c`'s loop with whole-page blocks between its iterations |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
 | hot (`hot_functions.tsv`) | 1,050: 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`), 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv`; and 293 start-up rows (291 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
@@ -1169,14 +1169,30 @@ run whose total the file does not keep, so it gives no share.
 
 Not covered by either ledger: the atomic forms themselves (`live_lock_*` in
 `live_rt.c` and the four `INLINE_LEAFS` snippets of `live_ops.py`),
-`live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn` and the two
-page-validity rules, and the runner's dispatch between functions.
+`live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn`, the two
+page-validity rules, `lift_stos` and `lift_movs`, and the runner's dispatch between functions.
 `scripts/lift/check_live_rt.py` (gate step live-rt) holds all but the dispatch
 to what they stand in for, outside the ledgers: `live_lock_*` against the
 host's LOCK instructions, `lift_leave`, `lift_stub_insn`, `live_access_fault`
-and `live_env_access_fault`, and each `INLINE_LEAFS` snippet against its lifted
+and `live_env_access_fault`, `lift_stos` and `lift_movs` against `lift_rt.c`'s own
+(registers, step count, how they end and the pages, across page boundaries, unmapped pages, overlapping copies and
+the step budget), and each `INLINE_LEAFS` snippet against its lifted
 callee (not under `--quick`); mutants of `live_rt.c` must each be caught. The
 dispatch stays uncovered.
+
+`lift_stos` and `lift_movs` (REP STOS, REP MOVS) are `lift_rt.c`'s loop, one iteration and one step at a time, in
+the live build too, except with DF clear and a REP prefix: after each iteration the iterations that follow wholly on
+the page it wrote (and for MOVS the page it read) run as one block, the host's REP STOS or `memmove`, with ECX, EDI,
+ESI and the step count moved as that many iterations move them. A block stops one iteration short of the last and
+short of the step budget, and an iteration onto another page runs alone, so an unmapped page or a guest protection
+fault comes where the loop's comes, with its registers (guest protection is the same across a page). A MOVS block
+whose destination starts inside its source after its start is not taken (the loop would read bytes it had just
+written). In lane q-startup's profiled menu run P, before this, `lift_stos` was the busiest runtime helper: 2.25 s of
+the main thread's 109.4 s to the first frame, 97% of `memset` (`0x116be510`), whose large-block path is REP STOSB
+(`0x116be54c`); `lift_movs` 0.39 s. Measured with the blocks (on top of the 293 start-up rows, same runs and
+conditions as theirs above): 105.85 s and 105.71 s to the TIME TO FIRST FRAME line against 108.98 s and 109.11 s
+without them, 3.3 s less, most of it in "Finished VFS load_release" (1.9 s less) and after the last section to the
+first frame (1.0 s less). The Pydna replay is 388 of 388 ticks identical with them.
 
 Until 2026-12-01 the live build had forms of its own for the VEX-encoded
 instructions (`live_v*`, AVX2 intrinsics on a YMM image) and for FNSTENV and
