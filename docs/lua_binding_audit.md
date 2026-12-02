@@ -451,3 +451,42 @@ cdecl (the callers clean up with `add esp`). The adapters cover:
 * **TODO:** pairs order. Iteration over pointer-keyed tables (light userdata, tables) will differ from the original
   because addresses differ, and GC timing differs, so script-visible order can diverge from the original traces.
 * The 14 functions without a name in `lua_binding_audit_functions.tsv`. They do not affect the binding.
+
+## 10. What the lifted Lua costs (measured 2026-12-02)
+
+The share of processor time in the 531 functions of `lua_binding_audit_functions.tsv` (all but `0x116d1f30`, the
+inlined `fscanf`), from `scripts/lift/profile_live.py` samples: a look at a thread names the lifted function it is
+in, with the helpers that function called (kinds G and H), so a share is Lua's own code, not what Lua calls. The
+module map's `Lua` module is 499 of those 531; it leaves out `luaV_execute` `0x10f4c0f0` and `luaD_precall`
+`0x10f48190` among others, so its shares are lower (12.08% of the main thread in the end turn, against 13.95%).
+Every Lua sample of these runs is on the main thread.
+
+| Phase | Run | Main thread | All threads |
+|---|---|---:|---:|
+| start-up to the menu's first frame | `X:\decompilation` profile of 2026-11-28 (`port/lifted_live/startup_profile.tsv`; the thread of the first look, with 73% of the cycles, taken as the main one) | 0.24% | 0.17% |
+| replay start-up to the battle's first frame | lane p-perf's Pydna replay profile of 2026-12-01 23:11 (`live.exe` `da366fa0...`) | 0.36% | 0.06% |
+| battle conflict phase, ticks 276-387 | the same run | 0.022% | 0.003% |
+| battle conflict phase, ticks 276-387 | `port/lifted_live/battle_profile.tsv` | 0.013% | 0.002% |
+| campaign start-up to the map's first frame (394.8 s) | lane q-lua's campaign profile below | 1.89% | 1.30% |
+| first frame to Rome's turn 1 (11.7 s) | the same run | 11.66% | 9.70% |
+| Rome's turn 1, the scripted clicks to End Turn (64.1 s) | the same run | 0.00% | 0.00% |
+| **End Turn: the confirm click to Rome's turn 2 (306.6 s)** | the same run, `port/lifted_live/campaign_end_turn_profile.tsv` | **13.95%** | 6.79% |
+| the other factions' turns: Carthage's turn start to Rome's turn 2 (260.4 s) | the same run | 15.83% | 7.43% |
+
+The campaign profile: `profile_live.py` at `7b29024` with the machine to itself (2026-12-02 00:25-00:39, 818.7 s,
+`live.exe` `209b53e6...`, `lifted.dll` `fbc94593...`, stand-ins off), Rome's grand campaign from the start-up mode
+(`game_startup_mode campaign main_rome`, `constant_random_seed true`, `show_cpu_moves_level 0`: the switches of lane
+m-campaign's `t4_next_turn`), its scripted End Turn (the clicks of `t4_next_turn`), and a `close` 100 frames after
+Rome's turn 2. The game logged `***ROUND TIME for AI was 263.2`. In the end turn the main thread ran 95.5% of the
+window, so it is the end turn's critical path. Its busiest Lua functions: `luaV_execute` 1.29% of the main thread,
+`luaV_gettable` 1.27%, `index2adr` 1.06%, `luaH_getstr` 1.04%, `lua_pushstring` 0.94%, `luaH_get` 0.85%,
+`luaS_newlstr` 0.80%, `lua_getfield` 0.75%, `luaD_precall` 0.57%: the virtual machine and the engine's API calls,
+not the compiler (start-up's Lua time is the lexer, parser and code generator: `llex`, `luaK_*`).
+
+Not in these shares: the transfers between Lua functions are counted in each function's helpers (H), but the
+runner's dispatch loop and shims are not attributed to a caller (every R and W look of the 2026-12-01 profile has
+guest function 0 below it), and Lua's calls into the image's CRT and allocator are charged to those (the allocator
+`0x10102c60` 0.19% of the main thread in the end turn, `0x100fcc80` 0.22%, `pow` 0.03%, from every caller).
+
+So a native Lua could save at most about 14% of the main thread's time in an end turn and nothing measurable in a
+battle; whether it pays depends on how much faster it runs than the lifted code (not measured).
