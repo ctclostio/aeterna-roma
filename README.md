@@ -63,7 +63,7 @@ These are separate completion axes and must not be blended into one percentage:
 | Live x64 run milestones | 8 / 9 rungs (88.9%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point, VFS, adapter enumeration, device, window, menu, battle. Reached by the last run without a comparison yet: first Present. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
 | Live gameplay record | 15 / 15 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over, manual load, battle results; `campaign_load`: BattleCompleted, load, campaign battle, back on the campaign map; `campaign`: campaign world, campaign turn end, save, manual save (9 run logs). Not established: none. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
-| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond three admitted stand-ins, two of them on by default (Open work). |
+| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond six admitted stand-ins, four of them on by default (Open work). |
 
 Completed work is recorded in [progress.md](progress.md): analysis milestones,
 x64 port milestones, the lifted tier, the live runner, and the type-recovery
@@ -88,7 +88,23 @@ layers.
   FRAME" line came after 132 to 186 s in the runs recorded from 2026-11-28,
   with the 400 hottest functions of `hot_functions.tsv` compiled `/O2`, and
   after 114 to 118 s in the integration's runs of 2026-12-01, and after 106
-  and 107 s in the gate's and the watched run of 2026-12-02 (`eafad6a`). The menu
+  and 107 s in the gate's and the watched run of 2026-12-02 (`eafad6a`).
+  Lane q-startup mapped that time by the game's own start-up sections against
+  the original's two windowed runs (`scripts/lift/startup_sections.py`,
+  `port/lifted_live/startup_sections.tsv`; 111.63 s against 9.41 and 8.89 s):
+  of the 102.5 s excess, the database tables and their fixups take 50.2 s
+  (the 23 of them with a ratio 12 to 27 times the original's), "Finished VFS
+  load_release" 22.8 s,
+  `m_vfs.load_mods` 8.0 s and the time outside the sections, mostly from the
+  last section to the first frame, 19.6 s. All of it is processor time of the
+  main thread in lifted code (from `live.exe`'s start to the menu: 85.7 s in
+  `/O2` code, 11.7 s in runtime helpers, 6.1 s in dispatch transfers, 4.2 s
+  in cold `/Od` code, 0.03 s waiting); none is timers, Steam, the network or
+  file reading. 293 start-up functions on the `/O2` list and REP STOS and REP
+  MOVS run as whole-page blocks (`live_rt.c`) took its exclusive menu runs on
+  a fresh profile from 110.43 and 110.98 s to 105.85, 105.71 and 108.57 s
+  (lane q-startup, on `7b29024`; 289 of those functions were new to the
+  937-function list, which now has 1,226). The menu
   presented 155 to 163 frames a second at 3840x2160 with its window in front
   (the `[fps]` lines of the ladder's run of `54f73b1`); the ladder's run of
   2026-12-01, whose window Windows kept behind another, presented 30.00, which
@@ -111,7 +127,22 @@ layers.
   280-387 at 9.940 a second (`battle_ticks.py bench`, run `integ_bench`,
   exclusive) and 10.074 (run `integ_windowed`, windowed, exclusive);
   `fps_report.py` calls both runs' frame rates not valid for timing (8 and
-  9 Presents were made with the window behind another). The full
+  9 Presents were made with the window behind another). Why faster frames
+  gave fewer ticks (lane q-pace, `live.exe --probe-trace`,
+  `scripts/lift/pace_trace.py`; `docs/lifted_tier.md`, "Battle pace"): the
+  main loop `0x100dbf80` polls the asynchronous model tick once a frame and
+  nothing waits for the pool's job, so a frame takes at most one tick, at
+  the first poll after the worker ends, and ticks come about every F x
+  ceil(R/F) (F the frame time, R the time from the pop to the worker's end);
+  the guest clock, the frame times and the dispatch were checked and do not
+  distort it. On the 937-function build R is 77-78 ms against 91 ms frames,
+  so the replay keeps the game's pace: ticks 280-387 at 10.04-10.25 a second.
+  There the Direct3D bridge's guarded regions no longer cost ticks, so they
+  are back (`017c344`): `GetWriteWatch` from about 10 ms a frame to 1,
+  Presents from 10.9-11.0 to 12.1-12.3 a second, ticks 10.04 and 10.25
+  against 10.04 and 10.15 a second without them (4 exclusive interleaved
+  runs, 388 of 388 ticks identical in each). The worker's model tick is
+  96-97% its own processor time, 98% of it under `0x101b5d90`. The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
   self-tests and replays that run (443 s and 454 s in its two recordings at
   `54f73b1`, 462 s at `3907fb5`, 433 s at `eafad6a`). No
@@ -167,7 +198,7 @@ layers.
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
   and guest SEH with page protections are in the runner (progress.md, "Live
-  runner", gives each step's evidence and gaps). The native tier has three
+  runner", gives each step's evidence and gaps). The native tier has six
   hand-written stand-ins in `port/native/` (`live_ops.NATIVE`), checked by
   `scripts/lift/check_native.py` and admitted by `scripts/lift/verify_native.py`,
   the M4 admission gate (gate step `native-admit`;
@@ -175,27 +206,59 @@ layers.
   compiled as verified, the native core against the original bytes and the
   stand-in against the lifted function, each on 20,000 randomised calls and on
   calls recorded from a replay run, and the Pydna replay's 388 ticks identical
-  with the stand-ins off and on. `0x1156a650` and `0x1018ce70` are on by
-  default (`live.exe --native 0` turns them off). The pilot, `0x1156d710`
-  (Creative Assembly render code, 20.1% of the main thread's battle time in
-  the conflict-phase profile), is admitted but off by default by the owner's
-  decision (`live.exe --native-on 1156d710` runs it): with it the Pydna
-  replay's frames over ticks 280-387 rose from 10.59 to 13.53 a second and
-  its ticks fell from 8.79 to 6.37 a second (lane p-native, means of two
-  exclusive runs each); why faster frames give fewer ticks a second is not
-  established. Not
-  started: structure headers at original layout, adapters between native and
-  lifted code, upstream x64 libcurl and Lua bound at their API
-  entries (the image's Lua is 5.1 with `float` numbers, not stock 5.1.4;
-  `docs/lua_binding_audit.md` finds it replaceable at its 70 entries), and
-  engine data above 4 GiB, which lifted code with 32-bit pointers cannot
-  address. What the guest uses now (the gate's battle run, `f9c5eb0`): at most
+  with the stand-ins off and on. On by default (`live.exe --native 0` turns
+  them off, `--native-skip <entry>` one of them): `0x1156a650`, `0x1018ce70`,
+  `0x11448aa0` (swept-sphere frustum classification,
+  `port/native/frustum_classify.h`; lane q-native2: +2.4% ticks and +3.0%
+  frames a second in its one valid exclusive pair) and `0x1038a6a0` (the
+  grid cell-pair walk of the worker's model tick, `port/native/cell_pairs.h`;
+  lane q-native2, before the 937-function list was merged in: ticks 280-387
+  at 9.693 and 9.549 a second against 7.925 without it, frames unchanged at
+  11.04-11.13 against 11.05; on the merged build not measured). Admitted but
+  off by default (`live.exe --native-on <entry>` runs them), because each
+  gives frames and costs ticks: the pilot `0x1156d710` (the owner's decision
+  of 2026-12-01; frames 10.59 to 13.53 a second, ticks 8.79 to 6.37, lane
+  p-native) and `0x11357e10` (layer blend, `port/native/layer_blend.h`,
+  15.5% of all threads' processor time in the conflict window; frames 11.3
+  to 12.8, ticks 7.8 to 7.1, lane q-native2). Why faster frames cost ticks
+  is now known ("Live execution" above): with `--native-on 1156d710` the
+  worker's model tick is also 10-13 ms longer (cause not established), so R
+  exceeds the frame time. Not started: structure headers at original layout,
+  adapters between native and lifted code, upstream x64 libcurl bound at its
+  API entries, and engine data above 4 GiB, which lifted code with 32-bit
+  pointers cannot address. Lua (lane q-lua): the image's Lua is the Lua 5.1
+  release (its `lua_ident` and messages; `float` numbers, not stock 5.1.4),
+  now vendored unmodified in `third_party/lua-5.1` (MIT, `SOURCE.json` pins
+  every file's SHA-256) and built natively for x64 with the image's
+  configuration (`python scripts/lift/build_lua.py`: 20 of 20 configuration
+  checks, 46 warnings at `/W3`, all in the release's own sources). The
+  binding is not in `live.exe`: the lifted Lua is 0.24-1.89% of the main
+  thread in start-up, 0.00-0.02% in the battle's conflict phase, 13.95% in a
+  campaign end turn (306.6 s, one exclusive profile,
+  `port/lifted_live/campaign_end_turn_profile.tsv`) and 15.83% in its AI
+  turns, so a native binding can pay only in campaign turns;
+  `docs/lua_binding_audit.md` section 12 has its plan, which waits on two
+  owner decisions (an admission rule for a whole-library replacement, and the
+  identity risk of a native Lua heap). What the guest uses now (the gate's
+  battle run, `f9c5eb0`): at most
   1,524 MiB reserved and 1,320 MiB committed of its 4,095.8 MiB range; at the
   conflict probe `0x1018583f` 1,307.8 MiB reserved and 2,788.0 MiB free, the
   largest free run 1,532.6 MiB. The runner's heap gives blocks over 64 KiB
   whole pages from the top of its range (94.0 MiB at most of its 240 MiB, 87.5
   MiB of it Direct3D mirror shadows). Every run's `status.json` has these
-  under `memory`.
+  under `memory`, and since lane q-mem the host's own memory too (`[host
+  memory]` lines, `host_*` keys): committed above 4 GiB, private, at the menu
+  1,154.8 MiB, in the Pydna battle's conflict phase 2,680.9 MiB and at a
+  campaign turn end 3,345.0 MiB; inside the guest's user range the host
+  holds nothing (8 KiB in 2 regions of the hole at `0x7ffe0000`), and every
+  runner and bridge block there has a pointer the guest holds, so nothing
+  host-only was left to move above 4 GiB. The engine sizes nothing by
+  physical memory. `docs/m6_first_type.md` proposes M6's first type: the
+  render object of vtable `0x118e7824` (u16 grid counts and u32 page tables,
+  32.2 MiB at the conflict, 14 functions found, `0x1156d710` among them);
+  `live.exe --alloc-sites` with `scripts/lift/alloc_sites.py` adds the
+  guest's `VirtualAlloc`'d space up by allocation site (Pydna 891.4 MiB at the
+  conflict, a campaign 979.1 MiB at its turn end).
 - **Live coverage:** a battle run of the gate's recipe with
   `live.exe --cov-out` executed 28,269 functions and 1,500,698 distinct
   instructions. `live_verify.py live-gaps` holds them against the ledger's
@@ -217,12 +280,35 @@ layers.
   start-up rung the original's records allow compared, the battle faster, and
   M4's admission gate with a measured pilot. Where it stands: each part of
   that session is reached by a scripted run of its own (the gameplay record,
-  14 of 14 rungs), not yet by one session; M4's gate (`verify_native.py`) and
-  its pilot (`0x1156d710`) are done, the pilot off by default; the first
+  15 of 15 rungs), not yet by one session; M4's gate (`verify_native.py`) and
+  its pilot (`0x1156d710`) are done, the pilot off by default, and five more
+  stand-ins are admitted (four of the six on by default); the first
   Present rung waits on owner decisions about its remaining lines
-  (`docs/live_import_policy.md`, "Windowed"). The next native candidates by
-  the profile (main thread, ticks 280-387, stand-ins off) are `0x11357e10`
-  (6.6%), `0x112ee440` (2.1%) and `0x11448aa0` (1.9%). The handwritten route of
+  (`docs/live_import_policy.md`, "Windowed"). Of the profile's earlier native
+  candidates, `0x11357e10` and `0x11448aa0` are native (lane q-native2) and
+  `0x112ee440` was left: the function index calls it a packed
+  `float3pk` store, not Creative Assembly code. The next candidates the lanes
+  measured: for the battle's pace, the lifted code under `0x101b5d90` (98% of
+  the worker's model tick; the pace needs R + F at most 100 ms, lane q-pace);
+  for start-up, the Creative Assembly string functions (`ca_string_find`,
+  `ca_string_equals`: 21.6 s of the main thread to the menu) and the four
+  functions under `m_vfs.load_mods` (`112da500`, `112c1130`, `112ddd70`,
+  `100f3040`), lane q-startup; and third-party code before the first frame to
+  link from upstream builds, not to write by hand: dlmalloc's `malloc`
+  (`101254a0`) and `free` (`10124e50`), 6.6 s, and IJG libjpeg, about 5 s
+  (which version the image links is not established). The M5 method is
+  proposed in `docs/m5_method_proposal.md` (lane q-m5): a prototype
+  (`scripts/lift/raise/`) raises a lifted function's `/O2` C to C with locals
+  for registers and flags, with prechecked memory, FP guards and the call
+  protocol kept; on ten Creative Assembly functions it needed no hand-written
+  line and matched the lifted functions on 199,745 randomised and 45,008
+  recorded calls with exact flags; in its harness benches it ran 1.10-4.33
+  times the lifted `/O2` speed with exact flags (median per function), and on
+  the recorded calls of `0x1018ce70` and `0x1156a650` 2.45 and 4.69-4.73
+  times, where their hand-written stand-ins run 13.3-13.6 and 29.6-29.8
+  times. No raised function is in
+  `live.exe`: its admission and install path, and a check of the guest's page
+  protections, are owner decisions or next steps. The handwritten route of
   `docs/x64_next_milestone_candidates.md` has no successor frozen: its
   `entry_point` (`0x100edd70`) entry decision is admitted up to the hard stops
   `0x100edf41` and `0x100edf94`, while the lifted build runs `entry_point` to
@@ -289,14 +375,19 @@ layers.
      in the runs of `b93b39a` and `3907fb5` with the ladder's recipe
      (`milestones.LADDER_RUN_ARGS`), which the run archive
      (`scripts/lift/run_archive.py`) keeps, and 118 and 114 s in the watched
-     runs of the same two builds.
+     runs of the same two builds; lane q-startup's exclusive menu runs on a
+     fresh profile came after 110.43 and 110.98 s on `7b29024` and after
+     105.71 to 108.57 s with its two start-up fixes.
      The archive's five earlier runs to the front end took 132 to 201 s:
      `5387eae` 133 and `54f73b1` 132 (the ladder's recipe), `72d6e1d` 135,
      `11c8c69` 201 and `716c6b1` 139 (lanes' scripted front-end sessions).
      The original's came after 9 s in its watched run of 2026-11-30. The
      Pydna replay's ticks 280-387 run at 9.914 a second and its frames at
      10.89 (lane p-perf, medians of 7 exclusive runs; 9.940 ticks a second
-     in the integrated build's exclusive run). The original's conflict ticks
+     in the integrated build's exclusive run), 10.04-10.25 ticks and
+     12.1-12.3 Presents a second with the guarded regions back (lane q-pace),
+     about the game's own pace of 10 a second; faster battles now need the
+     worker's model tick shorter ("Next x64 milestone"). The original's conflict ticks
      came at about 10.2 a second by its tick logs' file times (lane p-orig),
      which is not a timed measurement.
      Hands-on play: every recorded session is scripted input. What the shims
@@ -311,17 +402,27 @@ layers.
      ("Live coverage" above).
   3. **Third-party binding.** Upstream x64 libcurl at the 17 entries the
      engine calls (`docs/libcurl_binding_audit.md`) and Lua at its 70
-     (`docs/lua_binding_audit.md`; the image's Lua is 5.1 with `float`
-     numbers, not stock 5.1.4), through adapters.
+     (`docs/lua_binding_audit.md`; the image's Lua is the 5.1 release with
+     `float` numbers, not stock 5.1.4), through adapters. The Lua 5.1 release
+     is vendored and builds natively for x64 with the image's configuration
+     (lane q-lua); the binding's plan is section 12 of the audit, and the
+     owner decides its admission rule and the identity risk first. dlmalloc
+     and IJG libjpeg, about 11.6 s of the main thread before the first frame
+     (lane q-startup), are next to link from upstream builds.
   4. **M5, native scale-out.** The engine at native width: 77,253 of the
      81,280 canonical functions lie outside the modules `CLAUDE.md` keeps from
      hand reconstruction (MSVC CRT/UCRT 1,718, FaceFX SDK 1,136, Lua 499,
      libcurl 467, import thunks 207), 63,532 of them in the engine group
      (`work/module_map/modules.tsv`, whose module labels are inferred). The
      method, by hand or by a tool that raises lifted C to typed C, is the
-     owner's decision.
+     owner's decision; `docs/m5_method_proposal.md` (lane q-m5) compares the
+     two with measurements and proposes the raiser of `scripts/lift/raise/`.
   5. **M6, memory above 4 GiB.** Lifted code keeps 32-bit pointers, so engine
      data above 4 GiB needs native code ("Native-width migration" above).
+     The host's own memory is above 4 GiB already, and nothing host-only is
+     left in the guest's range (lane q-mem); `docs/m6_first_type.md` proposes
+     the first engine type to move (the render object of vtable
+     `0x118e7824`).
   6. **Rust rewrite.** After decompilation and validation, the engine is to be
      rewritten in Rust for memory safety, modern tooling and long-term
      maintainability (`docs/rust_rewrite_decision.md`, approved 2026-11-19).
