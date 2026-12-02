@@ -490,3 +490,50 @@ guest function 0 below it), and Lua's calls into the image's CRT and allocator a
 
 So a native Lua could save at most about 14% of the main thread's time in an end turn and nothing measurable in a
 battle; whether it pays depends on how much faster it runs than the lifted code (not measured).
+
+## 11. The release, and a native x64 build of it (2026-12-02)
+
+**The image's Lua is the Lua 5.1 release** (lua.org, 2006-02-20), not 5.1.1. Three differences between the two
+releases' sources settle it, each read in the image's bytes:
+
+* `lua_ident` (`0x11846a78`) is 5.1's byte for byte: `$Lua: Lua 5.1 Copyright (C) 1994-2006 Lua.org, PUC-Rio $`,
+  then the authors and URL lines. 5.1.1 builds it from `LUA_RELEASE`, `"Lua 5.1.1"`.
+* `str_format`'s error is 5.1's `invalid option to 'format'` (`0x11922af8`, pushed at `0x116d3a9d`); 5.1.1 has
+  `invalid option '%%%c' to 'format'`.
+* 5.1.1's `index2adr` raises `no calling environment`; the string is not in the image.
+
+Its stock `LUAI_MAXCSTACK` is 2048, the image's `0x800`; its stock `MINSTRTABSIZE` is 32 and `LUA_IDSIZE` 60, so the
+image's `0x800` and 255 are changes (section 9's first TODO).
+
+**Source.** `third_party/lua-5.1`: `COPYRIGHT` (MIT), `README` and `src/` of `https://www.lua.org/ftp/lua-5.1.tar.gz`
+unmodified. `SOURCE.json` pins the tarball (SHA-256 `7f5bb9061eb3b9ba1e406a5aa68001a66cb82bac95748839dc02dd10048472c1`,
+206,877 bytes, both as lua.org's file listing gives them) and each file's SHA-256 as a member of it;
+`scripts/test_build_lua.py` checks them.
+
+**Configuration.** `port/lua_native/luaconf.h` is the release's `luaconf.h` with the image's settings of section 5,
+each marked `image:` with its address: `LUA_NUMBER float` (no `LUA_NUMBER_DOUBLE`), `LUA_INTEGER int`,
+`LUA_IDSIZE 255`, `MINSTRTABSIZE 0x800`, and `LUA_NUMBER_SCAN "%f"` (a deliberate difference: the image's `"%lf"`
+overwrites `g_read`'s return address). `LUAI_UACNUMBER double`, `LUA_NUMBER_FMT "%.14g"`, `LUAI_MAXCSTACK`, the other
+limits and `lua_number2int` (`(int)(d)`: `cvttss2si`, as at `0x10f44d5e`) are the release's. It is compiled as C:
+the image's `OP_MOD` divides in float and floors in double (`0x10f4c946`-`0x10f4c99f`), which is C's `floor`, not
+C++'s float overload. The image's `print` hook (section 5) is not in this build.
+
+**Hooks.** Four things the image does with its own CRT go through functions the build leaves to whoever links it
+(`port/lua_native/luaimg.h`): number to text (`sprintf` `0x10126cd0` with `"%.14g"`), text to number (`strtod`, the
+`FID_conflict_strtod` `0x1169f033` that `luaO_str2d` calls at `0x10f4667d`, stored as a float), the float pow
+(`0x1169b981`) and the error `longjmp`. `luaimg_host.c` gives them the host's CRT. Whether the host's `sprintf`,
+`strtod` and `powf` give the image's results bit for bit is **not established**; a binding can call the image's own.
+The math library's functions (`math.sin` calls `libm_sse2` `sinf` `0x1169b6ce`, `math.sqrt` uses `sqrtss`) call
+the host's here, which is not established to match either.
+
+**Build and test.** `python scripts/lift/build_lua.py` copies the sources to `generated/lua_native/src` with that
+`luaconf.h` in place, compiles them for x64 (`/O2`, no warnings at `/W3`) into `generated/lua_native/lua51img.lib`,
+and runs `port/lua_native/test_lua_native.c`: 20 checks, 0 failed on 2026-12-02. They are facts of the image or of
+C's float: `lua_ident` is the image's; `lua_Number` and `lua_Integer` are 4 bytes; `short_src` is 255 bytes; the
+string table starts at `0x800`; `lua_checkstack` allows `0x800` slots and not `0x801`; `lua_dump`'s header is the
+image's `luaU_header` (`1b 4c 75 61 51 00 01 04 04 04 04 00`) but for `size_t`, 8 here; `1/3` is the float quotient
+and prints as `%.14g` of it; `16777217` reads as `16777216`; `%` floors; `lua_tointeger` truncates and gives
+`0x80000000` for `3e9`; `pcall` and `lua_pcall` catch errors; `string.format`'s bad-option message is 5.1's.
+
+Consequence of the header: a native Lua cannot load the image's precompiled chunks (`ui\coreutils.luac`, section 5)
+without converting their 4-byte `size_t` fields; whether the engine loads any is still open.
