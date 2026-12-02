@@ -904,6 +904,29 @@ evidence: `port/lifted_live/milestones.json`.
     `scripts/run_public_tests.py`: 1,667 tests, OK, 239 skipped (this
     worktree has no `src_canonical_out`, `out` or
     `work\indirect_call_cache` junction).
+    The first `gate.py --record` (`e9d516e`) failed its run step: VFS,
+    adapter enumeration, device, window and battle lost (compared before),
+    because those rungs pass only for records of this checkout's build and
+    the checkout's `generated\lifted\d3d_watch` held the seed's lifted
+    records of 2026-12-01. Made again for this build: the windowed Pydna
+    replay against the original's run `20261201_212129` (`fc5946d`, 388 of
+    388 ticks identical) and a watched run to the menu in the original's
+    conditions from a game mirror (`watch_lifted.py --menu
+    --original-conditions`, records `20261202_101710`, the game folder
+    unchanged). `gate.py --record` at `fc5946d`: every step passed, 9 min
+    45 s; 8 of 9 rungs compared, first Present reached and not compared;
+    TIME TO FIRST FRAME 102 s; the battle probe at 215.997 s; the display
+    mode the same before and after (`e1ae0c0`; run log
+    `20261202-102931-fc5946d89c`). Final figures against the base build:
+    the watched menu run's TIME TO FIRST FRAME line at 102.097 s against
+    107.694 s in the same command's run of `f69ead6` (the base's
+    `lifted.dll` `6327399f`; lane p-cbattle's records `20261202_081836`),
+    one run each; the windowed replay, one exclusive hold, the integrated
+    build against a copy of `f227c62`'s `live.exe` and `lifted.dll`, both
+    windows behind another at every look, 0 Presents occluded, no compiler
+    at either run's start or end: ticks 280-387 10.271 against 10.040 a
+    second, frames 150-200 13.00 against 11.07 a second (`br_windowed`,
+    `base_windowed`, one run each).
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest

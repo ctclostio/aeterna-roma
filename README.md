@@ -104,7 +104,14 @@ layers.
   MOVS run as whole-page blocks (`live_rt.c`) took its exclusive menu runs on
   a fresh profile from 110.43 and 110.98 s to 105.85, 105.71 and 108.57 s
   (lane q-startup, on `7b29024`; 289 of those functions were new to the
-  937-function list, which now has 1,226). The menu
+  937-function list, which now has 1,226). The integrated build of
+  2026-12-02 (`fc5946d`, `live.exe` `6fe9963b`, `lifted.dll` `5d79e678`)
+  came to the line after 102.097 s in its watched run to the menu in the
+  original's conditions (`watch_lifted.py --menu --original-conditions`,
+  exclusive, records `20261202_101710`), against 107.694 s in the same
+  command's run of the base build's sources (`f69ead6`, the same
+  `lifted.dll` `6327399f` as `f227c62`; records `20261202_081836`): one run
+  each, made two hours apart. The menu
   presented 155 to 163 frames a second at 3840x2160 with its window in front
   (the `[fps]` lines of the ladder's run of `54f73b1`); the ladder's run of
   2026-12-01, whose window Windows kept behind another, presented 30.00, which
@@ -142,10 +149,20 @@ layers.
   Presents from 10.9-11.0 to 12.1-12.3 a second, ticks 10.04 and 10.25
   against 10.04 and 10.15 a second without them (4 exclusive interleaved
   runs, 388 of 388 ticks identical in each). The worker's model tick is
-  96-97% its own processor time, 98% of it under `0x101b5d90`. The full
+  96-97% its own processor time, 98% of it under `0x101b5d90`. The
+  integrated build (`fc5946d`) against the base build's binaries
+  (`f227c62`), the Pydna replay windowed, one exclusive hold, each run from
+  an empty profile, both windows behind another at every look and 0
+  Presents occluded, no `cl.exe` or `link.exe` at either run's start or
+  end: ticks 280-387 at 10.271 against 10.040 a second, frames 150-200 at
+  13.00 against 11.07 a second, the last tick 176.6 s against 186.5 s after
+  `live.exe`'s start (runs `br_windowed` and `base_windowed`, one each; 388
+  of 388 ticks identical to the original's and to the reference). The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
   self-tests and replays that run (443 s and 454 s in its two recordings at
-  `54f73b1`, 462 s at `3907fb5`, 433 s at `eafad6a`). No
+  `54f73b1`, 462 s at `3907fb5`, 433 s at `eafad6a`, 585 s at `fc5946d`,
+  where the native admission's step took 56 s and the native harnesses 150
+  s). No
   run changes the desktop's display mode: the bridge creates the game's
   exclusive full-screen swap chain windowed and refuses
   `SetFullscreenState(TRUE)`, and `live.exe` and `orig32.exe` call
@@ -377,7 +394,9 @@ layers.
      (`scripts/lift/run_archive.py`) keeps, and 118 and 114 s in the watched
      runs of the same two builds; lane q-startup's exclusive menu runs on a
      fresh profile came after 110.43 and 110.98 s on `7b29024` and after
-     105.71 to 108.57 s with its two start-up fixes.
+     105.71 to 108.57 s with its two start-up fixes; the integrated build of
+     2026-12-02 came after 102.097 s in its watched run in the original's
+     conditions (107.694 s in the base build's).
      The archive's five earlier runs to the front end took 132 to 201 s:
      `5387eae` 133 and `54f73b1` 132 (the ladder's recipe), `72d6e1d` 135,
      `11c8c69` 201 and `716c6b1` 139 (lanes' scripted front-end sessions).
