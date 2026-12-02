@@ -5,11 +5,12 @@
 port/lifted_live/live_rt.c is the code the live build adds to lift_rt.c, and neither ledger runs it
 (docs/lifted_tier.md, "Not covered by either ledger"): the LOCK-prefixed read-modify-writes live_ops.py emits
 (live_lock_*), lift_leave's real transfer (live_jump), lift_stub_insn on the host, the page rules
-(live_access_fault, live_env_access_fault) and, in live_ops.py itself, the inline leaves (INLINE_LEAFS) that
-replace four calls. The differential program port/lifted_live/test_live_rt.c compares each with what it replaces
-(its header says how): the host's own instruction, the MXCSR and the x87 control and status words where the runner
-resumes and the registers the jump buffer holds (the CRT's longjmp as the control), the host's CPUID / RDTSC /
-RDTSCP / XGETBV, the page rules on the runner's pages, and the lifted callee entered through its call and left
+(live_access_fault, live_env_access_fault), REP STOS and REP MOVS with whole-page blocks (lift_stos, lift_movs)
+and, in live_ops.py itself, the inline leaves (INLINE_LEAFS) that replace four calls. The differential program
+port/lifted_live/test_live_rt.c compares each with what it replaces (its header says how): the host's own
+instruction, the MXCSR and the x87 control and status words where the runner resumes and the registers the jump
+buffer holds (the CRT's longjmp as the control), the host's CPUID / RDTSC / RDTSCP / XGETBV, the page rules on the
+runner's pages, lift_rt.c's own lift_stos and lift_movs, and the lifted callee entered through its call and left
 through its ret.
 
 The inline leaves need the game image (their callees are lifted from it, lifter.lift_function, the form the ledger
@@ -55,11 +56,18 @@ MUTANTS = (
      "return live_access_fault(env, addr, len, fault_addr);", "return lm_access_fault(env, addr, len, fault_addr);"),
     ("fault", "an x87 environment image straddling into an unmapped page faults at that page's first byte",
      "*fault_addr = last;", "*fault_addr = last & ~(LM_PAGE - 1u);"),
+    ("string", "a REP STOSB block fills one byte fewer than it counts", "__stosb(p, (uint8_t)c->r[LM_EAX], n);",
+     "__stosb(p, (uint8_t)c->r[LM_EAX], n - 1u);"),
+    ("string", "a block may take the last iteration", "uint32_t n = c->r[LM_ECX] - 1u;", "uint32_t n = c->r[LM_ECX];"),
+    ("string", "a block runs past the step budget", "uint64_t left = c->budget > c->steps ? c->budget - c->steps : 0u;",
+     "uint64_t left = c->r[LM_ECX];"),
+    ("string", "a REP MOVS block copies when its destination starts inside its source",
+     "if (n != 0u && (dst == src || dst - src >= n * size)) {", "if (n != 0u) {"),
 )
 # A mutant of the generated snippets: each leaf's result goes to EDX instead of EAX.
 LEAF_MUTANT = ("leaf", "the snippets write EDX where the callee writes EAX", "c->r[LM_EAX] = ", "c->r[LM_EDX] = ")
 
-PART_LINE = re.compile(r"^(lock|leave|stub|fault|leafs)\s+(.*)$")
+PART_LINE = re.compile(r"^(lock|leave|stub|fault|string|leafs)\s+(.*)$")
 TOTAL = re.compile(r"^test_live_rt: (\d+) cases, (\d+) mismatches$")
 
 

@@ -1,0 +1,93 @@
+# where the processor time of a window of a profiled live run went: scripts/lift/profile_live.py --report with the window first given and --write-window load_mods.tsv
+# run: live_profile.exe started live.exe at 2026-12-02 00:54:47 (samples.tsv's first line), ended 117.0 s later (its last line)
+# build: live.exe sha256 7a41a606931b14e141f3b6ee888fb3dd4353cfaba27ef29f1c085efd264ad4a9 (1114112 bytes), lifted.dll sha256 fbc9459364fe8ae83703ff0290fc691453fdfc2b1c1d0a4fbb0a9207ed8c9f1f (1296080384 bytes): the run's copy in generated/lifted/live_profile/run
+# run: live.exe's arguments not recorded (no ticks/ticks_provenance.json of this live.exe)
+# window: ms 28115-36896: 28115 ms to 36896 ms of samples.tsv (8.781 s); 2334 looks at threads in 1829 look rounds (a round every 4 ms at the median, 4.8 ms on average, 5 ms at the 90th percentile), 1829 of the looks at the main thread
+# clock: the time-stamp counter's 3.187200 GHz (samples.tsv's last line): the cycles of a second
+# note: lane q-startup run P (profile_live.py, 2026-12-02 00:54, fresh profile, --dpi-aware 0): the window is the section's start and end from startup_sections.py on P's line_times.tsv less 2066 ms, the gap to samples.tsv's clock (startup_sections.py --windows --samples)
+# note: the window: Opening database: Done m_vfs.load_mods (8781 ms)
+# kinds: G lifted code, its own instructions (an atomic form a native stand-in's wrapper ran counts as its own), H helpers and transfers it called, R live.exe (the runner, import shims and bridges), M other modules, W used before a wait the look found the thread blocked in (where is not seen)
+# processors: processor seconds a second of the window; for one thread, the share of the window it ran
+# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W
+# columns of category: threads (all, or main: the main thread), category, cycles, share of those threads' processor time, processors
+# columns of item (the 25 busiest of all threads, then of the main thread): threads, item, category, cycles, share, processors
+# columns of function (every lifted function sampled, busiest first): entry, cycles of all threads with the helpers and transfers it was found in, of them in helpers, share of all threads' processor time, the main thread's cycles, of them in helpers, source of the form that ran, its tier, module (work/module_map)
+thread	292	main thread	27574127701	0.9853	27315085484	80250890	178791327	0	0
+thread	4760	guest thread 11649160	115066606	0.0041	566969	0	480600	0	114019037
+thread	11360	(no [thread] line)	18872777	0.0007	0	0	0	0	18872777
+thread	24052	(no [thread] line)	13104632	0.0005	0	0	0	0	13104632
+thread	29704	(no [thread] line)	3365791	0.0001	0	0	0	0	3365791
+thread	30104	(no [thread] line)	327943	0.0000	0	0	0	0	327943
+thread	29436	(no [thread] line)	200144	0.0000	0	0	0	0	200144
+category	all	lifted code, hot list (/O2)	27235426101	0.9823	0.9732
+category	all	transfers: dispatch loop (run, find_fn, guest_call)	178791327	0.0064	0.0064
+category	all	used before a wait it was found blocked in (where is not seen)	149890324	0.0054	0.0054
+category	all	runtime helpers in lifted.dll	80250890	0.0029	0.0029
+category	all	lifted code, cold (/Od)	80226352	0.0029	0.0029
+category	all	DirectSound bridge	480600	0.0000	0.0000
+category	main	lifted code, hot list (/O2)	27235426101	0.9877	0.9732
+category	main	transfers: dispatch loop (run, find_fn, guest_call)	178791327	0.0065	0.0064
+category	main	runtime helpers in lifted.dll	80250890	0.0029	0.0029
+category	main	lifted code, cold (/Od)	79659383	0.0029	0.0028
+item	all	lifted 112da500 (live_hot_66.c)	lifted code, hot list (/O2)	13786176786	0.4972	0.4926
+item	all	lifted 112c1130 (live_hot_63.c)	lifted code, hot list (/O2)	9673475930	0.3489	0.3456
+item	all	lifted 112ddd70 (live_hot_66.c)	lifted code, hot list (/O2)	2792327015	0.1007	0.0998
+item	all	lifted 100f3040 (live_hot_02.c)	lifted code, hot list (/O2)	856359962	0.0309	0.0306
+item	all	NtWaitForMultipleObjects <- sh_WaitForSingleObject	used before a wait it was found blocked in (where is not seen)	114019037	0.0041	0.0041
+item	all	find_fn	transfers: dispatch loop (run, find_fn, guest_call)	106443883	0.0038	0.0038
+item	all	lifted 100ff8f0 (live_hot_03.c)	lifted code, hot list (/O2)	98548733	0.0036	0.0035
+item	all	run	transfers: dispatch loop (run, find_fn, guest_call)	72347444	0.0026	0.0026
+item	all	lifted.dll!22d0	runtime helpers in lifted.dll	26829439	0.0010	0.0010
+item	all	NtWaitForSingleObject <- -	used before a wait it was found blocked in (where is not seen)	18872777	0.0007	0.0007
+item	all	NtWaitForMultipleObjects <- -	used before a wait it was found blocked in (where is not seen)	16470423	0.0006	0.0006
+item	all	lifted 112d5cc0 (live_hot_66.c)	lifted code, hot list (/O2)	15891022	0.0006	0.0006
+item	all	lifted 10d32eb0 (batch_f120.c)	lifted code, cold (/Od)	14511367	0.0005	0.0005
+item	all	lifted 112d3270 (live_extra_13.c)	lifted code, cold (/Od)	14280308	0.0005	0.0005
+item	all	lifted.dll!4580	runtime helpers in lifted.dll	14271387	0.0005	0.0005
+item	all	lifted.dll@3e40	runtime helpers in lifted.dll	14140401	0.0005	0.0005
+item	all	lifted 100ff8c0 (batch_f006.c)	lifted code, cold (/Od)	13047257	0.0005	0.0005
+item	all	lifted 112e3c60 (live_extra_13.c)	lifted code, cold (/Od)	12659720	0.0005	0.0005
+item	all	lifted 112d7dc0 (live_extra_13.c)	lifted code, cold (/Od)	12648568	0.0005	0.0005
+item	all	lifted 112ac2d0 (live_hot_63.c)	lifted code, hot list (/O2)	12646653	0.0005	0.0005
+item	all	lifted.dll!2a00	runtime helpers in lifted.dll	12526183	0.0005	0.0004
+item	all	lifted 112b5450 (live_extra_12.c)	lifted code, cold (/Od)	12512163	0.0005	0.0004
+item	all	lifted.dll@4d376069	runtime helpers in lifted.dll	12483480	0.0005	0.0004
+item	all	NtWaitForWorkViaWorkerFactory <- -	used before a wait it was found blocked in (where is not seen)	528087	0.0000	0.0000
+item	all	ab_m_Lock	DirectSound bridge	480600	0.0000	0.0000
+item	main	lifted 112da500 (live_hot_66.c)	lifted code, hot list (/O2)	13786176786	0.5000	0.4926
+item	main	lifted 112c1130 (live_hot_63.c)	lifted code, hot list (/O2)	9673475930	0.3508	0.3456
+item	main	lifted 112ddd70 (live_hot_66.c)	lifted code, hot list (/O2)	2792327015	0.1013	0.0998
+item	main	lifted 100f3040 (live_hot_02.c)	lifted code, hot list (/O2)	856359962	0.0311	0.0306
+item	main	find_fn	transfers: dispatch loop (run, find_fn, guest_call)	106443883	0.0039	0.0038
+item	main	lifted 100ff8f0 (live_hot_03.c)	lifted code, hot list (/O2)	98548733	0.0036	0.0035
+item	main	run	transfers: dispatch loop (run, find_fn, guest_call)	72347444	0.0026	0.0026
+item	main	lifted.dll!22d0	runtime helpers in lifted.dll	26829439	0.0010	0.0010
+item	main	lifted 112d5cc0 (live_hot_66.c)	lifted code, hot list (/O2)	15891022	0.0006	0.0006
+item	main	lifted 10d32eb0 (batch_f120.c)	lifted code, cold (/Od)	14511367	0.0005	0.0005
+item	main	lifted 112d3270 (live_extra_13.c)	lifted code, cold (/Od)	14280308	0.0005	0.0005
+item	main	lifted.dll!4580	runtime helpers in lifted.dll	14271387	0.0005	0.0005
+item	main	lifted.dll@3e40	runtime helpers in lifted.dll	14140401	0.0005	0.0005
+item	main	lifted 100ff8c0 (batch_f006.c)	lifted code, cold (/Od)	13047257	0.0005	0.0005
+item	main	lifted 112e3c60 (live_extra_13.c)	lifted code, cold (/Od)	12659720	0.0005	0.0005
+item	main	lifted 112d7dc0 (live_extra_13.c)	lifted code, cold (/Od)	12648568	0.0005	0.0005
+item	main	lifted 112ac2d0 (live_hot_63.c)	lifted code, hot list (/O2)	12646653	0.0005	0.0005
+item	main	lifted.dll!2a00	runtime helpers in lifted.dll	12526183	0.0005	0.0004
+item	main	lifted 112b5450 (live_extra_12.c)	lifted code, cold (/Od)	12512163	0.0005	0.0004
+item	main	lifted.dll@4d376069	runtime helpers in lifted.dll	12483480	0.0005	0.0004
+function	112da500	13798876662	12699876	0.4977	13798876662	12699876	live_hot_66.c	hot, /O2	U: wave-1 '_atexit chain' rows
+function	112c1130	9685959410	12483480	0.3494	9685959410	12483480	live_hot_63.c	hot, /O2	fs
+function	112ddd70	2792327015	0	0.1007	2792327015	0	live_hot_66.c	hot, /O2	fs
+function	100f3040	856359962	0	0.0309	856359962	0	live_hot_02.c	hot, /O2	core
+function	100ff8f0	112678296	14129563	0.0041	112678296	14129563	live_hot_03.c	hot, /O2	core
+function	112e3c60	26800121	14140401	0.0010	26800121	14140401	live_extra_13.c	extra and atomic forms, /Od	fs
+function	112d5cc0	15891022	0	0.0006	15891022	0	live_hot_66.c	hot, /O2	fs
+function	10d32eb0	14511367	0	0.0005	14511367	0	batch_f120.c	inventory, /Od	core
+function	112d3270	14280308	0	0.0005	14280308	0	live_extra_13.c	extra and atomic forms, /Od	fs
+function	112c14b0	14271387	14271387	0.0005	14271387	14271387	live_hot_63.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	100ff8c0	13047257	0	0.0005	13047257	0	batch_f006.c	inventory, /Od	fs
+function	112d7dc0	12648568	0	0.0005	12648568	0	live_extra_13.c	extra and atomic forms, /Od	fs
+function	112ac2d0	12646653	0	0.0005	12646653	0	live_hot_63.c	hot, /O2	MSVC CRT/UCRT runtime
+function	112dc030	12526183	12526183	0.0005	12526183	12526183	live_extra_13.c	extra and atomic forms, /Od	fs
+function	112b5450	12512163	0	0.0005	12512163	0	live_extra_12.c	extra and atomic forms, /Od	core
+function	1166bd40	288106	0	0.0000	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	1160f0f0	278863	0	0.0000	0	0	batch_f204.c	inventory, /Od	Wwise SDK

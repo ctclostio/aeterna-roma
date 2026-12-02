@@ -1,0 +1,527 @@
+# where the processor time of a window of a profiled live run went: scripts/lift/profile_live.py --report with the window first given and --write-window database_tables.tsv
+# run: live_profile.exe started live.exe at 2026-12-02 00:54:47 (samples.tsv's first line), ended 117.0 s later (its last line)
+# build: live.exe sha256 7a41a606931b14e141f3b6ee888fb3dd4353cfaba27ef29f1c085efd264ad4a9 (1114112 bytes), lifted.dll sha256 fbc9459364fe8ae83703ff0290fc691453fdfc2b1c1d0a4fbb0a9207ed8c9f1f (1296080384 bytes): the run's copy in generated/lifted/live_profile/run
+# run: live.exe's arguments not recorded (no ticks/ticks_provenance.json of this live.exe)
+# window: ms 37901-91173: 37901 ms to 91173 ms of samples.tsv (53.272 s); 14115 looks at threads in 11013 look rounds (a round every 4 ms at the median, 4.8 ms on average, 5 ms at the 90th percentile), 11013 of the looks at the main thread
+# clock: the time-stamp counter's 3.187200 GHz (samples.tsv's last line): the cycles of a second
+# note: lane q-startup run P (profile_live.py, 2026-12-02 00:54, fresh profile, --dpi-aware 0): the window is the section's start and end from startup_sections.py on P's line_times.tsv less 2066 ms, the gap to samples.tsv's clock (startup_sections.py --windows --samples)
+# note: the window: Opening database: from the end of Database directory mapping to FINISHED opening database (every table and fixup)
+# kinds: G lifted code, its own instructions (an atomic form a native stand-in's wrapper ran counts as its own), H helpers and transfers it called, R live.exe (the runner, import shims and bridges), M other modules, W used before a wait the look found the thread blocked in (where is not seen)
+# processors: processor seconds a second of the window; for one thread, the share of the window it ran
+# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W
+# columns of category: threads (all, or main: the main thread), category, cycles, share of those threads' processor time, processors
+# columns of item (the 25 busiest of all threads, then of the main thread): threads, item, category, cycles, share, processors
+# columns of function (every lifted function sampled, busiest first): entry, cycles of all threads with the helpers and transfers it was found in, of them in helpers, share of all threads' processor time, the main thread's cycles, of them in helpers, source of the form that ran, its tier, module (work/module_map)
+thread	292	main thread	166202416426	0.9789	132876743660	17944546596	15381126170	0	0
+thread	4760	guest thread 11649160	692614743	0.0041	7358464	1400684	1705686	0	682149909
+thread	11360	(no [thread] line)	110517847	0.0007	0	0	0	0	110517847
+thread	24052	(no [thread] line)	95012451	0.0006	0	0	0	208431	94804020
+thread	29704	(no [thread] line)	20800915	0.0001	0	0	0	594696	20206219
+thread	25328	(no [thread] line)	423552	0.0000	0	0	0	0	423552
+category	all	lifted code, hot list (/O2)	127537511872	0.7631	0.7512
+category	all	runtime helpers in lifted.dll	17945947280	0.1074	0.1057
+category	all	transfers: dispatch loop (run, find_fn, guest_call)	12512033539	0.0749	0.0737
+category	all	lifted code, cold (/Od)	5346590252	0.0320	0.0315
+category	all	runner, other	2092354115	0.0125	0.0123
+category	all	used before a wait it was found blocked in (where is not seen)	908101547	0.0054	0.0053
+category	all	import shims	778210595	0.0047	0.0046
+category	all	other modules (no live.exe or lifted frame: driver and system threads)	803127	0.0000	0.0000
+category	all	DirectSound bridge	233607	0.0000	0.0000
+category	main	lifted code, hot list (/O2)	127533524297	0.7673	0.7511
+category	main	runtime helpers in lifted.dll	17944546596	0.1080	0.1057
+category	main	transfers: dispatch loop (run, find_fn, guest_call)	12510832356	0.0753	0.0737
+category	main	lifted code, cold (/Od)	5343219363	0.0321	0.0315
+category	main	runner, other	2092354115	0.0126	0.0123
+category	main	import shims	777939699	0.0047	0.0046
+item	all	lifted 100ff8f0 (live_hot_03.c)	lifted code, hot list (/O2)	30187725486	0.1806	0.1778
+item	all	lifted 100f28a0 (live_hot_01.c)	lifted code, hot list (/O2)	15364743703	0.0919	0.0905
+item	all	lifted 10e77f10 (live_hot_57.c)	lifted code, hot list (/O2)	11232807089	0.0672	0.0662
+item	all	run	transfers: dispatch loop (run, find_fn, guest_call)	9128414757	0.0546	0.0538
+item	all	lifted 100ef2c0 (live_hot_00.c)	lifted code, hot list (/O2)	6430856395	0.0385	0.0379
+item	all	lifted 10124e50 (live_hot_05.c)	lifted code, hot list (/O2)	5461351535	0.0327	0.0322
+item	all	lifted 112ac2d0 (live_hot_63.c)	lifted code, hot list (/O2)	4982683579	0.0298	0.0293
+item	all	lifted.dll!22d0	runtime helpers in lifted.dll	4655878439	0.0279	0.0274
+item	all	lifted 101254a0 (live_hot_05.c)	lifted code, hot list (/O2)	4544823877	0.0272	0.0268
+item	all	lifted 110099b0 (live_hot_61.c)	lifted code, hot list (/O2)	4220195146	0.0253	0.0249
+item	all	lifted 112c14b0 (live_hot_63.c)	lifted code, hot list (/O2)	3599532923	0.0215	0.0212
+item	all	find_fn	transfers: dispatch loop (run, find_fn, guest_call)	3383618782	0.0202	0.0199
+item	all	lifted 100e10c0 (live_hot_00.c)	lifted code, hot list (/O2)	3307041843	0.0198	0.0195
+item	all	lifted 112c9ad0 (live_hot_64.c)	lifted code, hot list (/O2)	2750367600	0.0165	0.0162
+item	all	lifted 100f26b0 (live_hot_01.c)	lifted code, hot list (/O2)	2444545650	0.0146	0.0144
+item	all	lifted 100fcc80 (live_hot_03.c)	lifted code, hot list (/O2)	2403004075	0.0144	0.0142
+item	all	lifted 11371990 (live_hot_76.c)	lifted code, hot list (/O2)	2272734785	0.0136	0.0134
+item	all	lifted.dll@4d376010	runtime helpers in lifted.dll	2116537684	0.0127	0.0125
+item	all	lifted.dll!4760	runtime helpers in lifted.dll	1832086474	0.0110	0.0108
+item	all	memcpy_repmovs <- map_view	runner, other	1685161638	0.0101	0.0099
+item	all	lifted 10e85670 (live_hot_58.c)	lifted code, hot list (/O2)	1463108681	0.0088	0.0086
+item	all	lifted 10e4fda0 (live_hot_56.c)	lifted code, hot list (/O2)	1308212837	0.0078	0.0077
+item	all	lifted.dll!46a0	runtime helpers in lifted.dll	1267185613	0.0076	0.0075
+item	all	lifted 1134b840 (live_hot_71.c)	lifted code, hot list (/O2)	1231146090	0.0074	0.0073
+item	all	lifted 100f3090 (live_hot_02.c)	lifted code, hot list (/O2)	1170732658	0.0070	0.0069
+item	main	lifted 100ff8f0 (live_hot_03.c)	lifted code, hot list (/O2)	30187725486	0.1816	0.1778
+item	main	lifted 100f28a0 (live_hot_01.c)	lifted code, hot list (/O2)	15364743703	0.0924	0.0905
+item	main	lifted 10e77f10 (live_hot_57.c)	lifted code, hot list (/O2)	11232807089	0.0676	0.0662
+item	main	run	transfers: dispatch loop (run, find_fn, guest_call)	9128178599	0.0549	0.0538
+item	main	lifted 100ef2c0 (live_hot_00.c)	lifted code, hot list (/O2)	6430856395	0.0387	0.0379
+item	main	lifted 10124e50 (live_hot_05.c)	lifted code, hot list (/O2)	5461351535	0.0329	0.0322
+item	main	lifted 112ac2d0 (live_hot_63.c)	lifted code, hot list (/O2)	4982683579	0.0300	0.0293
+item	main	lifted.dll!22d0	runtime helpers in lifted.dll	4655878439	0.0280	0.0274
+item	main	lifted 101254a0 (live_hot_05.c)	lifted code, hot list (/O2)	4544823877	0.0273	0.0268
+item	main	lifted 110099b0 (live_hot_61.c)	lifted code, hot list (/O2)	4220195146	0.0254	0.0249
+item	main	lifted 112c14b0 (live_hot_63.c)	lifted code, hot list (/O2)	3599532923	0.0217	0.0212
+item	main	find_fn	transfers: dispatch loop (run, find_fn, guest_call)	3382653757	0.0204	0.0199
+item	main	lifted 100e10c0 (live_hot_00.c)	lifted code, hot list (/O2)	3307041843	0.0199	0.0195
+item	main	lifted 112c9ad0 (live_hot_64.c)	lifted code, hot list (/O2)	2750367600	0.0165	0.0162
+item	main	lifted 100f26b0 (live_hot_01.c)	lifted code, hot list (/O2)	2444545650	0.0147	0.0144
+item	main	lifted 100fcc80 (live_hot_03.c)	lifted code, hot list (/O2)	2403004075	0.0145	0.0142
+item	main	lifted 11371990 (live_hot_76.c)	lifted code, hot list (/O2)	2272734785	0.0137	0.0134
+item	main	lifted.dll@4d376010	runtime helpers in lifted.dll	2116537684	0.0127	0.0125
+item	main	lifted.dll!4760	runtime helpers in lifted.dll	1832086474	0.0110	0.0108
+item	main	memcpy_repmovs <- map_view	runner, other	1685161638	0.0101	0.0099
+item	main	lifted 10e85670 (live_hot_58.c)	lifted code, hot list (/O2)	1463108681	0.0088	0.0086
+item	main	lifted 10e4fda0 (live_hot_56.c)	lifted code, hot list (/O2)	1308212837	0.0079	0.0077
+item	main	lifted.dll!46a0	runtime helpers in lifted.dll	1267185613	0.0076	0.0075
+item	main	lifted 1134b840 (live_hot_71.c)	lifted code, hot list (/O2)	1231146090	0.0074	0.0073
+item	main	lifted 100f3090 (live_hot_02.c)	lifted code, hot list (/O2)	1170732658	0.0070	0.0069
+function	100ff8f0	30368017901	180292415	0.1817	30368017901	180292415	live_hot_03.c	hot, /O2	core
+function	100f28a0	17915397977	2550654274	0.1072	17915397977	2550654274	live_hot_01.c	hot, /O2	core
+function	10e77f10	13051947960	1819140871	0.0781	13051947960	1819140871	live_hot_57.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	112c14b0	6894806144	3295273221	0.0413	6894806144	3295273221	live_hot_63.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	100ef2c0	6747926881	317070486	0.0404	6747926881	317070486	live_hot_00.c	hot, /O2	core
+function	10124e50	6386853469	925501934	0.0382	6386853469	925501934	live_hot_05.c	hot, /O2	core
+function	101254a0	5798249311	1253425434	0.0347	5798249311	1253425434	live_hot_05.c	hot, /O2	dlmalloc
+function	112ac2d0	5304781236	322097657	0.0317	5304781236	322097657	live_hot_63.c	hot, /O2	MSVC CRT/UCRT runtime
+function	110099b0	4233285430	13090284	0.0253	4233285430	13090284	live_hot_61.c	hot, /O2	core
+function	100e10c0	3347073114	40031271	0.0200	3347073114	40031271	live_hot_00.c	hot, /O2	core
+function	112c9ad0	2922817444	172449844	0.0175	2922817444	172449844	live_hot_64.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	100f26b0	2670641311	226095661	0.0160	2670641311	226095661	live_hot_01.c	hot, /O2	core
+function	100fcc80	2608045135	205041060	0.0156	2608045135	205041060	live_hot_03.c	hot, /O2	core
+function	11371990	2568303857	295569072	0.0154	2568303857	295569072	live_hot_76.c	hot, /O2	core
+function	10e85670	1681068569	217959888	0.0101	1681068569	217959888	live_hot_58.c	hot, /O2	U: superseded placeholder names
+function	10e4fda0	1443256230	135043393	0.0086	1443256230	135043393	live_hot_56.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	1135a780	1394034609	257184203	0.0083	1394034609	257184203	live_hot_73.c	hot, /O2	core
+function	1134b840	1285161275	54015185	0.0077	1285161275	54015185	live_hot_71.c	hot, /O2	core-math
+function	100f3090	1200428169	29695511	0.0072	1200428169	29695511	live_hot_02.c	hot, /O2	core
+function	100f3040	1165632485	0	0.0070	1165632485	0	live_hot_02.c	hot, /O2	core
+function	100f1c80	1117865117	312603907	0.0067	1117865117	312603907	live_hot_01.c	hot, /O2	core
+function	10def920	1053443421	0	0.0063	1053443421	0	live_hot_47.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	10e84590	1003383606	210190297	0.0060	1003383606	210190297	live_hot_57.c	hot, /O2	campaign
+function	116bde50	807685542	45267190	0.0048	807685542	45267190	live_hot_119.c	hot, /O2	MSVC CRT/UCRT runtime
+function	10dfd650	773407130	28171486	0.0046	773407130	28171486	live_hot_49.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	100eb460	688468177	0	0.0041	688468177	0	live_hot_00.c	hot, /O2	core
+function	100f7040	681734356	0	0.0041	681734356	0	live_hot_02.c	hot, /O2	core
+function	10e19410	593502888	62338675	0.0036	593502888	62338675	live_hot_51.c	hot, /O2	U: subsystem 'unknown'
+function	116bd8d0	593165405	105976994	0.0035	593165405	105976994	live_hot_119.c	hot, /O2	MSVC CRT/UCRT runtime
+function	100f1700	560541033	40904507	0.0034	560541033	40904507	live_hot_01.c	hot, /O2	core
+function	1016f190	539644514	0	0.0032	539644514	0	live_hot_06.c	hot, /O2	core
+function	10e89980	509935299	26050219	0.0031	509935299	26050219	live_hot_59.c	hot, /O2	core
+function	100f28e0	483015978	12606817	0.0029	483015978	12606817	live_hot_01.c	hot, /O2	core
+function	116be510	458457600	239016398	0.0027	458066875	238625673	live_hot_119.c	hot, /O2	MSVC CRT/UCRT runtime
+function	10e16220	447270271	39986334	0.0027	447270271	39986334	live_hot_51.c	hot, /O2	U: superseded placeholder names
+function	10113760	442194019	23640528	0.0026	442194019	23640528	live_hot_03.c	hot, /O2	core
+function	100ec210	441445085	54558571	0.0026	441445085	54558571	live_hot_00.c	hot, /O2	core
+function	100eb8a0	438949011	25401664	0.0026	438949011	25401664	live_hot_00.c	hot, /O2	core
+function	10dc7780	411766137	52134220	0.0025	411766137	52134220	live_hot_46.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	1136f030	400039883	54126732	0.0024	400039883	54126732	live_hot_76.c	hot, /O2	core
+function	10ccfa00	381282797	0	0.0023	381282797	0	live_hot_45.c	hot, /O2	core
+function	110e2700	371018425	64214227	0.0022	371018425	64214227	live_hot_61.c	hot, /O2	core
+function	10e8c6f0	351556366	50209909	0.0021	351556366	50209909	live_hot_59.c	hot, /O2	U: superseded placeholder names
+function	10e92050	320174308	42611784	0.0019	320174308	42611784	live_hot_59.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	10e84710	314278360	52163546	0.0019	314278360	52163546	live_hot_58.c	hot, /O2	U: superseded placeholder names
+function	10da8670	307360657	216435863	0.0018	307360657	216435863	batch_f124.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	1055bff0	303251341	0	0.0018	303251341	0	live_hot_40.c	hot, /O2	fs
+function	10e15a70	297460248	58258045	0.0018	297460248	58258045	live_hot_50.c	hot, /O2	campaign
+function	105e92c0	284111807	57666535	0.0017	284111807	57666535	live_hot_40.c	hot, /O2	fs
+function	100f1850	278588416	85277110	0.0017	278588416	85277110	live_hot_01.c	hot, /O2	core
+function	10103ec0	273812379	0	0.0016	273812379	0	live_hot_03.c	hot, /O2	core
+function	1137c000	259205409	10570005	0.0016	259205409	10570005	live_hot_77.c	hot, /O2	core-math
+function	11364010	257588636	175876827	0.0015	257588636	175876827	live_hot_74.c	hot, /O2	anim
+function	113728d0	253328578	0	0.0015	253328578	0	live_hot_77.c	hot, /O2	U: superseded placeholder names
+function	101145e0	226123071	0	0.0014	226123071	0	live_hot_03.c	hot, /O2	fs
+function	10e02cf0	208249094	12424839	0.0012	208249094	12424839	live_hot_50.c	hot, /O2	U: wave-1 '_atexit chain' rows
+function	100f2920	204272045	0	0.0012	204272045	0	live_hot_02.c	hot, /O2	core
+function	100f17a0	183592867	0	0.0011	183592867	0	live_hot_01.c	hot, /O2	core
+function	10e83b50	183329306	54937185	0.0011	183329306	54937185	live_hot_57.c	hot, /O2	core
+function	100ef330	180455270	0	0.0011	180455270	0	live_hot_00.c	hot, /O2	core
+function	100e76e0	180170993	14294970	0.0011	180170993	14294970	live_hot_00.c	hot, /O2	core
+function	108a26d0	173066850	33496008	0.0010	173066850	33496008	live_hot_43.c	hot, /O2	core
+function	10e2bbb0	167982951	0	0.0010	167982951	0	live_hot_52.c	hot, /O2	U: superseded placeholder names
+function	100f16b0	165227144	0	0.0010	165227144	0	live_hot_00.c	hot, /O2	core
+function	10597e60	163423304	27119139	0.0010	163423304	27119139	live_hot_40.c	hot, /O2	fs
+function	10ea54a0	160033610	131464703	0.0010	160033610	131464703	batch_f135.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	11351300	147218684	26464848	0.0009	147218684	26464848	batch_f179.c	inventory, /Od	U: superseded placeholder names
+function	11371c10	146643108	0	0.0009	146643108	0	live_hot_76.c	hot, /O2	core
+function	10e1ec90	145039414	0	0.0009	145039414	0	batch_f129.c	inventory, /Od	campaign
+function	100f1720	144958145	12804091	0.0009	144958145	12804091	live_hot_01.c	hot, /O2	core
+function	1036a710	143654022	44235558	0.0009	143654022	44235558	live_hot_16.c	hot, /O2	core
+function	113663f0	140235969	0	0.0008	140235969	0	live_hot_75.c	hot, /O2	core
+function	112c8c40	139915037	29122805	0.0008	139915037	29122805	batch_f174.c	inventory, /Od	fs
+function	1168b9ea	135477142	15243420	0.0008	135477142	15243420	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	100e77a0	133575776	14242705	0.0008	133575776	14242705	live_hot_00.c	hot, /O2	core
+function	100f3150	131346467	13524990	0.0008	131346467	13524990	live_hot_02.c	hot, /O2	core
+function	10e43390	131266795	102978665	0.0008	131266795	102978665	batch_f131.c	inventory, /Od	core
+function	109634d0	127613534	12224693	0.0008	127613534	12224693	batch_f083.c	inventory, /Od	core
+function	100ef8f0	126099073	31023849	0.0008	126099073	31023849	live_hot_00.c	hot, /O2	MSVC STL instantiations (std_*)
+function	100f2530	122723401	0	0.0007	122723401	0	live_hot_01.c	hot, /O2	core
+function	10dfc060	121833271	12368429	0.0007	121833271	12368429	live_hot_48.c	hot, /O2	U: superseded placeholder names
+function	11370ef0	120497923	12417827	0.0007	120497923	12417827	live_hot_76.c	hot, /O2	anim
+function	100f1800	120299052	0	0.0007	120299052	0	live_hot_01.c	hot, /O2	core
+function	10122cb0	119831838	119831838	0.0007	119831838	119831838	live_hot_04.c	hot, /O2	fs
+function	1134a450	117864503	11616616	0.0007	117864503	11616616	live_hot_70.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	1135c1f0	117822753	117822753	0.0007	117822753	117822753	batch_f179.c	inventory, /Od	anim
+function	116a66d3	115452262	12709757	0.0007	115452262	12709757	live_hot_119.c	hot, /O2	MSVC CRT/UCRT runtime
+function	10dea030	115094675	12808870	0.0007	115094675	12808870	batch_f127.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	107e0650	108430979	26929830	0.0006	108430979	26929830	live_hot_43.c	hot, /O2	core
+function	101002b0	106988221	0	0.0006	106988221	0	live_hot_03.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	10e13f80	105589773	0	0.0006	105589773	0	batch_f129.c	inventory, /Od	Wwise SDK
+function	10e2ea00	103116343	0	0.0006	103116343	0	live_hot_53.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	10ea1760	98709042	0	0.0006	98709042	0	live_hot_60.c	hot, /O2	campaign
+function	10e00a40	96806080	0	0.0006	96806080	0	live_hot_50.c	hot, /O2	campaign
+function	100ffbb0	95315838	0	0.0006	95315838	0	live_hot_03.c	hot, /O2	core
+function	10e297f0	94974831	0	0.0006	94974831	0	live_hot_52.c	hot, /O2	U: subsystem 'unknown'
+function	112bdc00	92373597	39420319	0.0006	92373597	39420319	live_hot_63.c	hot, /O2	core
+function	10e15cb0	91535423	25030379	0.0005	91535423	25030379	live_hot_51.c	hot, /O2	U: subsystem 'unknown'
+function	10dd3e60	91239350	0	0.0005	91239350	0	live_hot_46.c	hot, /O2	battle
+function	1134e730	89487773	89487773	0.0005	89487773	89487773	batch_f179.c	inventory, /Od	core
+function	11693706	88065100	0	0.0005	88065100	0	live_hot_117.c	hot, /O2	U: superseded placeholder names
+function	112bff80	85672938	57102439	0.0005	85672938	57102439	batch_f174.c	inventory, /Od	fs
+function	10e867e0	85549281	71132886	0.0005	85549281	71132886	batch_f133.c	inventory, /Od	core
+function	100f33b0	84832837	45561351	0.0005	84832837	45561351	batch_f005.c	inventory, /Od	core
+function	10e29cc0	84056487	27443574	0.0005	84056487	27443574	batch_f130.c	inventory, /Od	anim
+function	112c0250	82195598	0	0.0005	82195598	0	live_hot_63.c	hot, /O2	MSVC STL instantiations (std_*)
+function	100f2fe0	81873077	23739327	0.0005	81873077	23739327	live_hot_02.c	hot, /O2	core
+function	10e92ab0	81806465	12648247	0.0005	81806465	12648247	live_hot_59.c	hot, /O2	campaign
+function	102991e0	81215919	0	0.0005	81215919	0	live_hot_09.c	hot, /O2	core
+function	10e1a160	80521785	38110464	0.0005	80521785	38110464	batch_f129.c	inventory, /Od	U: superseded placeholder names
+function	10e02420	79660024	28265822	0.0005	79660024	28265822	live_hot_50.c	hot, /O2	core
+function	100f2ac0	74410394	31755906	0.0004	74410394	31755906	batch_f005.c	inventory, /Od	U: shape-only small stubs
+function	112e1260	71888844	0	0.0004	71888844	0	batch_f175.c	inventory, /Od	core
+function	101c8760	71232316	0	0.0004	71232316	0	live_hot_08.c	hot, /O2	core
+function	1135c0a0	71019109	54768915	0.0004	71019109	54768915	batch_f179.c	inventory, /Od	anim
+function	1137ae50	70007554	28580697	0.0004	70007554	28580697	batch_f180.c	inventory, /Od	anim
+function	10d99a20	69691404	26620693	0.0004	69691404	26620693	batch_f124.c	inventory, /Od	core
+function	10e88200	69579540	29226065	0.0004	69579540	29226065	batch_f133.c	inventory, /Od	core
+function	112c8be0	69016713	13497261	0.0004	69016713	13497261	live_hot_63.c	hot, /O2	fs
+function	10e7bbc0	68570537	42947375	0.0004	68570537	42947375	batch_f133.c	inventory, /Od	U: superseded placeholder names
+function	100f29b0	68466640	0	0.0004	68466640	0	live_hot_02.c	hot, /O2	core
+function	100fcc50	68291032	14193940	0.0004	68291032	14193940	live_hot_02.c	hot, /O2	core
+function	113757f0	67775697	0	0.0004	67775697	0	batch_f180.c	inventory, /Od	core
+function	10c4e760	66910107	25232435	0.0004	66910107	25232435	batch_f111.c	inventory, /Od	core
+function	10dea6d0	65611405	28184871	0.0004	65611405	28184871	batch_f127.c	inventory, /Od	campaign
+function	10c1e0c0	64560652	12498138	0.0004	64560652	12498138	batch_f109.c	inventory, /Od	core
+function	1137ad50	64044359	12535109	0.0004	64044359	12535109	live_hot_77.c	hot, /O2	anim
+function	10c97de0	60212629	44327665	0.0004	60212629	44327665	batch_f114.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	112ab5e0	58852100	42804278	0.0004	58852100	42804278	batch_f173.c	inventory, /Od	core
+function	108bfc70	57994161	57994161	0.0003	57994161	57994161	batch_f076.c	inventory, /Od	core
+function	11689985	56807320	0	0.0003	56807320	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10e19240	56291984	0	0.0003	56291984	0	live_hot_51.c	hot, /O2	U: subsystem 'unknown'
+function	10ca9ff0	55943323	0	0.0003	55943323	0	batch_f115.c	inventory, /Od	core
+function	11379fb0	55895201	0	0.0003	55895201	0	live_hot_77.c	hot, /O2	core
+function	112d9960	55703978	12738757	0.0003	55703978	12738757	live_hot_66.c	hot, /O2	core
+function	112ce410	55610603	0	0.0003	55610603	0	live_extra_13.c	extra and atomic forms, /Od	fs
+function	101056d0	55504157	14274255	0.0003	55504157	14274255	batch_f006.c	inventory, /Od	core
+function	10ca2b30	55488855	0	0.0003	55488855	0	batch_f115.c	inventory, /Od	core
+function	113724e0	54211508	0	0.0003	54211508	0	live_hot_76.c	hot, /O2	core
+function	10d634c0	53655379	12500690	0.0003	53655379	12500690	live_hot_46.c	hot, /O2	core
+function	112dab00	53245209	11701709	0.0003	53245209	11701709	batch_f175.c	inventory, /Od	fs
+function	10115730	52345835	25395928	0.0003	52345835	25395928	batch_f006.c	inventory, /Od	os
+function	10e2b920	52252459	0	0.0003	52252459	0	batch_f130.c	inventory, /Od	anim
+function	101028f0	51943639	12675018	0.0003	51943639	12675018	live_hot_03.c	hot, /O2	FaceFX SDK (OC3Ent)
+function	106d2f20	51874478	0	0.0003	51874478	0	live_hot_43.c	hot, /O2	core
+function	10e02650	51513075	0	0.0003	51513075	0	batch_f128.c	inventory, /Od	core
+function	10e3da10	49911928	0	0.0003	49911928	0	live_hot_55.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	100f2c40	46215328	19510816	0.0003	46215328	19510816	live_hot_02.c	hot, /O2	core
+function	10d53dd0	45944110	31619182	0.0003	45944110	31619182	batch_f121.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	100f3f70	43672417	0	0.0003	43672417	0	batch_f005.c	inventory, /Od	core
+function	10e7b710	43526137	29555283	0.0003	43526137	29555283	batch_f133.c	inventory, /Od	U: superseded placeholder names
+function	112d8e20	42821488	15848951	0.0003	42821488	15848951	batch_f175.c	inventory, /Od	fs
+function	100f2b20	42810335	14282541	0.0003	42810335	14282541	live_hot_02.c	hot, /O2	core
+function	112bd6f0	42688274	13998261	0.0003	42688274	13998261	live_extra_13.c	extra and atomic forms, /Od	U: wave-1 'calls FaceFX' rows
+function	10e85b80	42505977	0	0.0003	42505977	0	live_extra_10.c	extra and atomic forms, /Od	(not in the module map)
+function	10ea45d0	42002110	0	0.0003	42002110	0	batch_f134.c	inventory, /Od	U: superseded placeholder names
+function	11379c20	41795272	26465803	0.0003	41795272	26465803	batch_f180.c	inventory, /Od	anim
+function	112c8bc0	41734406	15955080	0.0002	41734406	15955080	batch_f174.c	inventory, /Od	fs
+function	1011f7c0	41401997	0	0.0002	41401997	0	live_hot_04.c	hot, /O2	core
+function	100de340	41212051	12568253	0.0002	41212051	12568253	batch_f004.c	inventory, /Od	core
+function	10dc1910	41181461	12432170	0.0002	41181461	12432170	batch_f125.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10e2b230	41116444	14334808	0.0002	41116444	14334808	batch_f130.c	inventory, /Od	anim
+function	10e315c0	41010316	0	0.0002	41010316	0	live_hot_54.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	101206f0	40996294	0	0.0002	40996294	0	live_hot_04.c	hot, /O2	core
+function	10e746c0	40843314	12511205	0.0002	40843314	12511205	batch_f133.c	inventory, /Od	campaign
+function	1137a010	40761731	13999854	0.0002	40761731	13999854	live_hot_77.c	hot, /O2	core
+function	10dedce0	40744836	14275209	0.0002	40744836	14275209	batch_f127.c	inventory, /Od	campaign
+function	100f3260	40740693	0	0.0002	40740693	0	live_hot_02.c	hot, /O2	core
+function	100f3d60	40703727	26447001	0.0002	40703727	26447001	batch_f005.c	inventory, /Od	core
+function	11359410	40696712	14381655	0.0002	40696712	14381655	live_hot_72.c	hot, /O2	anim
+function	100f60b0	40621183	12070125	0.0002	40621183	12070125	batch_f005.c	inventory, /Od	core
+function	1137aa00	40613534	28132287	0.0002	40613534	28132287	batch_f180.c	inventory, /Od	anim
+function	10e29470	40477767	11826001	0.0002	40477767	11826001	live_extra_10.c	extra and atomic forms, /Od	anim
+function	10d88ae0	40379608	0	0.0002	40379608	0	batch_f123.c	inventory, /Od	U: superseded placeholder names
+function	10e94e20	39862356	12753735	0.0002	39862356	12753735	batch_f134.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10d91a30	39812005	12705294	0.0002	39812005	12705294	batch_f123.c	inventory, /Od	U: superseded placeholder names
+function	10e09c80	39305905	0	0.0002	39305905	0	batch_f128.c	inventory, /Od	U: subsystem 'unknown'
+function	10122830	39180341	0	0.0002	39180341	0	live_hot_04.c	hot, /O2	fs
+function	101ab760	39151658	12863051	0.0002	39151658	12863051	batch_f012.c	inventory, /Od	core
+function	10e38380	38842521	0	0.0002	38842521	0	live_hot_55.c	hot, /O2	core
+function	10e86bb0	38790253	0	0.0002	38790253	0	live_hot_58.c	hot, /O2	core
+function	10115900	38745313	25428752	0.0002	38745313	25428752	batch_f006.c	inventory, /Od	core
+function	11695540	38720775	12175935	0.0002	38720775	12175935	batch_f210.c	inventory, /Od	U: superseded placeholder names
+function	100f2d60	37221288	0	0.0002	37221288	0	live_hot_02.c	hot, /O2	core
+function	10e98da0	33202483	15956352	0.0002	33202483	15956352	batch_f134.c	inventory, /Od	U: superseded placeholder names
+function	10102f90	32662927	0	0.0002	32662927	0	batch_f006.c	inventory, /Od	fs
+function	1134f8a0	32225030	0	0.0002	32225030	0	batch_f179.c	inventory, /Od	U: superseded placeholder names
+function	10b5a9a0	31727222	0	0.0002	31727222	0	batch_f102.c	inventory, /Od	core
+function	1168f125	31220169	0	0.0002	31220169	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10ea19a0	31075798	0	0.0002	31075798	0	live_hot_60.c	hot, /O2	U: superseded placeholder names
+function	10d891c0	30345659	0	0.0002	30345659	0	batch_f123.c	inventory, /Od	campaign
+function	101242e0	30142326	0	0.0002	30142326	0	live_hot_05.c	hot, /O2	core
+function	108475e0	30032696	0	0.0002	30032696	0	batch_f072.c	inventory, /Od	core
+function	112ba840	29838606	29838606	0.0002	29838606	29838606	live_extra_12.c	extra and atomic forms, /Od	fs
+function	10e83bc0	29318486	0	0.0002	29318486	0	batch_f133.c	inventory, /Od	campaign
+function	101246f0	29216503	0	0.0002	29216503	0	live_hot_05.c	hot, /O2	dlmalloc
+function	112bb3f0	28980027	0	0.0002	28980027	0	batch_f174.c	inventory, /Od	core
+function	10dcf230	28975247	13183982	0.0002	28975247	13183982	batch_f126.c	inventory, /Od	U: superseded placeholder names
+function	10e8e3d0	28949114	14463881	0.0002	28949114	14463881	batch_f134.c	inventory, /Od	core
+function	10e3d390	28797095	0	0.0002	28797095	0	batch_f130.c	inventory, /Od	core
+function	10104d70	28553608	15841302	0.0002	28553608	15841302	batch_f006.c	inventory, /Od	core
+function	10114290	28515684	0	0.0002	28515684	0	batch_f006.c	inventory, /Od	core
+function	10121510	28502935	0	0.0002	28502935	0	live_hot_04.c	hot, /O2	fs
+function	100f1b40	28486996	0	0.0002	28486996	0	live_hot_01.c	hot, /O2	core
+function	112c1130	28325098	0	0.0002	28325098	0	live_hot_63.c	hot, /O2	fs
+function	10121d80	28210049	14013876	0.0002	28210049	14013876	batch_f007.c	inventory, /Od	fs
+function	10dd9160	28202085	13873651	0.0002	28202085	13873651	batch_f126.c	inventory, /Od	U: subsystem 'unknown'
+function	112dab70	28191882	28191882	0.0002	28191882	28191882	batch_f175.c	inventory, /Od	fs
+function	112a51b0	27933418	0	0.0002	27933418	0	live_extra_12.c	extra and atomic forms, /Od	fs
+function	10db4970	27884020	13706013	0.0002	27884020	13706013	batch_f125.c	inventory, /Od	U: subsystem 'unknown'
+function	10d89a90	27783629	0	0.0002	27783629	0	batch_f123.c	inventory, /Od	U: superseded placeholder names
+function	10e33440	27741880	0	0.0002	27741880	0	batch_f130.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10df34f0	27596550	27596550	0.0002	27596550	27596550	batch_f127.c	inventory, /Od	fs
+function	10ca2700	27519743	0	0.0002	27519743	0	batch_f115.c	inventory, /Od	core
+function	10d88780	27390033	13118010	0.0002	27390033	13118010	batch_f123.c	inventory, /Od	campaign
+function	116a53f0	27284228	14473124	0.0002	27284228	14473124	live_hot_118.c	hot, /O2	MSVC CRT/UCRT runtime
+function	112aa670	27171403	27171403	0.0002	27171403	27171403	batch_f173.c	inventory, /Od	fs
+function	10e2e670	27156109	14440935	0.0002	27156109	14440935	batch_f130.c	inventory, /Od	campaign
+function	10e20a10	27136668	0	0.0002	27136668	0	live_hot_51.c	hot, /O2	U: superseded placeholder names
+function	10deb110	27108942	27108942	0.0002	27108942	27108942	batch_f127.c	inventory, /Od	U: superseded placeholder names
+function	10e7c3c0	26992934	0	0.0002	26992934	0	live_hot_57.c	hot, /O2	U: superseded placeholder names
+function	112d5650	26990703	0	0.0002	26990703	0	batch_f175.c	inventory, /Od	ui
+function	10ea2260	26912622	0	0.0002	26912622	0	batch_f134.c	inventory, /Od	campaign
+function	11689e3f	26912621	0	0.0002	26912621	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	1169e514	26900828	14179281	0.0002	26900828	14179281	batch_f211.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10e92ca0	26890312	0	0.0002	26890312	0	live_hot_60.c	hot, /O2	U: subsystem 'unknown'
+function	10416e80	26849838	0	0.0002	26849838	0	batch_f034.c	inventory, /Od	core
+function	10dfb850	26814782	15337756	0.0002	26814782	15337756	batch_f128.c	inventory, /Od	campaign
+function	10e39210	26788009	0	0.0002	26788009	0	batch_f130.c	inventory, /Od	core
+function	10e28f90	26754865	12597573	0.0002	26754865	12597573	batch_f130.c	inventory, /Od	anim
+function	116931f4	26715345	14138806	0.0002	26715345	14138806	batch_f210.c	inventory, /Od	U: superseded placeholder names
+function	1168934e	26552807	26552807	0.0002	26552807	26552807	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10dd3fe0	26444451	14150917	0.0002	26444451	14150917	batch_f126.c	inventory, /Od	U: subsystem 'unknown'
+function	11376520	26295297	11983438	0.0002	26295297	11983438	live_hot_77.c	hot, /O2	fs
+function	10eae990	26259607	0	0.0002	26259607	0	live_extra_10.c	extra and atomic forms, /Od	(not in the module map)
+function	10c9f230	26237615	0	0.0002	26237615	0	batch_f114.c	inventory, /Od	U: superseded placeholder names
+function	10dff8f0	26228690	11872209	0.0002	26228690	11872209	live_hot_50.c	hot, /O2	campaign
+function	106d2e80	26083365	0	0.0002	26083365	0	batch_f058.c	inventory, /Od	core
+function	10e1a920	25926245	25926245	0.0002	25926245	25926245	batch_f129.c	inventory, /Od	anim
+function	10e28230	25904257	0	0.0002	25904257	0	batch_f130.c	inventory, /Od	U: superseded placeholder names
+function	112d3270	25903937	12452247	0.0002	25903937	12452247	live_extra_13.c	extra and atomic forms, /Od	fs
+function	10244270	25739804	13001048	0.0002	25739804	13001048	batch_f018.c	inventory, /Od	core
+function	10d63590	25602766	0	0.0002	25602766	0	batch_f122.c	inventory, /Od	core
+function	10e85be0	25602765	0	0.0002	25602765	0	batch_f133.c	inventory, /Od	core
+function	100f6ea0	25541894	0	0.0002	25541894	0	batch_f005.c	inventory, /Od	core
+function	1051d3d0	25035477	0	0.0001	25035477	0	batch_f042.c	inventory, /Od	core
+function	1137aef0	25022731	25022731	0.0001	25022731	25022731	batch_f180.c	inventory, /Od	anim
+function	10cb1f10	24883776	0	0.0001	24883776	0	batch_f115.c	inventory, /Od	core
+function	106bfef0	24866567	0	0.0001	24866567	0	live_hot_43.c	hot, /O2	core
+function	10127010	24837564	0	0.0001	24837564	0	live_hot_05.c	hot, /O2	core
+function	106d2ab0	24595674	0	0.0001	24595674	0	batch_f058.c	inventory, /Od	core
+function	101236f0	24586113	11869026	0.0001	24586113	11869026	batch_f007.c	inventory, /Od	dlmalloc
+function	112ad6a0	24497833	11505708	0.0001	24497833	11505708	batch_f173.c	inventory, /Od	fs
+function	116a587a	23877325	11296960	0.0001	23877325	11296960	live_extra_15.c	extra and atomic forms, /Od	MSVC CRT/UCRT runtime
+function	10dbbcf0	17485794	17485794	0.0001	17485794	17485794	batch_f125.c	inventory, /Od	U: subsystem 'unknown'
+function	10ca9f90	17340468	0	0.0001	17340468	0	batch_f115.c	inventory, /Od	core
+function	10e389b0	16550091	0	0.0001	16550091	0	batch_f130.c	inventory, /Od	anim
+function	10dd76b0	16059929	16059929	0.0001	16059929	16059929	batch_f126.c	inventory, /Od	U: subsystem 'unknown'
+function	10eadfb0	16027741	16027741	0.0001	16027741	16027741	batch_f135.c	inventory, /Od	U: superseded placeholder names
+function	112e13e0	16013400	16013400	0.0001	16013400	16013400	batch_f175.c	inventory, /Od	core
+function	100d79c0	15968145	0	0.0001	15968145	0	live_hot_00.c	hot, /O2	core
+function	10122760	15963682	15963682	0.0001	15963682	15963682	live_hot_04.c	hot, /O2	fs
+function	116842e0	15932768	0	0.0001	15932768	0	batch_f209.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	112a74d0	15930220	15930220	0.0001	15930220	15930220	live_extra_12.c	extra and atomic forms, /Od	fs
+function	10e38800	15891975	0	0.0001	15891975	0	batch_f130.c	inventory, /Od	anim
+function	11359460	15884645	0	0.0001	15884645	0	batch_f179.c	inventory, /Od	anim
+function	100ec450	15883370	0	0.0001	15883370	0	batch_f005.c	inventory, /Od	core
+function	112c01f0	15879226	0	0.0001	15879226	0	batch_f174.c	inventory, /Od	fs
+function	10e85cd0	15866479	0	0.0001	15866479	0	batch_f133.c	inventory, /Od	campaign
+function	112d98d0	15866162	0	0.0001	15866162	0	live_hot_66.c	hot, /O2	core
+function	10cb0cb0	15828554	0	0.0001	15828554	0	batch_f115.c	inventory, /Od	core
+function	10e7ff90	15820905	0	0.0001	15820905	0	batch_f133.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	11691750	15785529	0	0.0001	15785529	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	100f1cc0	15773418	0	0.0001	15773418	0	live_hot_01.c	hot, /O2	core
+function	10d63960	15763541	15763541	0.0001	15763541	15763541	batch_f122.c	inventory, /Od	core
+function	10cac750	15738046	0	0.0001	15738046	0	batch_f115.c	inventory, /Od	campaign
+function	10e07040	15734537	0	0.0001	15734537	0	batch_f128.c	inventory, /Od	U: subsystem 'unknown'
+function	10e44d60	15648488	0	0.0001	15648488	0	batch_f131.c	inventory, /Od	campaign
+function	100f2af0	15627774	0	0.0001	15627774	0	batch_f005.c	inventory, /Od	U: shape-only small stubs
+function	10db72c0	15599089	0	0.0001	15599089	0	batch_f125.c	inventory, /Od	U: subsystem 'unknown'
+function	10ea9760	15471292	0	0.0001	15471292	0	batch_f135.c	inventory, /Od	U: superseded placeholder names
+function	11377380	15152909	0	0.0001	15152909	0	batch_f180.c	inventory, /Od	anim
+function	10e81710	15100006	0	0.0001	15100006	0	batch_f133.c	inventory, /Od	U: superseded placeholder names
+function	11359480	14835166	14835166	0.0001	14835166	14835166	batch_f179.c	inventory, /Od	core
+function	101e3c50	14796602	0	0.0001	14796602	0	batch_f014.c	inventory, /Od	core
+function	10df68d0	14567457	14567457	0.0001	14567457	14567457	batch_f128.c	inventory, /Od	U: superseded placeholder names
+function	10e45700	14527620	0	0.0001	14527620	0	batch_f131.c	inventory, /Od	campaign
+function	10e8f1b0	14510730	0	0.0001	14510730	0	batch_f134.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10105850	14484914	0	0.0001	14484914	0	batch_f006.c	inventory, /Od	core
+function	10e290f0	14481091	0	0.0001	14481091	0	batch_f130.c	inventory, /Od	anim
+function	100f2b00	14461330	0	0.0001	14461330	0	batch_f005.c	inventory, /Od	core
+function	10ca0010	14426593	14426593	0.0001	14426593	14426593	batch_f114.c	inventory, /Od	core
+function	10dc9030	14417988	0	0.0001	14417988	0	batch_f126.c	inventory, /Od	campaign
+function	10e83cf0	14406195	14406195	0.0001	14406195	14406195	batch_f133.c	inventory, /Od	campaign
+function	10e0d650	14359026	0	0.0001	14359026	0	batch_f128.c	inventory, /Od	U: superseded placeholder names
+function	112d57d0	14357752	0	0.0001	14357752	0	batch_f175.c	inventory, /Od	fs
+function	11692f4e	14355520	14355520	0.0001	14355520	14355520	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10da74e0	14345644	14345644	0.0001	14345644	14345644	batch_f124.c	inventory, /Od	campaign
+function	10c9d0e0	14335764	14335764	0.0001	14335764	14335764	batch_f114.c	inventory, /Od	fs
+function	10e73a80	14321422	14321422	0.0001	14321422	14321422	batch_f133.c	inventory, /Od	U: superseded placeholder names
+function	10e6a7a0	14320785	14320785	0.0001	14320785	14320785	batch_f132.c	inventory, /Od	campaign
+function	10e3cd80	14315367	0	0.0001	14315367	0	live_extra_10.c	extra and atomic forms, /Od	(not in the module map)
+function	1011fdd0	14314091	0	0.0001	14314091	0	live_hot_04.c	hot, /O2	fs
+function	11377690	14313772	14313772	0.0001	14313772	14313772	batch_f180.c	inventory, /Od	anim
+function	1168e602	14304531	0	0.0001	14304531	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10d8dd60	14304530	14304530	0.0001	14304530	14304530	batch_f123.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	112baf20	14302939	0	0.0001	14302939	0	batch_f174.c	inventory, /Od	fs
+function	10df21d0	14297519	0	0.0001	14297519	0	live_hot_48.c	hot, /O2	campaign
+function	104274b0	14295290	0	0.0001	14295290	0	batch_f034.c	inventory, /Od	FaceFX SDK (OC3Ent)
+function	100f4920	14295289	0	0.0001	14295289	0	batch_f005.c	inventory, /Od	core
+function	10e869c0	14291147	0	0.0001	14291147	0	batch_f133.c	inventory, /Od	core
+function	106d23e0	14284454	14284454	0.0001	14284454	14284454	batch_f058.c	inventory, /Od	core
+function	10e0a970	14279034	0	0.0001	14279034	0	batch_f128.c	inventory, /Od	campaign
+function	112bdb10	14278398	0	0.0001	14278398	0	live_extra_13.c	extra and atomic forms, /Od	fs
+function	10e89bb0	14274573	14274573	0.0001	14274573	14274573	batch_f133.c	inventory, /Od	core
+function	10e86eb0	14269793	0	0.0001	14269793	0	batch_f133.c	inventory, /Od	core
+function	10e0a140	14260232	0	0.0001	14260232	0	batch_f128.c	inventory, /Od	U: subsystem 'unknown'
+function	10d70dc0	14237605	0	0.0001	14237605	0	live_extra_09.c	extra and atomic forms, /Od	(not in the module map)
+function	10e4f9d0	14222306	0	0.0001	14222306	0	batch_f131.c	inventory, /Od	core
+function	116971c4	14200315	0	0.0001	14200315	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10dd5d10	14185334	0	0.0001	14185334	0	batch_f126.c	inventory, /Od	campaign
+function	10d888a0	14171314	0	0.0001	14171314	0	batch_f123.c	inventory, /Od	campaign
+function	115a4f30	14170678	14170678	0.0001	14170678	14170678	batch_f201.c	inventory, /Od	core
+function	10e16dc0	14164939	14164939	0.0001	14164939	14164939	batch_f129.c	inventory, /Od	campaign
+function	10298be0	14159203	0	0.0001	14159203	0	live_hot_09.c	hot, /O2	core
+function	10e4d850	14150600	0	0.0001	14150600	0	batch_f131.c	inventory, /Od	U: subsystem 'unknown'
+function	10105000	14147731	0	0.0001	14147731	0	batch_f006.c	inventory, /Od	core
+function	10eac5e0	14129565	0	0.0001	14129565	0	batch_f135.c	inventory, /Od	U: superseded placeholder names
+function	10d9ac10	14125421	0	0.0001	14125421	0	batch_f124.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10e483c0	14122234	14122234	0.0001	14122234	14122234	batch_f131.c	inventory, /Od	core
+function	10dffd10	14111400	0	0.0001	14111400	0	batch_f128.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10cadb50	14086540	0	0.0001	14086540	0	batch_f115.c	inventory, /Od	core
+function	10ea8f60	14069649	14069649	0.0001	14069649	14069649	batch_f135.c	inventory, /Od	U: superseded placeholder names
+function	10ea2650	14062955	14062955	0.0001	14062955	14062955	live_extra_10.c	extra and atomic forms, /Od	(not in the module map)
+function	1089a340	14047659	0	0.0001	14047659	0	batch_f075.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	10cabae0	14042879	0	0.0001	14042879	0	batch_f115.c	inventory, /Od	campaign
+function	10e036e0	14039371	0	0.0001	14039371	0	batch_f128.c	inventory, /Od	campaign
+function	10d814d0	14034591	14034591	0.0001	14034591	14034591	batch_f123.c	inventory, /Od	core
+function	10dfccb0	14030129	0	0.0001	14030129	0	batch_f128.c	inventory, /Od	U: superseded placeholder names
+function	100f2610	14020249	14020249	0.0001	14020249	14020249	batch_f005.c	inventory, /Od	core
+function	112ad0f0	14010053	0	0.0001	14010053	0	batch_f173.c	inventory, /Od	fs
+function	112a4690	13993161	0	0.0001	13993161	0	batch_f173.c	inventory, /Od	fs
+function	10d89780	13989338	0	0.0001	13989338	0	batch_f123.c	inventory, /Od	battle
+function	10e9b3c0	13988380	13988380	0.0001	13988380	13988380	batch_f134.c	inventory, /Od	campaign
+function	10d71060	13986469	0	0.0001	13986469	0	batch_f122.c	inventory, /Od	core
+function	10103d10	13958422	0	0.0001	13958422	0	live_hot_03.c	hot, /O2	core
+function	10d3b0b0	13935157	13935157	0.0001	13935157	13935157	live_hot_46.c	hot, /O2	core
+function	116982e7	13875242	0	0.0001	13875242	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10e636e0	13865364	0	0.0001	13865364	0	batch_f132.c	inventory, /Od	U: superseded placeholder names
+function	10ce6470	13858033	0	0.0001	13858033	0	batch_f117.c	inventory, /Od	core
+function	10c971a0	13857716	0	0.0001	13857716	0	batch_f114.c	inventory, /Od	campaign
+function	10dc6d10	13776763	0	0.0001	13776763	0	live_hot_46.c	hot, /O2	core
+function	10e26ed0	13749995	0	0.0001	13749995	0	batch_f130.c	inventory, /Od	campaign
+function	11687aa6	13745212	0	0.0001	13745212	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10e7d720	13703782	0	0.0001	13703782	0	batch_f133.c	inventory, /Od	U: subsystem 'unknown'
+function	106d20d0	13701546	0	0.0001	13701546	0	live_hot_43.c	hot, /O2	core
+function	1168859a	13676056	0	0.0001	13676056	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10d5ce60	13657571	0	0.0001	13657571	0	batch_f122.c	inventory, /Od	U: superseded placeholder names
+function	10da6de0	13575345	0	0.0001	13575345	0	batch_f124.c	inventory, /Od	campaign
+function	116a5ca6	13571202	13571202	0.0001	13571202	13571202	batch_f211.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10e0ddd0	13540291	13540291	0.0001	13540291	13540291	batch_f128.c	inventory, /Od	U: superseded placeholder names
+function	10d91e90	13489614	13489614	0.0001	13489614	13489614	batch_f123.c	inventory, /Od	U: superseded placeholder names
+function	113779d0	13435117	0	0.0001	13435117	0	batch_f180.c	inventory, /Od	anim
+function	10ccf7d0	13280547	0	0.0001	13280547	0	batch_f116.c	inventory, /Od	core
+function	11371980	13181750	0	0.0001	13181750	0	batch_f180.c	inventory, /Od	core
+function	10d99b80	13066061	0	0.0001	13066061	0	batch_f124.c	inventory, /Od	core
+function	113593f0	13013159	0	0.0001	13013159	0	batch_f179.c	inventory, /Od	anim
+function	112aa710	12928385	0	0.0001	12928385	0	batch_f173.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	100f1a50	12899700	0	0.0001	12899700	0	live_hot_01.c	hot, /O2	core
+function	100f4240	12891413	12891413	0.0001	12891413	12891413	batch_f005.c	inventory, /Od	core
+function	10106000	12852534	0	0.0001	12852534	0	batch_f006.c	inventory, /Od	core
+function	10ea2540	12845841	0	0.0001	12845841	0	batch_f134.c	inventory, /Od	campaign
+function	10dea5b0	12843609	12843609	0.0001	12843609	12843609	batch_f127.c	inventory, /Od	core
+function	10da8530	12841698	0	0.0001	12841698	0	batch_f124.c	inventory, /Od	core
+function	10e17a80	12800905	0	0.0001	12800905	0	batch_f129.c	inventory, /Od	campaign
+function	1168d407	12786880	0	0.0001	12786880	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10dc57b0	12744812	0	0.0001	12744812	0	batch_f125.c	inventory, /Od	battle
+function	11688f27	12736845	0	0.0001	12736845	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	11688f63	12722822	0	0.0001	12722822	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	11688b5a	12721865	0	0.0001	12721865	0	live_hot_115.c	hot, /O2	MSVC CRT/UCRT runtime
+function	100f1bb0	12718679	0	0.0001	12718679	0	live_hot_01.c	hot, /O2	core
+function	10ccaf50	12716130	12716130	0.0001	12716130	12716130	batch_f116.c	inventory, /Od	core
+function	10d9a760	12714538	12714538	0.0001	12714538	12714538	batch_f124.c	inventory, /Od	U: subsystem 'unknown'
+function	10113820	12712944	0	0.0001	12712944	0	live_hot_03.c	hot, /O2	core
+function	10ddc5e0	12711669	0	0.0001	12711669	0	batch_f126.c	inventory, /Od	core
+function	10d99ca0	12709755	12709755	0.0001	12709755	12709755	batch_f124.c	inventory, /Od	core
+function	10e144a0	12705293	0	0.0001	12705293	0	batch_f129.c	inventory, /Od	core
+function	100d1790	12701789	0	0.0001	12701789	0	batch_f004.c	inventory, /Od	core
+function	112d0c90	12699238	0	0.0001	12699238	0	batch_f174.c	inventory, /Od	fs
+function	116b86a4	12697964	0	0.0001	12697964	0	batch_f212.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	116891b2	12665776	0	0.0001	12665776	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	10c9df40	12665139	0	0.0001	12665139	0	batch_f114.c	inventory, /Od	core
+function	10cb03c0	12653028	12653028	0.0001	12653028	12653028	batch_f115.c	inventory, /Od	fs
+function	10df38f0	12650159	0	0.0001	12650159	0	batch_f127.c	inventory, /Od	core
+function	10dea960	12647927	0	0.0001	12647927	0	batch_f127.c	inventory, /Od	campaign
+function	10e54770	12639961	12639961	0.0001	12639961	12639961	batch_f131.c	inventory, /Od	core
+function	10cb0bf0	12638048	0	0.0001	12638048	0	live_extra_09.c	extra and atomic forms, /Od	(not in the module map)
+function	112d0d80	12628808	0	0.0001	12628808	0	batch_f174.c	inventory, /Od	fs
+function	10e3c150	12624346	12624346	0.0001	12624346	12624346	batch_f130.c	inventory, /Od	campaign
+function	10e72640	12617334	0	0.0001	12617334	0	batch_f132.c	inventory, /Od	core
+function	10e12870	12594707	0	0.0001	12594707	0	batch_f129.c	inventory, /Od	core
+function	10e984e0	12564428	0	0.0001	12564428	0	batch_f134.c	inventory, /Od	U: superseded placeholder names
+function	10e3d600	12560604	0	0.0001	12560604	0	batch_f130.c	inventory, /Od	U: wave-1 'calls FaceFX' rows
+function	10dc2f70	12548813	12548813	0.0001	12548813	12548813	batch_f125.c	inventory, /Od	core
+function	10d40280	12512480	12512480	0.0001	12512480	12512480	batch_f120.c	inventory, /Od	core
+function	10e6b3e0	12493677	12493677	0.0001	12493677	12493677	batch_f132.c	inventory, /Od	campaign
+function	10d922b0	12482841	12482841	0.0001	12482841	12482841	batch_f123.c	inventory, /Od	U: superseded placeholder names
+function	10a6fe50	12451608	0	0.0001	12451608	0	batch_f093.c	inventory, /Od	core
+function	10dd47c0	12447786	0	0.0001	12447786	0	batch_f126.c	inventory, /Od	U: superseded placeholder names
+function	1168d030	12405718	0	0.0001	12405718	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	1168eca0	12268356	0	0.0001	12268356	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	1134a060	12105181	12105181	0.0001	12105181	12105181	batch_f179.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	10e2a520	12094026	12094026	0.0001	12094026	12094026	live_extra_10.c	extra and atomic forms, /Od	U: wave-1 'calls FaceFX' rows
+function	10dea8d0	12075543	0	0.0001	12075543	0	batch_f127.c	inventory, /Od	campaign
+function	10e4bb10	12043037	0	0.0001	12043037	0	batch_f131.c	inventory, /Od	U: superseded placeholder names
+function	10e759a0	11999373	0	0.0001	11999373	0	batch_f133.c	inventory, /Od	campaign
+function	10e289b0	11844805	0	0.0001	11844805	0	batch_f130.c	inventory, /Od	anim
+function	10f95fe0	11833647	0	0.0001	11833647	0	live_hot_61.c	hot, /O2	net
+function	10eaf1f0	11778195	0	0.0001	11778195	0	batch_f135.c	inventory, /Od	core
+function	104a6bb0	11604824	0	0.0001	11604824	0	batch_f038.c	inventory, /Od	core
+function	10e5d680	11525148	0	0.0001	11525148	0	batch_f132.c	inventory, /Od	U: subsystem 'unknown'
+function	106b91a0	11419658	0	0.0001	11419658	0	batch_f057.c	inventory, /Od	core
+function	100f1ac0	11391294	0	0.0001	11391294	0	batch_f005.c	inventory, /Od	core
+function	1162ea50	1361166	0	0.0000	0	0	live_hot_110.c	hot, /O2	Wwise SDK
+function	11630120	871646	0	0.0000	0	0	live_hot_110.c	hot, /O2	Wwise SDK
+function	11634f50	661941	0	0.0000	0	0	live_hot_111.c	hot, /O2	core
+function	1162bde0	576210	0	0.0000	0	0	batch_f206.c	inventory, /Od	Wwise SDK
+function	11640220	528404	300215	0.0000	0	0	batch_f207.c	inventory, /Od	Wwise SDK
+function	11630490	519801	0	0.0000	0	0	batch_f206.c	inventory, /Od	core
+function	1162d440	475182	0	0.0000	0	0	live_hot_110.c	hot, /O2	Wwise SDK
+function	1165e340	378297	0	0.0000	0	0	live_hot_113.c	hot, /O2	U: superseded placeholder names
+function	115e2a20	364273	0	0.0000	0	0	batch_f202.c	inventory, /Od	Wwise SDK
+function	11636a10	332722	0	0.0000	0	0	batch_f206.c	inventory, /Od	Wwise SDK
+function	116119e0	293842	0	0.0000	0	0	batch_f204.c	inventory, /Od	Wwise SDK
+function	1165c960	285556	0	0.0000	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	1165cb70	269620	0	0.0000	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	11649160	269301	269301	0.0000	0	0	live_hot_112.c	hot, /O2	Wwise SDK
+function	1165c4f0	269301	0	0.0000	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	11684841	239343	0	0.0000	0	0	live_hot_115.c	hot, /O2	MSVC CRT/UCRT runtime
+function	1164ad10	231375	0	0.0000	0	0	batch_f207.c	inventory, /Od	Wwise SDK
+function	1162d8b0	221177	221177	0.0000	0	0	batch_f206.c	inventory, /Od	Wwise SDK
+function	116360d0	219266	219266	0.0000	0	0	batch_f206.c	inventory, /Od	Wwise SDK
