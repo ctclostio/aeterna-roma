@@ -1128,8 +1128,8 @@ cycles there, where every cold form together ran 4.22 s of the main thread's 109
 - Measured (lane q-startup, 2026-12-02, exclusive menu runs to the game's TIME TO FIRST FRAME line, interleaved with
   the build before, each on a fresh profile holding only `gfx_fullscreen false;`, `--dpi-aware 0`, client area
   2560x1440, the display mode the same at the start and the end, no `cl.exe` or `link.exe` on the machine during
-  them): 108.98 s and 109.11 s against 110.43 s for the build before (its other run, 112.35 s, had a compile in its
-  first 13 s); 1.4 s less. The Pydna replay is 388 of 388 ticks identical with it.
+  them): 108.98 s and 109.11 s against 110.43 s and 110.98 s for the build before (a third run of it, 112.35 s, had a
+  compile in its first 13 s and is left out); 1.7 s less. The Pydna replay is 388 of 388 ticks identical with it.
 
 ### What a profiled run executes
 
@@ -1192,7 +1192,10 @@ the main thread's 109.4 s to the first frame, 97% of `memset` (`0x116be510`), wh
 (`0x116be54c`); `lift_movs` 0.39 s. Measured with the blocks (on top of the 293 start-up rows, same runs and
 conditions as theirs above): 105.85 s and 105.71 s to the TIME TO FIRST FRAME line against 108.98 s and 109.11 s
 without them, 3.3 s less, most of it in "Finished VFS load_release" (1.9 s less) and after the last section to the
-first frame (1.0 s less). The Pydna replay is 388 of 388 ticks identical with them.
+first frame (1.0 s less). A later pair, in the same conditions: 110.98 s for the build before both, 108.57 s with
+both, 2.4 s less; in that run with the blocks `building_levels_table` took 13.66 s, 1.4 s more than in the other two
+(12.19 s, 12.28 s), and the rest of the database 1.2 s more, with no compile on the machine: the three runs
+with both changes spread over 105.71-108.57 s. The Pydna replay is 388 of 388 ticks identical with them.
 
 Until 2026-12-01 the live build had forms of its own for the VEX-encoded
 instructions (`live_v*`, AVX2 intrinsics on a YMM image) and for FNSTENV and
