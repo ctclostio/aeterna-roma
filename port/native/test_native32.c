@@ -31,8 +31,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cell_pairs.h"
 #include "dxt1_strip.h"
+#include "frustum_classify.h"
 #include "grid_cells.h"
+#include "layer_blend.h"
 #include "native_cases.h"
 #include "tile_feedback.h"
 
@@ -1555,7 +1558,7 @@ static int case_blocks(const native_case_head *h, const native_case_range *const
     g_nblocks = 0u;
     for (i = 0u; i < h->n_ranges; ++i) {
         uint64_t lo;
-        if (rg[i]->flags & NATIVE_RANGE_IMAGE) continue;
+        if (rg[i]->flags & (NATIVE_RANGE_IMAGE | NATIVE_RANGE_FIXED)) continue;
         lo = (uint64_t)rg[i]->addr + delta;
         if (lo >= 0x100000000ull) lo -= 0x100000000ull;
         if (lo + rg[i]->len > 0xffff0000ull || lo < BLOCK) return 0;
@@ -2207,6 +2210,885 @@ static void rec_tiles(const native_case_head *h, const char *head, tiles_stats *
     tiles_compare(h->entry, r, fl, head, st);
 }
 
+/* ==== 0x11357e10: rows of two layers blended into packed u16 pairs (layer_blend.h) ==========================
+ * A case starts at the resume point 0x11357e22 (after 0x101150a0) with ESP = S and runs the original from there
+ * (jump_guest); [S+0x28], its return address, is seg_stop, so its `ret 4` ends the run with ESP = S + 0x30. The core
+ * runs on the same memory under the case's MXCSR; its registers, flags and XMM registers are derived as live_native.c
+ * derives them, its MXCSR is the processor's after it ran, and its x87 state is the case's (the function does not
+ * touch the x87 unit: fp_setup then fp_capture with nothing between). Compared: every byte of the case's memory
+ * outside the dead frame [S - REC_MARGIN, S + 0x30), EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87
+ * state; a case the core declines must leave memory as it was. */
+#define BLEND_LO 0x11357e10u
+#define BLEND_HI 0x11357fb0u /* one past `ret 4` at 0x11357fad */
+
+static __declspec(naked) void fp_roundtrip(void) {
+    __asm {
+        pushad
+        call fp_setup
+        call fp_capture
+        popad
+        ret
+    }
+}
+
+static __declspec(noinline) int blend_core(const uint32_t r[8], native_blend_out *o) {
+    return native_blend_run(NULL, r, o);
+}
+
+static __declspec(noinline) int run_native_blend(const uint32_t r[8], native_blend_out *o, uint32_t mx_in, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = blend_core(r, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct blend_stats {
+    int cases, mismatches, compared, handed_back, no_rows, no_elements, own, moved, unmapped, image_differs, kinds[20];
+    unsigned long long rows, elements;
+} blend_stats;
+
+/* The case: memory in g_runs (snapshot taken), registers r at the resume point (ESP = S), flags fl, MXCSR mx (the
+ * recorded cases: g_fx_mode, whose fxrstor loads it). */
+static void blend_compare(const uint32_t r[8], uint32_t fl, uint32_t mx, const char *head, blend_stats *st) {
+    native_blend_out o;
+    cpu_state so, sn;
+    uint32_t S = r[4], i, mx_out = 0u;
+    int nat, ok, bad = 0;
+    memset(&o, 0, sizeof o);
+    nat = run_native_blend(r, &o, mx, &mx_out);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(NATIVE_BLEND_RESUME, r, fl);
+        save_state(&so);
+        runs_copy(1);
+        runs_copy(2);
+        fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+        save_state(&sn);
+        (void)run_native_blend(r, &o, mx, &mx_out);
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            st->no_rows += o.rows == 0u;
+            st->no_elements += o.rows != 0u && o.elements == 0u;
+            st->rows += o.rows;
+            st->elements += o.elements;
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = add_flags(o.fl_a, 0x1cu);
+            if (o.xmm_set) {
+                for (i = 0u; i < 5u; ++i) {
+                    memset(sn.xmm[i], 0, 16u);
+                    memcpy(sn.xmm[i], &o.xmm[i], 4u);
+                }
+            }
+            sn.mxcsr = mx_out;
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, S + 0x30u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, %u rows, %u elements; registers in", nat > 0 ? "ran" : nat == 0 ? "declined" : "raised", o.rows,
+            o.elements);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t b_float(void) { /* a scale: mostly ordinary, sometimes what cvttss2si turns into 0x80000000 or 0 */
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7f800000u, 0xff800000u, 0x4f000000u, 0xcf000001u,
+                                   0x00000001u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x3f800000u, 0x43808000u};
+    uint32_t q = rn(10);
+    if (q == 0u) return odd[rn(sizeof odd / sizeof odd[0])];
+    if (q == 1u) return rnd();
+    return bitsf((float)(int)rn(600) * 0.5f - (rn(4) == 0u ? 100.0f : 0.0f) + frand());
+}
+
+static uint16_t b_word(void) {
+    static const uint16_t k[] = {0u, 1u, 0x7fffu, 0x8000u, 0xfffeu, 0xffffu};
+    return rn(4) == 0u ? k[rn(sizeof k / sizeof k[0])] : (uint16_t)rnd();
+}
+
+static uint32_t b_factor(void) {
+    static const uint32_t k[] = {0u, 1u, 0x80u, 0xffu, 0x100u, 0x101u, 0xffffffffu, 0x80000000u, 0x7fffffffu, 0x10000u};
+    uint32_t q = rn(8);
+    return q == 0u ? k[rn(sizeof k / sizeof k[0])] : q == 1u ? rnd() : rn(257);
+}
+
+/* Kinds: 0-7 ordinary; 8 no rows; 9 no elements; 10 the target over the frame, 11 over this, 12 over the
+ * parameters, 13 over the blend, 14 over a layer entry, 15 over the layer bytes, 16 over the rows argument (all
+ * declined); 17 ESI is not the frame's this (declined); 18 an MXCSR the core declines; 19 end below first (declined). */
+static void blend_case(int it, blend_stats *st) {
+    uint32_t kind = rn(20), S, self, rows_at, first, n, width, stride, target, data, params, table, nl, i, blend;
+    uint32_t ia, ib, shift[4], pairs[4], r[8], fl, mx, last;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    S = g_stack_top - 4u * rn(64);
+    g_thp = g_treg + 0x40u;
+    first = rn(4) == 0u ? rn(6) : rn(3);
+    n = kind == 8u ? 0u : 1u + rn(6);
+    width = kind == 9u ? 0u : rn(10) == 0u ? 0u : 1u + rn(24);
+    stride = rn(6) == 0u ? rn(width + 1u) : width + rn(3); /* stride < width: the rows overlap, written in order */
+    last = first + (n != 0u ? n - 1u : 0u);
+    self = t_take(0x10u, 4u);
+    rows_at = rn(3) == 0u ? S + 0x30u + 4u * rn(4) : t_take(8u, 4u); /* the caller's stack copy, or elsewhere */
+    target = t_take(0x14u, 4u);
+    data = t_take(4u * (stride * last + width) + 8u, 4u);
+    params = t_take(0x50u, 4u);
+    nl = 1u + rn(4);
+    table = t_take(0x48u * nl, 4u);
+    for (i = 0u; i < nl; ++i) {
+        uint32_t s = 0u, len;
+        while ((1u << s) < width && s < 8u) ++s;
+        s += rn(3) == 0u ? rn(2) : 0u;
+        if (rn(8) == 0u) s = rn(3);                  /* rows of the layer overlap */
+        shift[i] = s | (rn(4) == 0u ? rnd() & ~31u : 0u); /* shl takes the count's low 5 bits */
+        len = 2u * ((last << s) + width) + 4u;
+        pairs[i] = t_take(len, rn(3) == 0u ? 1u : 2u);
+        native_wr32(table + 0x48u * i + 0x10u, pairs[i]);
+        native_wr32(table + 0x48u * i + 0x18u, shift[i]);
+    }
+    ia = rn(nl);
+    ib = rn(3) == 0u ? ia : rn(nl);
+    blend = t_take(0x10u, 4u);
+    native_wr32(blend, ia);
+    native_wr32(blend + 4u, ib);
+    native_wr32(blend + 0xcu, b_factor());
+    native_wr16(params + 8u, b_word());
+    native_wr16(params + 0xau, b_word());
+    native_wr32(params + 0x30u, b_float());
+    native_wr32(params + 0x34u, b_float());
+    native_wr32(params + 0x48u, table);
+    if (n != 0u && width != 0u) {
+        uint32_t span = 4u * (stride * (n - 1u) + width), at = 0u;
+        if (kind == 10u) at = S - 4u + 4u * rn(13);
+        if (kind == 11u) at = self + 4u * rn(4);
+        if (kind == 12u) at = params + (rn(2) ? 8u : 0x30u + 4u * rn(2));
+        if (kind == 13u) at = blend + 4u * rn(4);
+        if (kind == 14u) at = table + 0x48u * ia + 0x10u + 4u * rn(3);
+        if (kind == 15u) at = pairs[ib] + 2u * ((first << (shift[ib] & 31u)) + rn(width)); /* a byte pair the loop reads */
+        if (kind == 16u) at = rows_at + 4u * rn(2);
+        if (at != 0u) { /* one target dword on what the loop reads */
+            data = at - 4u * stride * first - 4u * rn(span / 4u);
+        }
+    }
+    native_wr32(target + 4u, stride);
+    native_wr32(target + 0x10u, data);
+    native_wr32(self, target);
+    native_wr32(self + 4u, width);
+    native_wr32(self + 8u, params);
+    native_wr32(self + 0xcu, blend);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = S;
+    r[6] = self;
+    native_wr32(S + 0x24u, kind == 17u ? self + 4u : self);
+    native_wr32(S + 0x28u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + 0x2cu, rows_at);
+    native_wr32(rows_at, first);
+    native_wr32(rows_at + 4u, kind == 19u ? first - 1u - rn(3) : first + n);
+    fl = rnd() & FLAGS_MASK;
+    mx = kind == 18u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    fp_case_setup(0x027fu, rn(4));
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x11357e10 case %d: kind %u, rows %u from %u, %u elements a row, stride %u, layers %u/%u of %u, mxcsr %04x",
+            it, kind, n, first, width, stride, ia, ib, nl, mx);
+    blend_compare(r, fl, mx, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at the resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_blend(const native_case_head *h, const char *head, blend_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0 + 0x28u, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    blend_compare(r, fl, h->mxcsr, head, st);
+}
+
+/* ==== 0x11448aa0: a swept sphere classified against each frustum's six planes (frustum_classify.h) ===========
+ * A case starts at the resume point 0x11448b61 (after the virtual call) with ESP = F and runs the original from
+ * there; [F+0x3c], its return address, is seg_stop, so its `ret 0x14` ends the run with ESP = F + 0x54. The core runs
+ * on the same memory under the case's MXCSR; its registers, flags and XMM registers are derived as live_native.c
+ * derives them, its MXCSR is the processor's after it ran, and its x87 state is the case's. Compared: every byte of
+ * the case's memory outside the dead frame [F - REC_MARGIN, F + 0x54), EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7,
+ * MXCSR and the x87 state; a case the core declines must leave memory as it was. The xorps operand's page of the
+ * image (FRUSTUM_SIGN_PAGE) is mapped with the image's bytes. */
+#define FRUSTUM_LO 0x11448aa0u
+#define FRUSTUM_HI 0x11448d47u /* one past `jmp 0x11448cc2` at 0x11448d42 */
+#define FRUSTUM_SIGN_PAGE (NATIVE_FRUSTUM_SIGN & ~0xfffu)
+
+static __declspec(noinline) int frustum_core(const uint32_t r[8], native_frustum_out *o) {
+    return native_frustum_run(NULL, r, o);
+}
+
+static __declspec(noinline) int run_native_frustum(const uint32_t r[8], native_frustum_out *o, uint32_t mx_in, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = frustum_core(r, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct frustum_stats {
+    int cases, mismatches, compared, handed_back, no_frustums, own, moved, unmapped, image_differs, kinds[20];
+    unsigned long long frustums, tested, planes;
+} frustum_stats;
+
+static void frustum_compare(const uint32_t r[8], uint32_t fl, uint32_t mx, const char *head, frustum_stats *st) {
+    native_frustum_out o;
+    cpu_state so, sn;
+    uint32_t F = r[4], i, mx_out = 0u;
+    int nat, ok, bad = 0;
+    memset(&o, 0, sizeof o);
+    nat = run_native_frustum(r, &o, mx, &mx_out);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(NATIVE_FRUSTUM_RESUME, r, fl);
+        save_state(&so);
+        runs_copy(1);
+        runs_copy(2);
+        fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+        save_state(&sn);
+        (void)run_native_frustum(r, &o, mx, &mx_out);
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            st->no_frustums += o.frustums == 0u;
+            st->frustums += o.frustums;
+            st->tested += o.tested;
+            st->planes += o.planes;
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = add_flags(o.fl_a, 0x34u);
+            for (i = 0u; i < 8u; ++i) {
+                if (o.xmm_set & (1u << i)) memcpy(sn.xmm[i], o.xmm[i], 16u);
+            }
+            sn.mxcsr = mx_out;
+            bad |= rec_cmp("memory", 1, F - REC_MARGIN, F + 0x54u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, %u frustums, %u tested, %u planes; registers in", nat > 0 ? "ran" : nat == 0 ? "declined" : "raised",
+            o.frustums, o.tested, o.planes);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t f_odd(void) { /* a float that is NaN, infinite, denormal, zero or huge */
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                   0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    return odd[rn(sizeof odd / sizeof odd[0])];
+}
+static uint32_t f_val(float lo, float hi, int odd) { /* mostly in [lo, hi), sometimes odd */
+    if (odd && rn(12) == 0u) return f_odd();
+    return bitsf(lo + (hi - lo) * frand());
+}
+static uint32_t f_class(void) {
+    static const uint32_t k[] = {0u, 1u, 2u, 2u, 3u, 3u, 3u, 4u, 0xffffffffu, 0x80000000u, 7u};
+    return k[rn(sizeof k / sizeof k[0])];
+}
+
+/* Kinds: 0-7 ordinary; 8 no frustums; 9 more than 8 frustums (classes 6 and 7 land on arg3's dwords at +0x20); 10
+ * odd floats in many places; 11 arg5 with every bit and classes of 2 or 3; 12 arg3 in the caller's stack above the
+ * frame; 13 a result dword over the frame, 14 over this +0x38 or +0x88, 15 over arg5's dwords, 16 over the planes
+ * (all declined); 17 EDI is not the frame's arg3 (declined); 18 an MXCSR the core declines; 19 a sweep that crosses
+ * the planes (the sphere starts behind one plane). */
+static void frustum_case(int it, frustum_stats *st) {
+    uint32_t kind = rn(20), F, self, n, base, arg3, arg4, arg5, i, j, r[8], fl, mx, odd = kind == 10u;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    F = g_stack_top - 0x58u - 4u * rn(48);
+    g_thp = g_treg + 0x40u;
+    n = kind == 8u ? 0u : kind == 9u ? 9u + rn(12) : rn(9);
+    base = rn(4) == 0u ? rn(80) : rn(4) == 0u ? rnd() : rn(8);
+    self = t_take(0x780u + 0x60u * (n != 0u ? n : 1u), 4u);
+    native_wr32(self + 0x38u, base);
+    native_wr32(self + 0x88u, n);
+    for (i = 0u; i < 6u * n; ++i) { /* plane {a, b, c, d} */
+        const uint32_t q = self + 0x780u + 0x10u * i;
+        native_wr32(q, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 4u, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 8u, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 0xcu, f_val(-8.0f, 8.0f, odd));
+    }
+    arg3 = kind == 12u ? F + 0x54u + 4u * rn(3) : t_take(0x28u + 4u * n, 4u);
+    if (kind == 12u && n > 6u) n = 6u, native_wr32(self + 0x88u, n);
+    arg4 = rn(2) ? rnd() : rnd() & ~4u;
+    arg5 = rn(3) == 0u ? 0u : t_take(0x28u + 4u * n, 4u);
+    if (kind == 11u && arg5 == 0u) arg5 = t_take(0x28u + 4u * n, 4u);
+    native_wr32(arg3, f_class());
+    native_wr32(arg3 + 0x20u, rnd());
+    native_wr32(arg3 + 0x24u, rnd());
+    for (i = 0u; i < n; ++i) native_wr32(arg3 + 8u + 4u * i, rnd());
+    if (arg5 != 0u) {
+        native_wr32(arg5 + 0x20u, kind == 11u ? 0xffffffffu : rn(3) == 0u ? 0u : rnd());
+        native_wr32(arg5 + 0x24u, kind == 11u ? 0xffffffffu : rnd());
+        for (i = 0u; i < n; ++i) native_wr32(arg5 + 8u + 4u * i, kind == 11u ? 2u + rn(2) : f_class());
+    }
+    if (n != 0u) { /* a result dword over something the loop reads */
+        uint32_t over = 0u, wat;
+        if (kind == 13u) over = F + 4u * rn(21);
+        if (kind == 14u) over = self + (rn(2) ? 0x38u : 0x88u);
+        if (kind == 15u && arg5 != 0u) over = arg5 + (rn(2) ? 0x20u + 4u * rn(2) : 8u + 4u * rn(n));
+        if (kind == 16u) over = self + 0x780u + 4u * rn(24u * n);
+        if (over != 0u) {
+            wat = rn(3); /* +0, +0x20 or a class */
+            arg3 = over - (wat == 0u ? 0u : wat == 1u ? 0x20u + 4u * rn(2) : 8u + 4u * rn(n));
+        }
+    }
+    /* the frame at the resume point */
+    native_wr32(F + 8u, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0xcu, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0x10u, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0x20u, f_val(0.0f, 3.0f, odd));
+    native_wr32(F + 0x28u, f_val(-6.0f, 6.0f, odd));
+    native_wr32(F + 0x2cu, f_val(-6.0f, 6.0f, odd));
+    native_wr32(F + 0x30u, f_val(-6.0f, 6.0f, odd));
+    if (kind == 19u && n != 0u) { /* behind plane 0 of frustum 0 by more than r, swept across it */
+        const uint32_t q = self + 0x780u;
+        native_wr32(q, bitsf(1.0f)), native_wr32(q + 4u, 0u), native_wr32(q + 8u, 0u), native_wr32(q + 0xcu, 0u);
+        native_wr32(F + 0x30u, bitsf(-5.0f)), native_wr32(F + 0x20u, bitsf(1.0f)), native_wr32(F + 8u, bitsf(rn(2) ? 8.0f : 1.0f));
+    }
+    native_wr32(F + 0x34u, self);
+    native_wr32(F + 0x3cu, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(F + 0x44u, f_val(0.0f, 2.0f, odd));
+    native_wr32(F + 0x48u, arg3);
+    native_wr32(F + 0x4cu, arg4);
+    native_wr32(F + 0x50u, arg5);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = F;
+    r[7] = kind == 17u ? arg3 + 4u : arg3;
+    fl = rnd() & FLAGS_MASK;
+    mx = kind == 18u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    fp_case_setup(0x027fu, rn(4));
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x11448aa0 case %d: kind %u, %u frustums from bit %u, arg3 %08x, arg4 %08x, arg5 %08x, F %08x, mxcsr %04x",
+            it, kind, n, base, arg3, arg4, arg5, F, mx);
+    (void)j;
+    frustum_compare(r, fl, mx, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at the resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_frustum(const native_case_head *h, const char *head, frustum_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0 + 0x3cu, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    frustum_compare(r, fl, h->mxcsr, head, st);
+}
+
+/* ==== 0x1038a6a0: an object's grid cells walked, each other object met once (cell_pairs.h) ======================
+ * A case starts at the entry or at one of the three resume points (the returns of 0x101a2d50, 0x1038a450 and the
+ * virtual call of a kind-8 entry) and runs the original bytes to the `ret 4`, whose return address is seg_stop:
+ * 0x1038a6a0, 0x101a2d50 (whose grow calls the allocator and free stubs), 0x1038a450 and 0x11366550 from the image, and
+ * the virtual call into pairs_vcall (a thiscall stub that pops its argument). The composition runs the core from the
+ * same state under the case's MXCSR and, when it hands back, the original from there with the XMM registers and MXCSR
+ * the core left. Compared: every byte of the case block and of the stack outside the dead stack below the final ESP,
+ * the heap the stubs hand out and their calls, EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87 state. The
+ * image's pages of the constants the code reads are mapped with its bytes; the .data variables 0x11bd17f8..0x11bd1800
+ * and 0x11bd2484..0x11bd248c and the float pairs at 0x120351f0 (8 bytes per u16 id) hold the case's random values. */
+#define PAIRS_LO 0x1038a450u /* 0x1038a450, then 0x1038a6a0 */
+#define PAIRS_HI 0x1038adc2u /* one past `ret 4` at 0x1038adbf */
+#define VPUSH_LO 0x101a2d50u
+#define VPUSH_HI 0x101a2e28u /* one past `ret 4` at 0x101a2e25 */
+#define SEGS_LO 0x11366550u
+#define SEGS_HI 0x1136686du       /* one past `ret` at 0x1136686c */
+#define PAIRS_RDATA_A 0x11750000u /* the page of 0x117506a0, 0x117506e8 and 0x1175076c */
+#define PAIRS_RDATA_B 0x1176b000u /* the page of 0x1176b2e8 and 0x1176b35c */
+#define PAIRS_GLOBALS 0x11bd1000u /* two pages: 0x11bd17f8.. and 0x11bd2484.. */
+#define PAIRS_T_LO 0x12035000u
+#define PAIRS_T_HI 0x120b6000u /* past 0x120351f0 + 8 * 0x10000 */
+
+typedef struct pairs_stats {
+    int cases, mismatches, compared, raised, declined, at[4], stop[5], grows, own, moved, unmapped, image_differs, kinds[16];
+    unsigned long long entries, appended, pairs;
+} pairs_stats;
+
+/* The virtual call of a kind-8 entry: thiscall with one argument. */
+static __declspec(naked) void pairs_vcall(void) {
+    __asm {
+        mov eax, 0x5eed0001
+        mov ecx, 0x5eed0002
+        mov edx, 0x5eed0003
+        ret 4
+    }
+}
+
+static uint32_t logic_flags(uint32_t r) {
+    return parity_flag(r) | (r == 0u ? 0x40u : 0u) | ((r >> 24) & 0x80u);
+}
+
+/* EFLAGS (CF PF AF ZF SF OF) of the core's hand-back. */
+static uint32_t pairs_flags(const native_pairs_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_PAIRS_FL_ADD: return add_flags(o->fl_a, o->fl_b);
+    case NATIVE_PAIRS_FL_SUB: return sub_flags(o->fl_a, o->fl_b);
+    case NATIVE_PAIRS_FL_LOGIC: return logic_flags(o->fl_a);
+    case NATIVE_PAIRS_FL_BTS: return logic_flags(o->fl_a); /* CF: the bit, clear */
+    default: return ((o->fl_a >> 8) & 0xd5u) | ((o->fl_a & 1u) != 0u ? 0x800u : 0u);
+    }
+}
+
+static __declspec(noinline) int pairs_core(uint32_t eip, const uint32_t r[8], const uint8_t x[8][16], native_pairs_out *o) {
+    return native_pairs_run(NULL, eip, r, x, o);
+}
+
+static __declspec(noinline) int run_native_pairs(uint32_t eip, const uint32_t r[8], const uint8_t x[8][16], uint32_t mx_in,
+                                                 native_pairs_out *o, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = pairs_core(eip, r, x, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+/* The case: memory in g_runs (snapshot taken), the start eip, registers r (ESP r[4]), flags fl, XMM0-7 x and MXCSR mx
+ * as fp_setup loads them (g_xmm_in and g_mx_in, or g_fx_in for a recorded call). S: the frame. */
+static void pairs_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const uint8_t x[8][16], uint32_t mx, uint32_t S,
+                          const char *head, pairs_stats *st) {
+    native_pairs_out o;
+    cpu_state so, sn;
+    DWORD oc = 0u;
+    uint32_t i, oe = 0u, oa = 0u, mxo = 0u;
+    int nat, ok, ok2 = 1, bad = 0;
+    ++st->at[eip == NATIVE_PAIRS_ENTRY ? 0 : eip == NATIVE_PAIRS_RESUME_PUSH ? 1 : eip == NATIVE_PAIRS_RESUME_PAIR ? 2 : 3];
+    memset(&o, 0, sizeof o);
+    heap_reset();
+    nat = run_native_pairs(eip, r, x, mx, &o, &mxo);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        heap_reset();
+        ok = run_seg(eip, r, fl);
+        save_state(&so);
+        oc = g_exc_code;
+        oe = g_exc_eip;
+        oa = g_exc_addr;
+        runs_copy(1);
+        g_heap_res_used = g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res;
+        memcpy(g_heap_res, g_heap, g_heap_res_used);
+        g_res_alloc_n = g_alloc_n;
+        g_res_free_n = g_free_n;
+        memcpy(g_res_alloc_size, g_alloc_size, sizeof g_alloc_size);
+        memcpy(g_res_free_ptr, g_free_ptr, sizeof g_free_ptr);
+        st->grows += g_alloc_n != 0u;
+        runs_copy(2);
+        heap_reset();
+        (void)run_native_pairs(eip, r, x, mx, &o, &mxo);
+        if (o.done) {
+            fp_roundtrip(); /* the case's x87 state, as fp_setup loads it */
+            save_state(&sn);
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = pairs_flags(&o);
+            memcpy(sn.xmm, o.xmm, sizeof sn.xmm);
+            sn.mxcsr = mxo;
+            if (o.eip != (uint32_t)(uintptr_t)&seg_stop) {
+                rep("  the core returned to 0x%08x\n", o.eip);
+                bad = 1;
+            }
+        } else { /* the original on from the core's hand-back, with the core's XMM registers and MXCSR */
+            uint8_t keep_x[128], keep_fx[32];
+            uint32_t keep_mx = g_mx_in;
+            memcpy(keep_x, g_xmm_in, 128u);
+            memcpy(keep_fx, g_fx_in + 24, 4u);
+            if (g_fx_mode) {
+                static uint8_t keep_fxx[128];
+                memcpy(keep_fxx, g_fx_in + 160, 128u);
+                memcpy(g_fx_in + 160, o.xmm, 128u);
+                memcpy(g_fx_in + 24, &mxo, 4u);
+                ok2 = run_seg(o.eip, o.r, pairs_flags(&o));
+                memcpy(g_fx_in + 160, keep_fxx, 128u);
+                memcpy(g_fx_in + 24, keep_fx, 4u);
+            } else {
+                memcpy(g_xmm_in, o.xmm, 128u);
+                g_mx_in = mxo;
+                ok2 = run_seg(o.eip, o.r, pairs_flags(&o));
+                memcpy(g_xmm_in, keep_x, 128u);
+                g_mx_in = keep_mx;
+            }
+            save_state(&sn);
+        }
+        if (!ok && !ok2 && oc == g_exc_code && oe == g_exc_eip && oa == g_exc_addr) {
+            ++st->raised; /* both fault at the same instruction and address: memory as the original left it */
+            bad |= rec_cmp("memory at the fault", 1, S - REC_MARGIN, S, 0);
+            bad |= cmp_u32("allocator calls", g_res_alloc_n, g_alloc_n);
+            bad |= cmp_u32("free calls", g_res_free_n, g_free_n);
+        } else if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)oc, oe, oa);
+            if (!ok2) {
+                rep("  the composition raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip,
+                    g_exc_addr);
+            }
+            bad = 1;
+        } else if (!ok2) {
+            rep("  the original, run on from the core's 0x%08x, raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", o.eip,
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            ++st->stop[o.done ? 0 : o.eip == NATIVE_PAIRS_AT_PAIR ? 1 : o.eip == NATIVE_PAIRS_AT_PUSH ? 2 : o.eip == NATIVE_PAIRS_AT_KIND8 ? 3 : 4];
+            st->entries += o.entries;
+            st->appended += o.appended;
+            st->pairs += o.pairs;
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, S + 0x44u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+            bad |= cmp_u32("allocator calls", g_res_alloc_n, g_alloc_n);
+            bad |= cmp_u32("free calls", g_res_free_n, g_free_n);
+            for (i = 0u; i < 4u && i < g_alloc_n; ++i) {
+                bad |= cmp_u32("allocator size", g_res_alloc_size[i], g_alloc_size[i]);
+            }
+            for (i = 0u; i < 4u && i < g_free_n; ++i) {
+                bad |= cmp_u32("freed pointer", g_res_free_ptr[i], g_free_ptr[i]);
+            }
+            bad |= cmp_u32("heap bytes handed out", g_heap_res_used,
+                           g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res);
+            if (g_heap_res_used == (g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res)) {
+                bad |= cmp_bytes("heap", (uint32_t)(uintptr_t)g_heap, g_heap_res, g_heap, g_heap_res_used);
+            }
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s at 0x%08x (%s), %u entries, %u appended, %u pairs; registers in",
+            nat > 0 ? "stopped" : nat == 0 ? "declined" : "raised", o.eip, o.done ? "ret" : "handed back", o.entries,
+            o.appended, o.pairs);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t p_float(float lo, float hi, int odd) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u,
+                                 0x00000001u, 0x80000001u, 0x007fffffu, 0x80000000u, 0x00000000u};
+    if (odd && rn(12) == 0u) return k[rn(sizeof k / sizeof k[0])];
+    return bitsf(lo + (hi - lo) * frand());
+}
+
+/* A position or reach on a coarse grid (ties between distances and reaches), or anywhere in [lo, hi). */
+static uint32_t p_pos(float lo, float hi, int odd, int grid) {
+    if (grid) return bitsf(lo < 0.0f ? (float)((int)rn(5) - 2) : 0.5f * (float)rn(5));
+    return p_float(lo, hi, odd);
+}
+
+/* The masks tested against the other's flags and the counts compared with 0x800 and 0x2000 (none of p_flags's bits). */
+static uint32_t p_mask(void) {
+    static const uint32_t k[] = {0u, 0u, 0u, 0x400u, 0x800u, 0xc00u, 0x1000u, 0x1800u, 0x2000u, 0x2800u, 0x3000u, 0x40000000u,
+                                 0x80000000u, 0x7ffe0000u};
+    return rn(8) == 0u ? rnd() : k[rn(sizeof k / sizeof k[0])];
+}
+
+static uint32_t p_flags(void) { /* the bits the walk tests, mostly */
+    static const uint32_t bits[] = {1u, 2u, 4u, 0x20u, 0x80u, 0x200u, 0x8000u, 0x10000u};
+    uint32_t f = 0u, i;
+    if (rn(10) == 0u) return rnd();
+    for (i = 0u; i < 8u; ++i) { /* 1, 2, 4 mostly set; 0x80 and 0x8000 mostly clear */
+        if (i < 3u ? rn(4) != 0u : rn(i == 4u || i == 6u ? 5u : 2u) == 0u) f |= bits[i];
+    }
+    return f;
+}
+
+/* The object 0x1038a450 reads, at [at]: none, kind 1 (0x11366550 when both are there) or another kind; its 256 floats. */
+static void p_obj450(uint32_t at, int odd) {
+    uint32_t q = rn(4), obj, tab, i;
+    if (q == 0u) {
+        native_wr32(at, 0u);
+        return;
+    }
+    obj = t_take(0x18u, 4u);
+    tab = t_take(0x400u, 4u);
+    native_wr32(obj, q == 1u ? rn(3) : 1u);
+    native_wr32(obj + 4u, p_float(-2.0f, 2.0f, odd));
+    native_wr32(obj + 8u, p_float(-2.0f, 2.0f, odd));
+    native_wr32(obj + 0x14u, tab);
+    for (i = 0u; i < 0x100u; ++i) native_wr32(tab + 4u * i, p_float(0.0f, 4.0f, odd));
+    native_wr32(at, obj);
+}
+
+static void p_tentry(uint32_t id, int odd) {
+    native_wr32(NATIVE_PAIRS_TABLE + 8u * id, p_float(-1.0f, 1.0f, odd));
+    native_wr32(NATIVE_PAIRS_TABLE + 8u * id + 4u, p_float(-1.0f, 1.0f, odd));
+}
+
+/* Kinds: 0-7 ordinary; 8 the vector's data over the bit set; 9 an other object is this; 10 two other objects overlap;
+ * 11 an other object's pushed fields over its own entry; 12 the vector's free slot over its count (ids 8-95, one free
+ * slot); 13 odd floats; 14 an
+ * MXCSR the core declines; 15 a full vector (0x101a2d50 grows it). */
+static void pairs_case(int it, pairs_stats *st) {
+    uint32_t kind = rn(16), S, self, arg, cells, count, i, j, nothers, others[8], ids[8], start, r[8], fl, mx, esp, eip;
+    uint32_t cur_cell = 0u, cur_e = 0u, cur_i = 0u, vcap, vcount, data, ncand = 0u, cand_e[64], cand_c[64], cand_i[64];
+    int odd = kind == 13u, over_used = 0, grid = rn(2) == 0u;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    g_thp = g_treg + 0x40u;
+    S = g_stack_top - 0x40u - 4u * rn(64);
+    /* this */
+    self = t_take(0xd0u, 4u);
+    native_pairs_wr8(self + 0x38u, rn(10) == 0u ? 0u : 1u + rn(255));
+    native_wr32(self + 0x40u, rn(10) == 0u ? p_flags() & ~0x287u : p_flags());
+    native_wr32(self + 0x34u, rnd());
+    native_pairs_wr8(self + 0x3bu, rn(2));
+    native_wr32(self + 0x44u, p_mask());
+    native_wr32(self + 0x4cu, rn(3) == 0u ? 0u : 1u + rn(3));
+    for (i = 0x50u; i <= 0x58u; i += 4u) native_wr32(self + i, p_pos(-3.0f, 3.0f, odd, grid));
+    native_wr32(self + 0x5cu, p_pos(0.0f, 4.0f, odd, grid));
+    native_wr32(self + 0x60u, p_pos(0.0f, 4.0f, odd, grid));
+    p_obj450(self + 0x64u, odd);
+    native_wr16(self + 0x68u, (uint16_t)(rn(4) == 0u ? rnd() : rn(96)));
+    p_tentry(native_pairs_rd16(self + 0x68u), odd);
+    for (i = 0x6cu; i <= 0xa0u; i += 4u) native_wr32(self + i, p_float(-2.0f, 2.0f, odd));
+    native_wr32(self + 0x94u, rn(3) == 0u ? 0u : rn(5));
+    native_wr32(self + 0xb4u, rn(3));
+    /* the other objects */
+    nothers = 1u + rn(6);
+    for (j = 0u; j < nothers; ++j) {
+        uint32_t o = t_take(0x80u, 4u);
+        if (kind == 9u && j == 0u) o = self;
+        if (kind == 10u && j == 1u) o = others[0] + 4u * (1u + rn(8));
+        others[j] = o;
+        ids[j] = kind == 12u ? 8u + rn(88) : rn(4) == 0u ? rnd() & 0xffffu : rn(96);
+        if (o == self) continue;
+        native_pairs_wr8(o, rn(6) == 0u ? rn(3) : 1u);
+        native_pairs_wr8(o + 1u, rn(6) == 0u ? 1u : 0u);
+        native_pairs_wr8(o + 2u, rn(3) == 0u ? 1u : rn(4) == 0u ? 2u : 0u);
+        native_pairs_wr8(o + 3u, rn(2));
+        native_wr32(o + 8u, p_flags());
+        native_wr32(o + 0xcu, rn(3) == 0u ? native_rd32(self + 0x44u) : p_mask());
+        native_wr32(o + 0x10u, rn(8) == 0u ? native_rd32(self + 0x34u) : rnd());
+        native_wr32(o + 0x14u, rn(3) == 0u ? 0u : 1u + rn(3));
+        for (i = 0x18u; i <= 0x20u; i += 4u) native_wr32(o + i, p_pos(-3.0f, 3.0f, odd, grid));
+        native_wr32(o + 0x24u, p_pos(0.0f, 4.0f, odd, grid));
+        native_wr32(o + 0x28u, p_pos(0.0f, 4.0f, odd, grid));
+        p_obj450(o + 0x2cu, odd);
+        native_wr16(o + 0x30u, (uint16_t)(rn(4) == 0u ? rnd() : rn(96)));
+        p_tentry(native_pairs_rd16(o + 0x30u), odd);
+        for (i = 0x34u; i <= 0x68u; i += 4u) native_wr32(o + i, p_float(-2.0f, 2.0f, odd));
+        native_wr32(o + 0x5cu, rn(3) == 0u ? 0u : rn(5));
+        native_wr32(o + 0x7cu, rn(3));
+    }
+    if (rn(8) == 0u) native_wr32(self + 0x48u, ids[0] | (rnd() << 16)); else native_wr32(self + 0x48u, rnd());
+    /* the bit set and vector */
+    arg = t_take(0x2010u, 4u);
+    memset(NATIVE_GP(arg), 0, 0x2000u);
+    for (j = 0u; j < nothers; ++j) {
+        if (rn(4) == 0u) native_wr32(arg + 4u * (ids[j] >> 5), native_rd32(arg + 4u * (ids[j] >> 5)) | 1u << (ids[j] & 31u));
+    }
+    vcap = rn(6) == 0u ? 0u : 1u + rn(64);
+    vcount = vcap == 0u ? 0u : kind == 15u ? vcap : rn(vcap);
+    if (kind == 12u) { /* the append over the count makes it id + 1 (>= 9): the next append grows the vector */
+        vcount = rn(8);
+        vcap = vcount + 1u;
+    }
+    data = vcap != 0u ? t_take(2u * vcap, 2u) : rn(2) ? t_take(4u, 2u) : 0u;
+    if (kind == 8u && vcap != 0u) data = arg + 4u * rn(0x7f0u) - 2u * vcount;
+    if (kind == 12u && vcap != 0u) data = arg + 0x2008u - 2u * vcount;
+    native_wr32(arg + 0x2004u, vcap);
+    native_wr32(arg + 0x2008u, vcount);
+    native_wr32(arg + 0x200cu, data);
+    native_wr32(0x11bd17f8u, p_float(0.0f, 2.0f, odd));
+    native_wr16(0x11bd17fcu, (uint16_t)rnd());
+    native_wr32(0x11bd2484u, rnd());
+    native_wr32(0x11bd2488u, rnd());
+    /* the cells and their entries */
+    count = rn(8) == 0u ? 0u : 1u + rn(4);
+    cells = t_take(0x1cu * (count != 0u ? count : 1u), 4u);
+    native_wr32(self + 0xc8u, cells);
+    native_wr32(self + 0xccu, count);
+    for (i = 0u; i < count; ++i) {
+        uint32_t cell = cells + 0x1cu * i, slot = t_take(4u, 4u), n = rn(5), prev = slot;
+        int cell_in = 0;
+        native_wr32(cell + 0x18u, slot);
+        native_wr32(slot, 0u);
+        for (j = 0u; j < n; ++j) {
+            uint32_t e, k = rn(nothers);
+            if (!cell_in && rn(10) == 0u) {
+                e = cell; /* the cell itself in its list: skipped */
+                cell_in = 1;
+            } else {
+                e = t_take(0x18u, 4u);
+                if (kind == 11u && !over_used && others[k] != self && (kind != 10u || k != 1u)) {
+                    e = others[k] + 0x54u; /* the pushes to [o+0x54], [o+0x58] and [o+0x5c] land on its +0, +4, +8 */
+                    over_used = 1;
+                }
+                native_wr32(e, rn(6) == 0u ? 8u : rn(3));
+                native_wr32(e + 4u, ids[k] | (rnd() << 16));
+                native_wr32(e + 8u, others[k]);
+                if (native_rd32(e) == 8u) {
+                    uint32_t obj = t_take(4u, 4u), vt = t_take(0x4cu, 4u);
+                    native_wr32(e + 0xcu, obj);
+                    native_wr32(obj, vt);
+                    native_wr32(vt + 0x48u, (uint32_t)(uintptr_t)&pairs_vcall);
+                }
+            }
+            native_wr32(prev == slot ? slot : prev + 0x14u, e);
+            prev = e;
+            if (e != cell && ncand < 64u) {
+                cand_e[ncand] = e;
+                cand_c[ncand] = cell;
+                cand_i[ncand] = i;
+                ++ncand;
+            }
+        }
+        native_wr32(prev == slot ? slot : prev + 0x14u, 0u);
+    }
+    /* where it starts */
+    start = ncand != 0u ? rn(4) : 0u;
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    fp_case_setup(0x027fu, pick_depth());
+    mx = kind == 14u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    if (start != 0u) {
+        j = rn(ncand);
+        cur_e = cand_e[j];
+        cur_cell = cand_c[j];
+        cur_i = cand_i[j];
+        native_wr32(S + 0x18u, native_rd32(self + 0x34u));
+        native_wr32(S + 0x1cu, cur_i);
+        native_wr32(S + 0x30u, cur_cell);
+        native_wr32(S + 0x34u, cur_e);
+        native_pairs_wr8(S + 0x3au, rn(2));
+        r[6] = native_rd32(cur_e + 8u);
+        r[7] = self;
+        if (start == 2u) { /* after 0x1038a450: the frame's floats, AL its answer */
+            for (i = 0x20u; i <= 0x2cu; i += 4u) native_wr32(S + i, p_float(-4.0f, 16.0f, odd));
+            r[0] = (rnd() & ~0xffu) | (rn(3) == 0u ? 0u : 1u);
+        } else if (start == 1u) {
+            native_wr32(S + 0x2cu, native_rd32(cur_e + 4u));
+        }
+    }
+    eip = start == 0u ? NATIVE_PAIRS_ENTRY : start == 1u ? NATIVE_PAIRS_RESUME_PUSH : start == 2u ? NATIVE_PAIRS_RESUME_PAIR
+                                                                                                  : NATIVE_PAIRS_RESUME_KIND8;
+    esp = start == 0u ? S + 0x3cu : start == 2u ? S - 0x28u : S;
+    native_wr32(S + 0x3cu, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + 0x40u, arg);
+    if (start == 0u) r[1] = self;
+    r[4] = esp;
+    fl = rnd() & FLAGS_MASK;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x1038a6a0 case %d: kind %u, from 0x%08x, %u cells, %u others, vector %u/%u at 0x%08x, mxcsr %04x", it, kind,
+            eip, count, nothers, vcount, vcap, data, mx);
+    pairs_compare(eip, r, fl, (const uint8_t(*)[16])g_xmm_in, mx, S, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_pairs(const native_case_head *h, const char *head, pairs_stats *st) {
+    uint32_t r[8], i, fl = 0u, S;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    S = h->entry == NATIVE_PAIRS_ENTRY ? g_esp0 - 0x3cu : h->entry == NATIVE_PAIRS_RESUME_PAIR ? g_esp0 + 0x28u : g_esp0;
+    native_wr32(S + 0x3cu, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    pairs_compare(h->entry, r, fl, (const uint8_t(*)[16])h->xmm, h->mxcsr, S, head, st);
+}
+
 /* Delta 0 when every block is free here, else the first base address (from 0x80000000 up, then from 0x01000000)
  * that takes the lowest block of the case and leaves every block free. Returns 0 and sets *found when one fits. */
 static uint32_t pick_delta(const native_case_head *h, const native_case_range *const *rg, int *found) {
@@ -2214,7 +3096,7 @@ static uint32_t pick_delta(const native_case_head *h, const native_case_range *c
     *found = 1;
     if (case_blocks(h, rg, 0u)) return 0u;
     for (i = 0u; i < h->n_ranges; ++i) {
-        if (!(rg[i]->flags & NATIVE_RANGE_IMAGE) && rg[i]->addr < lo) lo = rg[i]->addr;
+        if (!(rg[i]->flags & (NATIVE_RANGE_IMAGE | NATIVE_RANGE_FIXED)) && rg[i]->addr < lo) lo = rg[i]->addr;
     }
     lo &= ~(BLOCK - 1u);
     for (base = 0x80000000u; base < 0xfe000000u; base += 0x01000000u) {
@@ -2231,6 +3113,9 @@ static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
     tiles_stats tst;
+    blend_stats bst;
+    frustum_stats fst;
+    pairs_stats pst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -2242,6 +3127,9 @@ static int run_cases(const char *path) {
     }
     memset(st, 0, sizeof st);
     memset(&tst, 0, sizeof tst);
+    memset(&bst, 0, sizeof bst);
+    memset(&fst, 0, sizeof fst);
+    memset(&pst, 0, sizeof pst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -2251,7 +3139,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles;
+        int tiles, blend, frus, pairs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -2266,14 +3154,21 @@ static int run_cases(const char *path) {
             break;
         }
         tiles = native_tiles_entry(h.entry) >= 0;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles) {
+        blend = h.entry == NATIVE_BLEND_RESUME;
+        frus = h.entry == NATIVE_FRUSTUM_RESUME;
+        pairs = h.entry == NATIVE_PAIRS_ENTRY || h.entry == NATIVE_PAIRS_RESUME_PUSH || h.entry == NATIVE_PAIRS_RESUME_PAIR ||
+                h.entry == NATIVE_PAIRS_RESUME_KIND8;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
+        bst.cases += blend;
+        fst.cases += frus;
+        pst.cases += pairs;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -2291,6 +3186,9 @@ static int run_cases(const char *path) {
         if (!found || !map_blocks()) {
             ++s->unmapped;
             tst.unmapped += tiles;
+            bst.unmapped += blend;
+            fst.unmapped += frus;
+            pst.unmapped += pairs;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -2301,14 +3199,31 @@ static int run_cases(const char *path) {
         if (tiles) {
             if (delta == 0u) ++tst.own; else ++tst.moved;
         }
+        if (blend) {
+            if (delta == 0u) ++bst.own; else ++bst.moved;
+        }
+        if (frus) {
+            if (delta == 0u) ++fst.own; else ++fst.moved;
+        }
+        if (pairs) {
+            if (delta == 0u) ++pst.own; else ++pst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
         }
         for (i = 0u; i < h.n_ranges; ++i) {
-            if (rg[i]->flags & NATIVE_RANGE_IMAGE) {
-                if (rg[i]->addr < TABLE_PAGE || (uint64_t)rg[i]->addr + rg[i]->len > TABLE_PAGE + 0x1000u ||
-                    memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
+            if (rg[i]->flags & NATIVE_RANGE_IMAGE) { /* a page of the image this process has mapped with its bytes */
+                const uint32_t page = rg[i]->addr & ~0xfffu;
+                if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE && page != PAIRS_RDATA_A && page != PAIRS_RDATA_B) ||
+                    (uint64_t)rg[i]->addr + rg[i]->len > page + 0x1000u || memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
+                    image_ok = 0;
+                }
+            } else if (rg[i]->flags & NATIVE_RANGE_FIXED) { /* .data variables, at their own addresses in this process's pages */
+                const uint64_t a = rg[i]->addr, e = a + rg[i]->len;
+                if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI)) {
+                    memcpy(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len);
+                } else {
                     image_ok = 0;
                 }
             } else {
@@ -2324,6 +3239,11 @@ static int run_cases(const char *path) {
             } else if (ptr[i].kind == NATIVE_PTR_MEM) {
                 uint32_t at = ptr[i].where + delta, v = native_rd32(at);
                 if (v != 0u) native_wr32(at, v + delta);
+            }
+        }
+        for (i = 0u; i < h.n_ranges; ++i) { /* a slot the function calls through: this process's stub */
+            if ((rg[i]->flags & NATIVE_RANGE_VCALL) && rg[i]->len == 4u) {
+                native_wr32(rg[i]->addr + delta, (uint32_t)(uintptr_t)&pairs_vcall);
             }
         }
         g_in[4] = 0u;
@@ -2343,10 +3263,22 @@ static int run_cases(const char *path) {
             ++s->mismatches;
             tst.image_differs += tiles;
             tst.mismatches += tiles;
+            bst.image_differs += blend;
+            bst.mismatches += blend;
+            fst.image_differs += frus;
+            fst.mismatches += frus;
+            pst.image_differs += pairs;
+            pst.mismatches += pairs;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
             rec_tiles(&h, head, &tst);
+        } else if (blend) {
+            rec_blend(&h, head, &bst);
+        } else if (frus) {
+            rec_frustum(&h, head, &fst);
+        } else if (pairs) {
+            rec_pairs(&h, head, &pst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -2378,9 +3310,35 @@ static int run_cases(const char *path) {
            "texels=%llu pushes=%llu\n", tst.cases, tst.mismatches, tst.compared, tst.raised, tst.handed_back, tst.own, tst.moved, tst.unmapped,
            tst.image_differs, tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows,
            tst.texels, tst.pushes);
+    printf("recorded 0x11357e10: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", bst.cases, bst.mismatches, bst.compared, bst.handed_back, bst.own, bst.moved,
+           bst.unmapped);
+    printf("RESULT original recorded 11357e10 cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d no_rows=%d no_elements=%d rows=%llu elements=%llu\n", bst.cases, bst.mismatches, bst.compared,
+           bst.handed_back, bst.own, bst.moved, bst.unmapped, bst.image_differs, bst.no_rows, bst.no_elements, bst.rows,
+           bst.elements);
+    printf("recorded 0x11448aa0: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", fst.cases, fst.mismatches, fst.compared, fst.handed_back, fst.own, fst.moved,
+           fst.unmapped);
+    printf("RESULT original recorded 11448aa0 cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d no_frustums=%d frustums=%llu tested=%llu planes=%llu\n", fst.cases, fst.mismatches, fst.compared,
+           fst.handed_back, fst.own, fst.moved, fst.unmapped, fst.image_differs, fst.no_frustums, fst.frustums, fst.tested,
+           fst.planes);
+    printf("recorded 0x1038a6a0: %d cases, %d mismatches, %d compared, %d faulted alike, %d declined, %d at their own "
+           "addresses, %d moved, %d not mapped\n", pst.cases, pst.mismatches, pst.compared, pst.raised, pst.declined, pst.own,
+           pst.moved, pst.unmapped);
+    printf("RESULT original recorded 1038a6a0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d from_entry=%d from_push=%d from_pair=%d from_kind8=%d ret=%d at_pair=%d at_push=%d "
+           "at_kind8=%d at_other=%d grows=%d entries=%llu appended=%llu pairs=%llu\n", pst.cases, pst.mismatches, pst.compared,
+           pst.raised, pst.declined, pst.own, pst.moved, pst.unmapped, pst.image_differs, pst.at[0], pst.at[1], pst.at[2],
+           pst.at[3], pst.stop[0], pst.stop[1], pst.stop[2], pst.stop[3], pst.stop[4], pst.grows, pst.entries, pst.appended,
+           pst.pairs);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
-           tst.mismatches == 0 && tst.unmapped == 0 ? 0 : 1;
+           tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
+                   fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0
+               ? 0
+               : 1;
 }
 
 /* ==== main ============================================================================================= */
@@ -2390,6 +3348,18 @@ int main(int argc, char **argv) {
     static const uint8_t ret4[3] = {0xc2u, 0x04u, 0x00u}, retc[3] = {0xc2u, 0x0cu, 0x00u}, ret8[3] = {0xc2u, 0x08u, 0x00u};
     static const uint8_t tiles_head[8] = {0x83u, 0xecu, 0x10u, 0x53u, 0x8bu, 0x5cu, 0x24u, 0x18u}; /* sub esp, 0x10; push ebx; mov ebx, [esp+0x18] */
     static const uint8_t push_head[4] = {0x56u, 0x8bu, 0xf1u, 0x57u};                              /* push esi; mov esi, ecx; push edi */
+    static const uint8_t blend_head[7] = {0x83u, 0xecu, 0x1cu, 0x53u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x1c; push ebx; push esi; mov esi, ecx */
+    static const uint8_t blend_call[5] = {0xe8u, 0x7eu, 0xd2u, 0xdbu, 0xfeu};             /* 0x11357e1d call 0x101150a0 */
+    static const uint8_t frustum_head[6] = {0x83u, 0xecu, 0x34u, 0x83u, 0xb9u, 0x88u}; /* sub esp, 0x34; cmp dword [ecx+0x88], */
+    static const uint8_t frustum_call[3] = {0xffu, 0x50u, 0x58u};                     /* 0x11448b5e call [eax+0x58] */
+    static const uint8_t ret14[3] = {0xc2u, 0x14u, 0x00u};
+    static const uint8_t pairs_head[7] = {0x83u, 0xecu, 0x34u, 0x56u, 0x57u, 0x8bu, 0xf9u}; /* sub esp, 0x34; push esi; push edi; mov edi, ecx */
+    static const uint8_t a450_head[6] = {0x83u, 0xecu, 0x10u, 0x53u, 0x55u, 0x56u}; /* sub esp, 0x10; push ebx; push ebp; push esi */
+    static const uint8_t segs_head[3] = {0x83u, 0xecu, 0x08u};                       /* sub esp, 8 */
+    static const uint8_t ret1[1] = {0xc3u};
+    blend_stats bst;
+    frustum_stats fst;
+    pairs_stats pst;
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
     dxt_stats ds;
     cells_stats cst;
@@ -2422,11 +3392,29 @@ int main(int argc, char **argv) {
     map_fixed(DEVICE_PAGE, DEVICE_PAGE + 0x1000u, "the page of 0x120f5ccc");
     map_fixed(FREE_ENTRY, ALLOC_ENTRY + 6u, "0x100fcc50/0x100fcc80 stubs");
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
+    map_fixed(BLEND_LO, BLEND_HI, "0x11357e10");
+    map_fixed(FRUSTUM_LO, FRUSTUM_HI, "0x11448aa0");
+    map_fixed(FRUSTUM_SIGN_PAGE, FRUSTUM_SIGN_PAGE + 0x1000u, "image page 0x11745000");
+    map_fixed(PAIRS_LO, PAIRS_HI, "0x1038a450 and 0x1038a6a0");
+    map_fixed(VPUSH_LO, VPUSH_HI, "0x101a2d50");
+    map_fixed(SEGS_LO, SEGS_HI, "0x11366550");
+    map_fixed(PAIRS_RDATA_A, PAIRS_RDATA_A + 0x1000u, "image page 0x11750000");
+    map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
+    map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
+    map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, TABLE_PAGE, 0x1000u);
     read_image(f, TILES_LO, TILES_HI - TILES_LO);
     read_image(f, PUSH_LO, PUSH_HI - PUSH_LO);
+    read_image(f, BLEND_LO, BLEND_HI - BLEND_LO);
+    read_image(f, FRUSTUM_LO, FRUSTUM_HI - FRUSTUM_LO);
+    read_image(f, FRUSTUM_SIGN_PAGE, 0x1000u);
+    read_image(f, PAIRS_LO, PAIRS_HI - PAIRS_LO);
+    read_image(f, VPUSH_LO, VPUSH_HI - VPUSH_LO);
+    read_image(f, SEGS_LO, SEGS_HI - SEGS_LO);
+    read_image(f, PAIRS_RDATA_A, 0x1000u);
+    read_image(f, PAIRS_RDATA_B, 0x1000u);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -2437,6 +3425,19 @@ int main(int argc, char **argv) {
     expect_bytes(TILES_HI - 3u, ret8, 3u);
     expect_bytes(PUSH_LO, push_head, 4u);
     expect_bytes(PUSH_HI - 3u, ret4, 3u);
+    expect_bytes(BLEND_LO, blend_head, 7u);
+    expect_bytes(NATIVE_BLEND_RESUME - 5u, blend_call, 5u);
+    expect_bytes(BLEND_HI - 3u, ret4, 3u);
+    expect_bytes(FRUSTUM_LO, frustum_head, 6u);
+    expect_bytes(NATIVE_FRUSTUM_RESUME - 3u, frustum_call, 3u);
+    expect_bytes(0x11448d23u, ret14, 3u);
+    expect_bytes(NATIVE_PAIRS_ENTRY, pairs_head, 7u);
+    expect_bytes(PAIRS_HI - 3u, ret4, 3u);
+    expect_bytes(PAIRS_LO, a450_head, 6u);
+    expect_bytes(VPUSH_LO, push_head, 4u);
+    expect_bytes(VPUSH_HI - 3u, ret4, 3u);
+    expect_bytes(SEGS_LO, segs_head, 3u);
+    expect_bytes(SEGS_HI - 1u, ret1, 1u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -2495,6 +3496,18 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         tiles_case(it, &tst);
     }
+    memset(&bst, 0, sizeof bst);
+    for (it = 0; it < iters; ++it) {
+        blend_case(it, &bst);
+    }
+    memset(&fst, 0, sizeof fst);
+    for (it = 0; it < iters; ++it) {
+        frustum_case(it, &fst);
+    }
+    memset(&pst, 0, sizeof pst);
+    for (it = 0; it < iters; ++it) {
+        pairs_case(it, &pst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -2516,6 +3529,21 @@ int main(int argc, char **argv) {
            "%d handed to the lifted body (declined at the resume point)\n", tst.cases, tst.mismatches, tst.compared, tst.raised,
            tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows, tst.texels,
            tst.pushes, tst.handed_back);
+    printf("0x11357e10: %d cases, %d mismatches, %d compared (%d with no rows, %d with rows of no elements; %llu rows, %llu "
+           "elements), %d handed to the lifted body (declined at the resume point; kinds 10-19 are cases it must decline: "
+           "%d/%d/%d/%d/%d/%d/%d/%d/%d/%d)\n", bst.cases, bst.mismatches, bst.compared, bst.no_rows, bst.no_elements, bst.rows,
+           bst.elements, bst.handed_back, bst.kinds[10], bst.kinds[11], bst.kinds[12], bst.kinds[13], bst.kinds[14],
+           bst.kinds[15], bst.kinds[16], bst.kinds[17], bst.kinds[18], bst.kinds[19]);
+    printf("0x11448aa0: %d cases, %d mismatches, %d compared (%d with no frustums; %llu frustums, %llu tested against %llu "
+           "planes), %d handed to the lifted body (declined at the resume point; kinds 13-18 are cases it must decline: "
+           "%d/%d/%d/%d/%d/%d)\n", fst.cases, fst.mismatches, fst.compared, fst.no_frustums, fst.frustums, fst.tested, fst.planes,
+           fst.handed_back, fst.kinds[13], fst.kinds[14], fst.kinds[15], fst.kinds[16], fst.kinds[17], fst.kinds[18]);
+    printf("0x1038a6a0: %d cases, %d mismatches, %d compared (from the entry %d, the returns of 0x101a2d50 %d, 0x1038a450 %d, the "
+           "virtual call %d; ended at the ret %d, handed back at the call of 0x1038a450 %d, an append to grow %d, a kind-8 "
+           "entry %d, elsewhere %d; %d grew the vector; %llu entries walked, %llu ids appended, %llu pairs resumed), %d "
+           "declined (kind 14 is a case it must decline: %d), %d faulted alike\n", pst.cases, pst.mismatches, pst.compared,
+           pst.at[0], pst.at[1], pst.at[2], pst.at[3], pst.stop[0], pst.stop[1], pst.stop[2], pst.stop[3], pst.stop[4],
+           pst.grows, pst.entries, pst.appended, pst.pairs, pst.declined, pst.kinds[14], pst.raised);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -2531,5 +3559,8 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
-    return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 ? 0 : 1;
+    return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
+                   pst.mismatches == 0
+               ? 0
+               : 1;
 }
