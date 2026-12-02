@@ -157,7 +157,10 @@ layers.
   end: ticks 280-387 at 10.271 against 10.040 a second, frames 150-200 at
   13.00 against 11.07 a second, the last tick 176.6 s against 186.5 s after
   `live.exe`'s start (runs `br_windowed` and `base_windowed`, one each; 388
-  of 388 ticks identical to the original's and to the reference). The full
+  of 388 ticks identical to the original's and to the reference). Frames made
+  behind another window are not a timing figure by `fps_report.py`'s rule,
+  so these two runs are not the measurement of the frame rate; the
+  interleaved comparison in front is lane q-worker's. The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
   self-tests and replays that run (443 s and 454 s in its two recordings at
   `54f73b1`, 462 s at `3907fb5`, 433 s at `eafad6a`, 585 s at `fc5946d`,

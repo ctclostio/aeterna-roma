@@ -926,7 +926,8 @@ evidence: `port/lifted_live/milestones.json`.
     windows behind another at every look, 0 Presents occluded, no compiler
     at either run's start or end: ticks 280-387 10.271 against 10.040 a
     second, frames 150-200 13.00 against 11.07 a second (`br_windowed`,
-    `base_windowed`, one run each).
+    `base_windowed`, one run each); frames made behind another window,
+    which `fps_report.py` does not take as a timing figure).
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
