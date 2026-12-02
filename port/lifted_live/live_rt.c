@@ -263,11 +263,20 @@ void live_ctx_destroy_worker(lift_ctx *c) {
 
 /* ---- probes (scripts/lift/live_probes.py) ---------------------------------------------------------------------- */
 static live_probe_fn live_probe_first;
+static live_probe_fn live_probe_each; /* live.exe --probe-trace: every hit, after the count */
 
 void live_probe_hit(lift_ctx *c, uint32_t i) {
     if (_InterlockedIncrement64(&live_probe_hits[i]) == 1 && live_probe_first != NULL) {
         live_probe_first(c, i);
     }
+    if (live_probe_each != NULL) {
+        live_probe_each(c, i);
+    }
+}
+
+/* Sets the function every hit of every probe calls, on the hitting thread (NULL: none, the default). */
+void live_probe_set_each(live_probe_fn each) {
+    live_probe_each = each;
 }
 
 uint32_t live_probe_set(live_probe_fn first_hit, const uint32_t **addrs, const volatile int64_t **hits) {

@@ -5082,6 +5082,7 @@ static LARGE_INTEGER g_window_t0;
 static volatile LONG64 g_imp_qpc[MAX_IMPORTS][2]; /* [import][0: the main thread, 1: the others] */
 static LONG64 g_imp_calls0[MAX_IMPORTS];
 static uint64_t g_window_main0, g_window_all0, g_window_copies0[D3D11_BRIDGE_COPY_STATS], g_window_unmap0[D3D11_BRIDGE_UNMAP_TIMES];
+static uint64_t g_window_guard0[D3D11_BRIDGE_GUARD_STATS];
 static lift_ctx *g_window_ctx[WORKERS_MAX];
 static uint64_t g_window_steps0[WORKERS_MAX];
 static uint32_t g_window_nctx;
@@ -5115,6 +5116,7 @@ static void window_start(void) {
     }
     d3d11_bridge_copy_stats(g_window_copies0);
     d3d11_bridge_unmap_times(g_window_unmap0);
+    d3d11_bridge_guard_stats(g_window_guard0);
     AcquireSRWLockShared(&g_workers_lock);
     g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
     g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
@@ -5192,6 +5194,14 @@ static void report_window(void) {
         d3d11_bridge_unmap_times(t);
         printf("window d3d11 bridge Unmap:    GetWriteWatch %.1f ms, copies %.1f ms, the host's Unmap %.1f ms (all threads)\n",
                (double)(t[0] - g_window_unmap0[0]) * ms, (double)(t[1] - g_window_unmap0[1]) * ms, (double)(t[2] - g_window_unmap0[2]) * ms);
+    }
+    {
+        uint64_t g[D3D11_BRIDGE_GUARD_STATS];
+        d3d11_bridge_guard_stats(g);
+        printf("window d3d11 bridge guard:    %llu regions opened by a write fault (%.1f ms in the handler), %llu closed (%.1f ms), %llu "
+               "import calls opened regions, %llu bytes of open regions listed\n", (unsigned long long)(g[0] - g_window_guard0[0]),
+               (double)(g[4] - g_window_guard0[4]) * ms, (unsigned long long)(g[1] - g_window_guard0[1]), (double)(g[3] - g_window_guard0[3]) * ms,
+               (unsigned long long)(g[2] - g_window_guard0[2]), (unsigned long long)(g[5] - g_window_guard0[5]));
     }
     idx = malloc((size_t)g_nimp * sizeof *idx);
     if (idx == NULL) {
@@ -5374,6 +5384,7 @@ static int run(uint32_t ceil) {
             {
                 LARGE_INTEGER q0 = {0}, q1;
                 const LONG timed = g_window_on; /* --import-times */
+                d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
                 if (timed) {
                     QueryPerformanceCounter(&q0);
                 }
@@ -6016,10 +6027,137 @@ static void probe_first_hit(lift_ctx *c, uint32_t i) {
     }
 }
 
+/* --probe-trace <path>: every hit of every probe built into lifted.dll is kept, up to PTRACE_MAX hits, with its
+ * QueryPerformanceCounter, Windows thread, whether that is the main guest thread, the guest's eight general
+ * registers as the probed instruction starts (live_probe_hit runs right after LIFT_I, before the instruction's own
+ * statements) and the thread's QueryThreadCycleTime (the processor time the thread has had, in time-stamp counter
+ * ticks) and the processor it ran on (GetCurrentProcessorNumberEx: group << 8 | number). report() writes them and
+ * every Present's QueryPerformanceCounter (g_frame_qpc) to <path> as text (scripts/lift/pace_trace.py reads it), with
+ * the time-stamp counter's rate over the run and each logical processor's efficiency class and core
+ * (GetSystemCpuSetInformation; on a hybrid processor the performance cores have the higher class). Without the option
+ * no hit costs more than its count. A lifted.dll without live_probe_set_each traces nothing. */
+#define PTRACE_MAX (1u << 20)
+typedef struct {
+    LONG64 qpc;
+    ULONG64 cycles;
+    uint32_t probe, tid, main, cpu, r[LM_GPR_COUNT];
+} ptrace_rec;
+static ptrace_rec *g_ptrace;
+static volatile LONG g_ptrace_n;
+static char g_ptrace_path[MAX_PATH];
+static LARGE_INTEGER g_ptrace_qpc0; /* with g_ptrace_tsc0: the time-stamp counter's rate, from probes_init to the write */
+static unsigned long long g_ptrace_tsc0;
+
+static void probe_each_hit(lift_ctx *c, uint32_t i) {
+    LARGE_INTEGER now;
+    PROCESSOR_NUMBER pn;
+    LONG k = _InterlockedIncrement(&g_ptrace_n) - 1;
+    if ((uint32_t)k >= PTRACE_MAX) {
+        return;
+    }
+    QueryPerformanceCounter(&now);
+    QueryThreadCycleTime(GetCurrentThread(), &g_ptrace[k].cycles);
+    GetCurrentProcessorNumberEx(&pn);
+    g_ptrace[k].cpu = ((uint32_t)pn.Group << 8) | pn.Number;
+    g_ptrace[k].probe = i;
+    g_ptrace[k].tid = GetCurrentThreadId();
+    g_ptrace[k].main = c == g_main_ctx;
+    memcpy(g_ptrace[k].r, c->r, sizeof g_ptrace[k].r);
+    g_ptrace[k].qpc = now.QuadPart;
+}
+
+/* Times in microseconds from g_started; the header ties QueryPerformanceCounter to the wall clock (FILETIME, 100 ns
+ * since 1601, UTC) once, as the file is written, so the engine's tick logs (file times) can be put on the same axis. */
+static void ptrace_write(void) {
+    LARGE_INTEGER freq, now;
+    FILETIME ft;
+    uint32_t n, k;
+    uint64_t frames, f;
+    unsigned long long tsc;
+    FILE *out;
+    if (g_ptrace == NULL) {
+        return;
+    }
+    out = fopen(g_ptrace_path, "w");
+    if (out == NULL) {
+        printf("probe trace:                  cannot write %s\n", g_ptrace_path);
+        return;
+    }
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    tsc = __rdtsc();
+    GetSystemTimePreciseAsFileTime(&ft);
+    n = (uint32_t)g_ptrace_n;
+    frames = (uint64_t)g_present_count;
+    fprintf(out, "# live.exe --probe-trace: qpc_frequency %lld started_qpc %lld now_qpc %lld now_filetime %llu hits %lu kept %lu "
+            "frames %llu tsc_hz %.0f\n", (long long)freq.QuadPart, (long long)g_started.QuadPart, (long long)now.QuadPart,
+            ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime, (unsigned long)n,
+            (unsigned long)(n < PTRACE_MAX ? n : PTRACE_MAX), (unsigned long long)frames,
+            (double)(tsc - g_ptrace_tsc0) * (double)freq.QuadPart / (double)(now.QuadPart - g_ptrace_qpc0.QuadPart));
+    {
+        ULONG len = 0u, at;
+        uint8_t *sets;
+        int pass;
+        GetSystemCpuSetInformation(NULL, 0u, &len, GetCurrentProcess(), 0u);
+        sets = len != 0u ? malloc(len) : NULL;
+        if (sets != NULL && !GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)sets, len, &len, GetCurrentProcess(), 0u)) {
+            free(sets);
+            sets = NULL;
+        }
+        for (pass = 0; pass < 2; ++pass) { /* each processor's efficiency class, then its core (shared by SMT siblings) */
+            fprintf(out, pass == 0 ? "# cpu efficiency classes (group:number=class):" : "# cpu cores (group:number=core):");
+            for (at = 0u; sets != NULL && at + sizeof(DWORD) * 2u <= len;) {
+                const SYSTEM_CPU_SET_INFORMATION *s = (const SYSTEM_CPU_SET_INFORMATION *)(sets + at);
+                if (s->Size == 0u) {
+                    break;
+                }
+                if (s->Type == CpuSetInformation) {
+                    fprintf(out, " %u:%u=%u", (unsigned)s->CpuSet.Group, (unsigned)s->CpuSet.LogicalProcessorIndex,
+                            pass == 0 ? (unsigned)s->CpuSet.EfficiencyClass : (unsigned)s->CpuSet.CoreIndex);
+                }
+                at += s->Size;
+            }
+            fprintf(out, "\n");
+        }
+        free(sets);
+    }
+    fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\n");
+    for (k = 0u; k < n && k < PTRACE_MAX; ++k) {
+        const ptrace_rec *p = &g_ptrace[k];
+        if (p->qpc == 0) {
+            continue; /* a hit still being written as the run ended */
+        }
+        fprintf(out, "P\t%lld\t%08x\t%lu\t%lu\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%llu\t%lu\n",
+                (long long)((p->qpc - g_started.QuadPart) * 1000000 / freq.QuadPart), g_probe_addrs[p->probe],
+                (unsigned long)p->tid, (unsigned long)p->main, p->r[0], p->r[1], p->r[2], p->r[3], p->r[4], p->r[5], p->r[6],
+                p->r[7], (unsigned long long)p->cycles, (unsigned long)p->cpu);
+    }
+    for (f = 1u; f <= frames && f <= FRAME_STAMPS; ++f) {
+        if (g_frame_qpc[f - 1u] != 0) {
+            fprintf(out, "F\t%lld\t%llu\n", (long long)((g_frame_qpc[f - 1u] - g_started.QuadPart) * 1000000 / freq.QuadPart),
+                    (unsigned long long)f);
+        }
+    }
+    fclose(out);
+    printf("probe trace:                  %lu hits (%lu kept), %llu Presents written to %s\n", (unsigned long)n,
+           (unsigned long)(n < PTRACE_MAX ? n : PTRACE_MAX), (unsigned long long)frames, g_ptrace_path);
+}
+
 static void probes_init(void) {
     probe_set_fn set = (probe_set_fn)GetProcAddress(GetModuleHandleA("lifted.dll"), "live_probe_set");
     if (set != NULL) {
         g_probe_n = set(probe_first_hit, &g_probe_addrs, &g_probe_hits);
+    }
+    if (g_ptrace_path[0] != '\0') {
+        void (*set_each)(live_probe_fn) = (void (*)(live_probe_fn))GetProcAddress(GetModuleHandleA("lifted.dll"),
+                                                                                  "live_probe_set_each");
+        g_ptrace = set_each != NULL ? calloc(PTRACE_MAX, sizeof *g_ptrace) : NULL;
+        if (g_ptrace == NULL) {
+            die(set_each == NULL ? "--probe-trace: this lifted.dll has no live_probe_set_each" : "--probe-trace: out of memory");
+        }
+        QueryPerformanceCounter(&g_ptrace_qpc0);
+        g_ptrace_tsc0 = __rdtsc();
+        set_each(probe_each_hit);
     }
 }
 
@@ -6407,6 +6545,7 @@ static void report(int stopped) {
         }
         printf("\n");
     }
+    ptrace_write();
     if (g_profile_top > 0u) {
         uint32_t *idx = malloc((size_t)g_core->n_fns * sizeof *idx);
         if (idx != NULL) {
@@ -6569,6 +6708,8 @@ int main(int argc, char **argv) {
             d3d11_bridge_check_unmaps(g_d3d11_check);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--probe-trace") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_ptrace_path, g_ptrace_path, NULL);
         } else if (strcmp(argv[i], "--survey") == 0) {
             load_signatures(argv[i + 1]);
         } else if (strcmp(argv[i], "--selftest-reenter") == 0) {
@@ -6631,6 +6772,7 @@ int main(int argc, char **argv) {
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 is)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             "  --alloc-sites <path>   write the guest's VirtualAlloc and VirtualFree calls, with return addresses\n"
+            "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
             INP_STOP_USAGE
             INP_USAGE);
     }

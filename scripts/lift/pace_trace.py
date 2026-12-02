@@ -1,0 +1,366 @@
+"""The battle's pace: how a frame of the main loop decides whether the battle model ticks, read from a probe trace.
+
+    python scripts/lift/pace_trace.py probes
+    python scripts/lift/pace_trace.py report <trace.tsv> [--ticks DIR] [--from-tick N] [--to-tick M]
+
+probes prints the --log-at list of PROBES (build_live.py --log-at "$(python scripts/lift/pace_trace.py probes)");
+report reads the file live.exe --probe-trace wrote in a run of that build (battle_ticks.py run ... --live-args
+"--probe-trace <path>") and, with --ticks, the run's tick logs (battle_ticks.py's ticks/ folder: their file times put
+on the trace's clock through the trace header's QueryPerformanceCounter/FILETIME pair).
+
+The scheduler, from the image (addresses are empire.retail.dll's):
+  The main loop 0x100dbf80 measures each frame with timeGetTime (0x112e2bb0, inside timeBeginPeriod(1)/
+  timeEndPeriod(1)), clamps it to 300 ms (0x100dc253-0x100dc25f; ebp at 0x100dc2de) and hands it to the mode on top of
+  its stack: vfn 0x20 (battle 0x10215150) passes it with the game speed to the tick provider's vfn 8. The Pydna replay's
+  provider (vtable 0x11753f70) adds it to its game clock T (+0x60) at 0x10215780, but lets T lead the next tick's time N
+  (+0x68) by at most 300 ms times the speed (0x10215823 multiplies by 300.0 at 0x1174025c; clamp 0x10215863).
+  Then the loop 0x100dc7af-0x100dc9a7 asks the mode for ticks, at most 1000 per frame: vfn 0 (battle 0x10206140) first
+  calls vfn 0x90 (0x1020fa90), which answers "no tick" while the tick the battle started on another thread is still
+  running (0x1020fa93: the async flag +0x64408 set and +0x640d8 still 1), and only then pops the provider (0x10205fe0:
+  a tick is due when T >= N, 0x1021d600; popping adds 100 ms, [0x11b04ae0] = 0x64, to N at 0x102060d0-0x102060de).
+  A popped tick goes to vfn 0x94 (0x1030f9e0): with the async flag it waits for that thread's job (0x1030fa00) and
+  takes its result, else it runs the model tick 0x101b0ac0 on the main thread (0x1030fa99). Then vfn 0x74
+  (0x10307220) decides (cl at 0x103072df) whether to start the next tick at once on a worker thread: the thread pool's
+  job (0x103073a0, run by 0x1030fbd0: the model tick at 0x1030fc29-0x1030fc2e, then +0x640d8 cleared at 0x1030fc3b) or
+  the battle's own tick thread (ReleaseSemaphore at 0x10307450); it spins at most 2 ms (0x7d0 us at 0x10307429) for
+  the job to start, never for it to end. The loop goes on while the mode says more ticks are due, but the next vfn 0
+  finds the job it has just started running: with the async tick, a frame takes at most one tick.
+
+So a tick is taken at the first frame whose poll comes after the worker has finished it and after T has reached N.
+report classifies each frame of the main loop by what its polls found (BUSY: the job still running; EARLY: the job
+done or none, but no tick due, T < N; TICK: a tick popped) and each tick by the frames before it. When the trace has
+the thread cycles column (QueryThreadCycleTime at each hit; the header's tsc_hz converts it to time) it also gives
+the worker thread's processor time over each model tick: how much of the model tick's time the thread ran.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import statistics
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# address -> (name, what the registers hold as the instruction starts); each read from the image (see the docstring)
+PROBES = {
+    0x100DC2DE: ("frame", "main loop 0x100dbf80: add [edi+0xc0], ebp; ebp = the frame's milliseconds, clamped to 300"),
+    0x100DC7BC: ("loop", "main loop: a pass of the tick loop starts; eax = passes before it this frame"),
+    0x100DCC84: ("loop_end", "main loop: the tick loop is left"),
+    0x1020FAA2: ("poll_async", "0x1020fa90: async flag set; eax = [scene+0x640d8], 1 while the started tick runs"),
+    0x1020FAA9: ("poll_sync", "0x1020fa90: async flag clear: a tick may be popped"),
+    0x102061A0: ("popped", "0x10206140 after the provider's vfn 0: esi = the tick's message, 0 when none is due"),
+    0x10215810: ("clock_old", "provider 0x10215780: edx = T before this frame's time is added"),
+    0x1021585D: ("clock_new", "provider 0x10215780: edx = T + this frame's time, ecx = that minus N"),
+    0x10215863: ("clock_clamp", "provider 0x10215780: T led N by more than the cap: T = N + cap"),
+    0x102060DE: ("pop", "provider pop 0x10205fe0: edx = N before, ecx = N + the tick's length; bh = forced"),
+    0x1030F9F6: ("join_async", "0x1030f9e0: the tick was started on another thread: wait for it"),
+    0x1030FA00: ("join_wait", "0x1030f9e0: job_task_wait_for_completion 0x11386310 is called"),
+    0x1030FA05: ("join_done", "0x1030f9e0: the wait returned"),
+    0x1030FA26: ("join_spin", "0x1030f9e0: spins on the battle's tick thread instead (no pool job)"),
+    0x1030FA64: ("tick_sync", "0x1030f9e0: no tick was started on another thread"),
+    0x1030FA99: ("inline_tick", "0x1030f9e0: the model tick 0x101b0ac0 runs on this thread"),
+    0x1030FA9E: ("inline_done", "0x1030f9e0: the model tick returned"),
+    0x103072DF: ("decide", "0x10307220: cl = 1 starts the next tick on another thread now"),
+    0x103073A0: ("dispatch", "0x10307220: the job (esi) goes to the thread pool 0x113650d0"),
+    0x10307442: ("release", "0x10307220: no pool: ReleaseSemaphore wakes the battle's tick thread"),
+    0x10307456: ("dispatched", "0x10307220: the dispatch (and its spin of at most 2 ms) is over"),
+    0x1030FC29: ("job_tick", "job 0x1030fbd0 on the worker: the model tick 0x101b0ac0 starts"),
+    0x1030FC2E: ("job_done", "job 0x1030fbd0 on the worker: the model tick returned"),
+}
+# The model tick 0x101b0ac0's update pass (0x101b0b94-0x101b0d32): one call after another, each on a member of the
+# model (ecx loaded from [edi+offset] just before). A probe at each call; the time to the next probe is that call's.
+MODEL_CALLS = {
+    0x101B0BA1: "0x100d6560 [edi+0xf8]", 0x101B0BAC: "0x105fb080 [edi+0xfc]", 0x101B0BB9: "vfn 4 of [edi+0xe8]",
+    0x101B0BC4: "vfn 4 of [edi+0xec]", 0x101B0BCF: "vfn 4 of [edi+0xf0]", 0x101B0BD8: "0x105f9470 [edi+0xf4]",
+    0x101B0BE3: "0x103191d0 [edi+0x11c]", 0x101B0BEE: "0x101b35f0 [edi+0xc0]", 0x101B0BF9: "0x10387480 [edi+0xe0]",
+    0x101B0C04: "0x103895b0 [edi+0xc8]", 0x101B0C0F: "0x105f8ed0 [edi+0x108]", 0x101B0C1A: "0x106a4f30 [edi+0xc4]",
+    0x101B0C25: "0x105f6280 [edi+0x10c]", 0x101B0C30: "0x105f6990 [edi+0x110]", 0x101B0C35: "the rest to 0x101b0d32",
+}
+MODEL_END = 0x101B0D32  # net_sync_log_context_release_thread: the update pass is over
+PROBES.update({a: (f"mt_{a:08x}", f"model tick 0x101b0ac0: {what}") for a, what in MODEL_CALLS.items()})
+PROBES[MODEL_END] = ("mt_end", "model tick 0x101b0ac0: 0x10c77bc0 releases the sync log: the update pass is over")
+NAME = {a: n for a, (n, _) in PROBES.items()}
+TICK_LOG = re.compile(r"^sync_logger_tick_(\d+)(_replay)?\.txt$")
+HEADER = re.compile(r"qpc_frequency (\d+) started_qpc (-?\d+) now_qpc (-?\d+) now_filetime (\d+)")
+TSC_HZ = re.compile(r"tsc_hz (\d+)")
+CPU_CLASS = re.compile(r" (\d+):(\d+)=(\d+)")
+REGS = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
+
+
+@dataclass
+class Hit:
+    us: int
+    name: str
+    tid: int
+    main: bool
+    r: dict
+    cycles: int | None = None  # the thread's QueryThreadCycleTime (time-stamp counter ticks); older traces lack it
+    cpu: int | None = None  # the processor it ran on (group << 8 | number); older traces lack it
+
+
+@dataclass
+class Frame:
+    start: int  # us of its 'frame' probe
+    ms: int  # the frame's milliseconds as the loop measured them
+    polls: list = field(default_factory=list)  # 'busy', 'early', 'tick' in order
+    pops: list = field(default_factory=list)  # us of each tick popped in the frame
+
+
+def read_trace(path: Path) -> tuple[list[Hit], list[tuple[int, int]], dict]:
+    hits, frames, head = [], [], {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("#"):
+                m = HEADER.search(line)
+                if m:
+                    head = dict(zip(("freq", "started", "now", "filetime"), map(int, m.groups())))
+                m = TSC_HZ.search(line)
+                if m:
+                    head["tsc_hz"] = int(m.group(1))
+                if line.startswith("# cpu efficiency classes"):
+                    head["cpu_class"] = {(int(g) << 8) | int(n): int(k) for g, n, k in CPU_CLASS.findall(line)}
+                if line.startswith("# cpu cores"):
+                    head["cpu_core"] = {(int(g) << 8) | int(n): int(k) for g, n, k in CPU_CLASS.findall(line)}
+                continue
+            p = line.rstrip("\n").split("\t")
+            if p[0] == "P":
+                addr = int(p[2], 16)
+                hits.append(Hit(int(p[1]), NAME.get(addr, f"{addr:08x}"), int(p[3]), p[4] == "1",
+                                dict(zip(REGS, (int(x, 16) for x in p[5:13]))), int(p[13]) if len(p) > 13 else None,
+                                int(p[14]) if len(p) > 14 else None))
+            elif p[0] == "F":
+                frames.append((int(p[1]), int(p[2])))
+    hits.sort(key=lambda h: h.us)
+    return hits, frames, head
+
+
+def tick_times(ticks: Path, head: dict) -> dict[int, int]:
+    """Each tick log's file time on the trace's clock (us from live.exe's first guest instruction)."""
+    if not head:
+        raise SystemExit("the trace has no header line: its tick logs cannot be put on its clock")
+    now_us = (head["now"] - head["started"]) * 1_000_000 // head["freq"]
+    out = {}
+    for name in os.listdir(ticks):
+        m = TICK_LOG.match(name)
+        if m:
+            ft = os.stat(ticks / name).st_mtime_ns // 100 + 116444736000000000  # FILETIME: 100 ns since 1601
+            out[int(m.group(1))] = now_us + (ft - head["filetime"]) // 10
+    return out
+
+
+def frames_of(hits: list[Hit]) -> list[Frame]:
+    """The main loop's frames (main thread), with what each poll of its tick loop found."""
+    out: list[Frame] = []
+    busy = False
+    for h in hits:
+        if not h.main:
+            continue
+        if h.name == "frame":
+            out.append(Frame(h.us, h.r["ebp"]))
+        elif not out:
+            continue
+        elif h.name == "poll_async":
+            busy = h.r["eax"] == 1
+            if busy:
+                out[-1].polls.append("busy")
+        elif h.name == "poll_sync":
+            busy = False
+        elif h.name == "popped" and not busy:
+            out[-1].polls.append("tick" if h.r["esi"] else "early")
+        elif h.name == "pop":
+            out[-1].pops.append(h.us)
+    return out
+
+
+def pct(values: list[float], q: float) -> float:
+    s = sorted(values)
+    return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
+
+
+def spread(values: list[float]) -> str:
+    if not values:
+        return "none"
+    return (f"n {len(values)}, median {statistics.median(values):.1f}, p10 {pct(values, 0.1):.1f}, "
+            f"p90 {pct(values, 0.9):.1f}, min {min(values):.1f}, max {max(values):.1f}")
+
+
+def report(args) -> int:
+    hits, presents, head = read_trace(Path(args.trace))
+    pops = [h for h in hits if h.name == "pop"]
+    jobs: dict[int, list[tuple[int, int]]] = {}
+    open_job: dict[int, Hit] = {}
+    cpu: dict[int, float] = {}  # a job's start (us) -> its thread's processor time over the model tick (ms)
+    where: dict[int, tuple] = {}  # a job's start (us) -> the processors of its job_tick and job_done hits
+    for h in hits:
+        if h.name == "job_tick":
+            open_job[h.tid] = h
+        elif h.name == "job_done" and h.tid in open_job:
+            a = open_job.pop(h.tid)
+            jobs.setdefault(h.tid, []).append((a.us, h.us))
+            if head.get("tsc_hz") and a.cycles is not None and h.cycles is not None:
+                cpu[a.us] = (h.cycles - a.cycles) * 1000 / head["tsc_hz"]
+            if a.cpu is not None and h.cpu is not None:
+                where[a.us] = (a.cpu, h.cpu)
+    ends = sorted((e, s) for spans in jobs.values() for s, e in spans)
+    print(f"trace {args.trace}: {len(hits)} probe hits, {len(presents)} Presents, {len(pops)} ticks popped "
+          f"({sum(1 for p in pops if (p.r['ebx'] >> 8) & 0xFF)} forced), {len(ends)} model ticks on worker threads "
+          f"({len(jobs)} threads), {sum(1 for h in hits if h.name == 'inline_tick')} on the main thread")
+    for a, (n, what) in PROBES.items():
+        k = sum(1 for h in hits if h.name == n)
+        print(f"  {a:08x} {n:12s} {k:7d}  {what}")
+    # a pop moves N from (k-1) to k tick lengths: it takes tick k (tick 0 is logged at the battle's set-up, before any
+    # pop); with --ticks, check that against the tick logs' times (0x1030f9e0 writes the log after the pop)
+    tick_of = {id(p): p.r["ecx"] // max(1, p.r["ecx"] - p.r["edx"]) for p in pops}
+    if args.ticks:
+        logged = tick_times(Path(args.ticks), head)
+        lag = [logged[tick_of[id(p)]] - p.us for p in pops if tick_of[id(p)] in logged]
+        if lag:
+            print(f"tick logs: {len(logged)}; tick log k written after the pop of tick k by (ms): "
+                  f"{spread([x / 1000 for x in lag])}")
+    lo, hi = args.from_tick, args.to_tick if args.to_tick is not None else max(tick_of.values(), default=0)
+    win = [p for p in pops if lo <= tick_of[id(p)] <= hi]
+    if len(win) < 2:
+        print(f"ticks {lo}-{hi}: fewer than two popped in the trace")
+        return 1
+    t0, t1 = win[0].us, win[-1].us
+    gaps = [(b.us - a.us) / 1000 for a, b in zip(win, win[1:])]
+    print(f"\nticks {lo}-{hi}: {len(win)} popped in {(t1 - t0) / 1e6:.3f} s, {(len(win) - 1) / ((t1 - t0) / 1e6):.3f} ticks a second")
+    print(f"  tick to tick (ms): {spread(gaps)}")
+    pres = [t for t, _ in presents if t0 <= t <= t1]
+    if len(pres) > 1:
+        print(f"  Presents in the span: {len(pres)}, {(len(pres) - 1) / ((pres[-1] - pres[0]) / 1e6):.2f} a second; "
+              f"Present to Present (ms): {spread([(b - a) / 1000 for a, b in zip(pres, pres[1:])])}")
+    frames = [f for f in frames_of(hits) if t0 <= f.start <= t1]
+    print(f"  main-loop frames in the span: {len(frames)}; their measured ms (clamped): {spread([f.ms for f in frames])}")
+    kinds = {"busy": 0, "early": 0, "tick": 0}
+    for f in frames:
+        first = f.polls[0] if f.polls else "none"
+        kinds[first] = kinds.get(first, 0) + 1
+    print(f"  frames by their first poll: {kinds} (busy: the started tick still running; early: no tick due, T < N)")
+    per_tick = []
+    span = [(s, e) for e, s in ends]
+    for a, b in zip(win, win[1:]):
+        fr = [f for f in frames if a.us < f.start <= b.us]
+        nb = sum(1 for f in fr if f.polls[:1] == ["busy"])
+        ne = sum(1 for f in fr if f.polls[:1] == ["early"])
+        job = [(s, e) for s, e in span if a.us <= s <= b.us]
+        w = (job[-1][1] - job[-1][0]) / 1000 if job else None
+        wait = (b.us - job[-1][1]) / 1000 if job else None
+        per_tick.append((len(fr), nb, ne, w, wait, (job[-1][0] - a.us) / 1000 if job else None))
+    print(f"  frames per tick: {spread([x[0] for x in per_tick])}")
+    print(f"  ticks whose frames before them had a busy poll: {sum(1 for x in per_tick if x[1])} of {len(per_tick)}; "
+          f"an early poll (T < N): {sum(1 for x in per_tick if x[2])}")
+    ws = [x[3] for x in per_tick if x[3] is not None]
+    print(f"  the worker's model tick (ms): {spread(ws)}")
+    on_cpu = [(cpu[s], e - s) for s, e in span if t0 <= s <= t1 and s in cpu and e > s]
+    if on_cpu:
+        print(f"  of it, its thread's processor time (ms): {spread([c for c, _ in on_cpu])}; "
+              f"as a share of the model tick's time (%): {spread([100 * c * 1000 / w for c, w in on_cpu])}")
+    classes = head.get("cpu_class")
+    if classes and where:
+        # the processors the model tick started and ended on (a thread may move between them): by efficiency class
+        names = {k: f"class {k}" + (" (the highest: performance cores)" if k == max(classes.values()) else "")
+                 for k in set(classes.values())}
+        groups: dict[str, list[tuple[float, float | None]]] = {}
+        for s, e in span:
+            if t0 <= s <= t1 and s in where:
+                a, b = (classes.get(x, -1) for x in where[s])
+                key = names.get(a, "?") if a == b else "moved between classes"
+                groups.setdefault(key, []).append(((e - s) / 1000, cpu.get(s)))
+        for key in sorted(groups):
+            v = groups[key]
+            print(f"  model ticks that started and ended on a {key} processor: {len(v)}; ms {spread([w for w, _ in v])}"
+                  + (f"; processor time (ms) {spread([c for _, c in v if c is not None])}" if any(c for _, c in v) else ""))
+        main_cls = [classes.get(h.cpu, -1) for h in hits if h.main and h.cpu is not None and t0 <= h.us <= t1]
+        if main_cls:
+            print("  the main thread's probe hits in the span by the class of their processor: "
+                  + ", ".join(f"{names.get(k, '?')} {main_cls.count(k)}" for k in sorted(set(main_cls))))
+        cores = head.get("cpu_core")
+        disp_hits = [h for h in hits if h.name == "dispatch" and h.cpu is not None and t0 <= h.us <= t1]
+        if cores and disp_hits:  # the main thread's processor as it hands the job over, against the worker's at its start
+            starts_at = sorted((s, where[s][0]) for s, _ in span if s in where)
+            same_core = same_cpu = n = 0
+            for d in disp_hits:
+                nxt_start = next(((s, c) for s, c in starts_at if s >= d.us), None)
+                if nxt_start is None:
+                    continue
+                n += 1
+                same_cpu += nxt_start[1] == d.cpu
+                same_core += nxt_start[1] != d.cpu and cores.get(nxt_start[1]) == cores.get(d.cpu)
+            print(f"  model ticks that started on the main thread's own processor at the dispatch: {same_cpu} of {n}; "
+                  f"on the other processor of its core (SMT): {same_core}")
+    print(f"  pop to the worker's start (ms): {spread([x[5] for x in per_tick if x[5] is not None])}")
+    disp = [h.us for h in hits if h.name == "dispatch" and t0 <= h.us <= t1]
+    starts = sorted(s for s, _ in span)
+    lat = []
+    for d in disp:
+        later = [s for s in starts if s >= d]
+        if later:
+            lat.append((later[0] - d) / 1000)
+    print(f"  of it, the dispatch to the worker's start (ms): {spread(lat)}")
+    ready = [x[5] + x[3] for x in per_tick if x[3] is not None and x[5] is not None]
+    print(f"  pop to the worker's end, the earliest the next tick can be taken (ms): {spread(ready)}")
+    clamp = [h for h in hits if h.name == "clock_clamp" and t0 <= h.us <= t1]
+    lead = [h.r["ecx"] for h in hits if h.name == "clock_new" and t0 <= h.us <= t1]
+    print(f"  frames whose time the provider cut (T held at N + the cap): {len(clamp)} of {len(lead)}; "
+          f"T - N after adding the frame (ms, signed): {spread([float(x - (1 << 32) if x >= 1 << 31 else x) for x in lead])}")
+    print(f"  the worker's end to the pop that takes it (ms): {spread([x[4] for x in per_tick if x[4] is not None])}")
+    waits = []
+    open_wait = None
+    for h in hits:
+        if h.name == "join_wait" and t0 <= h.us <= t1:
+            open_wait = h.us
+        elif h.name == "join_done" and open_wait is not None:
+            waits.append((h.us - open_wait) / 1000)
+            open_wait = None
+    print(f"  the main thread's wait for the job at the pop (ms): {spread(waits)}")
+    # where a model tick's time goes: consecutive probes of its update pass on one thread, in the span
+    order = [*MODEL_CALLS, MODEL_END]
+    nxt = {a: b for a, b in zip(order, order[1:])}
+    by_name = {f"mt_{a:08x}": a for a in MODEL_CALLS}
+    parts: dict[int, list[float]] = {a: [] for a in MODEL_CALLS}
+    last: dict[int, Hit] = {}
+    for h in hits:
+        if not (t0 <= h.us <= t1) or not h.name.startswith("mt_"):
+            continue
+        prev = last.get(h.tid)
+        if prev is not None and prev.name in by_name:
+            a = by_name[prev.name]
+            if PROBES[nxt[a]][0] == h.name:
+                parts[a].append((h.us - prev.us) / 1000)
+        last[h.tid] = h
+    total = sum(statistics.median(v) for v in parts.values() if v)
+    if total:
+        print(f"  the model tick's update pass, by call (median ms, share of the medians' sum {total:.1f} ms):")
+        for a, v in parts.items():
+            if v:
+                print(f"    {a:08x} {MODEL_CALLS[a]:28s} {statistics.median(v):7.2f}  {100 * statistics.median(v) / total:5.1f}%  "
+                      f"(p90 {pct(v, 0.9):.2f}, n {len(v)})")
+    if args.list:
+        print("\n  tick  pop_ms   gap   frames busy early  job_ms  end->pop")
+        for p, (k, x), g in zip(win[1:], enumerate(per_tick, lo + 1), gaps):
+            print(f"  {k:4d} {p.us / 1000:9.1f} {g:6.1f} {x[0]:5d} {x[1]:4d} {x[2]:5d}  "
+                  f"{'' if x[3] is None else f'{x[3]:6.1f}'}  {'' if x[4] is None else f'{x[4]:6.1f}'}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("probes", help="the --log-at list")
+    r = sub.add_parser("report", help="read a --probe-trace file")
+    r.add_argument("trace")
+    r.add_argument("--ticks", help="the run's ticks/ folder (tick log file times)")
+    r.add_argument("--from-tick", type=int, default=280)
+    r.add_argument("--to-tick", type=int)
+    r.add_argument("--list", action="store_true", help="one line per tick")
+    args = ap.parse_args(argv)
+    if args.cmd == "probes":
+        print(",".join(f"{a:08x}" for a in PROBES))
+        return 0
+    return report(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
