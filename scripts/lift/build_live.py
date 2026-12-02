@@ -652,6 +652,11 @@ MEMORY = {
     "file_view_copy_ms": r"^file views:.* copied in (\d+) ms",
     "file_view_shim_ms": r"^file views:.*MapViewOfFile\(Ex\) (\d+) ms in all",
     "host_committed_peak_mib": r"^host process:.* committed, at most ([\d.]+) MiB",
+    "host_private_above_4g_mib": r"^host memory above 4 GiB:\s+([\d.]+) MiB private",
+    "host_mapped_above_4g_mib": r"^host memory above 4 GiB:.* ([\d.]+) MiB mapped",
+    "host_image_above_4g_mib": r"^host memory above 4 GiB:.* ([\d.]+) MiB of images",
+    "host_below_4g_kib": r"^host memory below 4 GiB:\s+(\d+) KiB in",
+    "host_below_4g_regions": r"^host memory below 4 GiB:\s+\d+ KiB in (\d+) regions",
 }
 # mem_line's "[memory]" lines: at the game's first TIME TO FIRST FRAME line ("menu") and at each probe's first hit.
 MEMORY_AT = re.compile(r"^\[memory\] (menu|probe [0-9a-f]{8})[^:]*: guest ([\d.]+) MiB reserved, ([\d.]+) MiB committed; "
@@ -660,11 +665,17 @@ MEMORY_AT = re.compile(r"^\[memory\] (menu|probe [0-9a-f]{8})[^:]*: guest ([\d.]
                        r"file views (\d+), ([\d.]+) MiB copied, (\d+) ms in MapViewOfFile\(Ex\) under g_lock$", re.M)
 MEMORY_AT_KEYS = ("reserved_mib", "committed_mib", "free_mib", "largest_free_mib", "heap_carved_mib", "heap_carved_peak_mib",
                   "heap_held_mib", "d3d_shadows_mib", "file_views", "file_views_copied_mib", "file_view_ms")
+# host_line's "[host memory]" line after each of them: the host's committed memory above 4 GiB and below it.
+HOST_AT = re.compile(r"^\[host memory\] (menu|probe [0-9a-f]{8})[^:]*: above 4 GiB ([\d.]+) MiB private, ([\d.]+) MiB mapped, "
+                     r"([\d.]+) MiB of images committed \(the walk (\d+) ms\); below 4 GiB, outside the guest's pages, (\d+) KiB "
+                     r"in (\d+) regions$", re.M)
+HOST_AT_KEYS = ("host_private_mib", "host_mapped_mib", "host_image_mib", "host_walk_ms", "host_below_kib", "host_below_regions")
 
 
 def memory_status(text: str) -> dict:
     """The run's memory figures: MEMORY's (None when the log has no such line), and "at": the [memory] lines by where
-    they were printed ("menu", or the probe's address), the first of each."""
+    they were printed ("menu", or the probe's address), the first of each, with the [host memory] line's figures
+    (HOST_AT_KEYS) added."""
     out = {}
     for key, pattern in MEMORY.items():
         hit = re.search(pattern, text, re.M)
@@ -673,6 +684,10 @@ def memory_status(text: str) -> dict:
     for hit in MEMORY_AT.finditer(text):
         out["at"].setdefault(hit.group(1).removeprefix("probe "),
                              {key: float(v) if key.endswith("_mib") else int(v) for key, v in zip(MEMORY_AT_KEYS, hit.groups()[1:])})
+    for hit in HOST_AT.finditer(text):
+        place = out["at"].setdefault(hit.group(1).removeprefix("probe "), {})
+        if HOST_AT_KEYS[0] not in place:
+            place.update({key: float(v) if key.endswith("_mib") else int(v) for key, v in zip(HOST_AT_KEYS, hit.groups()[1:])})
     return out
 
 
