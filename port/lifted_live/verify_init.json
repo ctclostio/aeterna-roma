@@ -42,119 +42,119 @@
       {
         "address": "119f3ec4",
         "rule": "environment_answer",
-        "original": "00700000",
+        "original": "00760000",
         "lifted": "00010000",
         "what": "GetProcessHeap (0x100fcda7), stored at 0x100fcdb3"
       },
       {
         "address": "119f3f34",
         "rule": "environment_answer",
-        "original": "00700000",
+        "original": "00760000",
         "lifted": "00010000",
         "what": "GetProcessHeap (0x100fcda7), stored at 0x100fcdb8"
       },
       {
         "address": "11af4034",
         "rule": "environment_answer",
-        "original": "0000028c",
-        "lifted": "000002e0",
+        "original": "000002ac",
+        "lifted": "000002e4",
         "what": "CreateSemaphoreA's handle (0x1000bac8), stored at 0x1000bace"
       },
       {
         "address": "11afa6e4",
         "rule": "environment_answer",
-        "original": "56d2e1b8",
-        "lifted": "56d2edf8",
+        "original": "56a157f8",
+        "lifted": "56a15328",
         "what": "GetTickCount (0x101236c5) ^ 0x55555550, & ~7, | 8, stored at 0x101236d6"
       },
       {
         "address": "11afa724",
         "rule": "environment_answer",
-        "original": "56d2e1b8",
-        "lifted": "56d2edf8",
+        "original": "56a157f8",
+        "lifted": "56a15328",
         "what": "the copy of 0x11afa6e4 stored at 0x1012403f"
       },
       {
         "address": "12125644",
         "rule": "environment_answer",
-        "original": "00000010",
+        "original": "0000000e",
         "lifted": "00000000",
         "what": "the TLS index the loader stores (the TLS directory's AddressOfIndex)"
       },
       {
         "address": "12125c70",
         "rule": "environment_answer",
-        "original": "e50de025",
-        "lifted": "e59f3e4f",
+        "original": "6bac556c",
+        "lifted": "6c413007",
         "what": "QueryPerformanceCounter (0x116a0806), low half, stored at 0x116a081f"
       },
       {
         "address": "12125d90",
         "rule": "encoded_pointer_pair",
-        "original": "c7fd666d",
-        "lifted": "6449dde9",
+        "original": "67c3b186",
+        "lifted": "e177ce69",
         "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
       },
       {
         "address": "12125d94",
         "rule": "encoded_pointer_pair",
-        "original": "1779666e",
-        "lifted": "6477cd69",
+        "original": "67f79086",
+        "lifted": "6577cf99",
         "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
       },
       {
         "address": "12125d98",
         "rule": "encoded_pointer_pair",
-        "original": "2ffd666e",
-        "lifted": "6476dde9",
+        "original": "67f5b186",
+        "lifted": "e177cf91",
         "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
       },
       {
         "address": "12126170",
         "rule": "encoded_pointer_pair",
-        "original": "022d13c3",
-        "lifted": "9b9166fa",
+        "original": "33d1119b",
+        "lifted": "39e830ac",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "1212617c",
         "rule": "encoded_pointer_pair",
-        "original": "c2bd13a7",
-        "lifted": "9b9198fa",
+        "original": "2ae1359b",
+        "lifted": "c9e830ab",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "12126184",
         "rule": "encoded_pointer_pair",
-        "original": "0f3d13a6",
-        "lifted": "9b919afa",
+        "original": "2a92559b",
+        "lifted": "d9e830ab",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "12126188",
         "rule": "encoded_pointer_pair",
-        "original": "e3dd13a5",
-        "lifted": "9b9199fa",
+        "original": "2a696d9b",
+        "lifted": "c1e830ab",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "121261b8",
         "rule": "encoded_pointer_pair",
-        "original": "004d13a7",
-        "lifted": "9b9197fa",
+        "original": "2ad1899b",
+        "lifted": "b1e830ab",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "121261c0",
         "rule": "encoded_pointer_pair",
-        "original": "509d13a5",
-        "lifted": "9b919bfa",
+        "original": "2a45bd9b",
+        "lifted": "d1e830ab",
         "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
       },
       {
         "address": "12126328",
         "rule": "environment_answer",
-        "original": "00700000",
+        "original": "00760000",
         "lifted": "00010000",
         "what": "GetProcessHeap (0x116b5734), stored at 0x116b573c"
       }
@@ -162,9 +162,9 @@
   },
   "engine_heap": {
     "dwords": 950272,
-    "equal": 937329,
-    "image_address_rebased": 12897,
-    "image_address_partly_overwritten": 46,
+    "equal": 937306,
+    "image_address_rebased": 12922,
+    "image_address_partly_overwritten": 44,
     "heap_or_stack_address_pair": 0,
     "other_module_address_pair": 0,
     "process_or_thread_id": 0,
