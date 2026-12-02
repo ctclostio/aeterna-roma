@@ -5929,14 +5929,16 @@ static void probe_first_hit(lift_ctx *c, uint32_t i) {
  * QueryPerformanceCounter, Windows thread, whether that is the main guest thread, the guest's eight general
  * registers as the probed instruction starts (live_probe_hit runs right after LIFT_I, before the instruction's own
  * statements) and the thread's QueryThreadCycleTime (the processor time the thread has had, in time-stamp counter
- * ticks). report() writes them and every Present's QueryPerformanceCounter (g_frame_qpc) to <path> as text
- * (scripts/lift/pace_trace.py reads it), with the time-stamp counter's rate over the run. Without the option no hit
- * costs more than its count. A lifted.dll without live_probe_set_each traces nothing. */
+ * ticks) and the processor it ran on (GetCurrentProcessorNumberEx: group << 8 | number). report() writes them and
+ * every Present's QueryPerformanceCounter (g_frame_qpc) to <path> as text (scripts/lift/pace_trace.py reads it), with
+ * the time-stamp counter's rate over the run and each logical processor's efficiency class and core
+ * (GetSystemCpuSetInformation; on a hybrid processor the performance cores have the higher class). Without the option
+ * no hit costs more than its count. A lifted.dll without live_probe_set_each traces nothing. */
 #define PTRACE_MAX (1u << 20)
 typedef struct {
     LONG64 qpc;
     ULONG64 cycles;
-    uint32_t probe, tid, main, r[LM_GPR_COUNT];
+    uint32_t probe, tid, main, cpu, r[LM_GPR_COUNT];
 } ptrace_rec;
 static ptrace_rec *g_ptrace;
 static volatile LONG g_ptrace_n;
@@ -5946,12 +5948,15 @@ static unsigned long long g_ptrace_tsc0;
 
 static void probe_each_hit(lift_ctx *c, uint32_t i) {
     LARGE_INTEGER now;
+    PROCESSOR_NUMBER pn;
     LONG k = _InterlockedIncrement(&g_ptrace_n) - 1;
     if ((uint32_t)k >= PTRACE_MAX) {
         return;
     }
     QueryPerformanceCounter(&now);
     QueryThreadCycleTime(GetCurrentThread(), &g_ptrace[k].cycles);
+    GetCurrentProcessorNumberEx(&pn);
+    g_ptrace[k].cpu = ((uint32_t)pn.Group << 8) | pn.Number;
     g_ptrace[k].probe = i;
     g_ptrace[k].tid = GetCurrentThreadId();
     g_ptrace[k].main = c == g_main_ctx;
@@ -5987,16 +5992,43 @@ static void ptrace_write(void) {
             ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime, (unsigned long)n,
             (unsigned long)(n < PTRACE_MAX ? n : PTRACE_MAX), (unsigned long long)frames,
             (double)(tsc - g_ptrace_tsc0) * (double)freq.QuadPart / (double)(now.QuadPart - g_ptrace_qpc0.QuadPart));
-    fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\n");
+    {
+        ULONG len = 0u, at;
+        uint8_t *sets;
+        int pass;
+        GetSystemCpuSetInformation(NULL, 0u, &len, GetCurrentProcess(), 0u);
+        sets = len != 0u ? malloc(len) : NULL;
+        if (sets != NULL && !GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)sets, len, &len, GetCurrentProcess(), 0u)) {
+            free(sets);
+            sets = NULL;
+        }
+        for (pass = 0; pass < 2; ++pass) { /* each processor's efficiency class, then its core (shared by SMT siblings) */
+            fprintf(out, pass == 0 ? "# cpu efficiency classes (group:number=class):" : "# cpu cores (group:number=core):");
+            for (at = 0u; sets != NULL && at + sizeof(DWORD) * 2u <= len;) {
+                const SYSTEM_CPU_SET_INFORMATION *s = (const SYSTEM_CPU_SET_INFORMATION *)(sets + at);
+                if (s->Size == 0u) {
+                    break;
+                }
+                if (s->Type == CpuSetInformation) {
+                    fprintf(out, " %u:%u=%u", (unsigned)s->CpuSet.Group, (unsigned)s->CpuSet.LogicalProcessorIndex,
+                            pass == 0 ? (unsigned)s->CpuSet.EfficiencyClass : (unsigned)s->CpuSet.CoreIndex);
+                }
+                at += s->Size;
+            }
+            fprintf(out, "\n");
+        }
+        free(sets);
+    }
+    fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\n");
     for (k = 0u; k < n && k < PTRACE_MAX; ++k) {
         const ptrace_rec *p = &g_ptrace[k];
         if (p->qpc == 0) {
             continue; /* a hit still being written as the run ended */
         }
-        fprintf(out, "P\t%lld\t%08x\t%lu\t%lu\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%llu\n",
+        fprintf(out, "P\t%lld\t%08x\t%lu\t%lu\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%llu\t%lu\n",
                 (long long)((p->qpc - g_started.QuadPart) * 1000000 / freq.QuadPart), g_probe_addrs[p->probe],
                 (unsigned long)p->tid, (unsigned long)p->main, p->r[0], p->r[1], p->r[2], p->r[3], p->r[4], p->r[5], p->r[6],
-                p->r[7], (unsigned long long)p->cycles);
+                p->r[7], (unsigned long long)p->cycles, (unsigned long)p->cpu);
     }
     for (f = 1u; f <= frames && f <= FRAME_STAMPS; ++f) {
         if (g_frame_qpc[f - 1u] != 0) {

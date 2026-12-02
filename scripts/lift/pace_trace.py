@@ -84,6 +84,7 @@ NAME = {a: n for a, (n, _) in PROBES.items()}
 TICK_LOG = re.compile(r"^sync_logger_tick_(\d+)(_replay)?\.txt$")
 HEADER = re.compile(r"qpc_frequency (\d+) started_qpc (-?\d+) now_qpc (-?\d+) now_filetime (\d+)")
 TSC_HZ = re.compile(r"tsc_hz (\d+)")
+CPU_CLASS = re.compile(r" (\d+):(\d+)=(\d+)")
 REGS = ("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi")
 
 
@@ -95,6 +96,7 @@ class Hit:
     main: bool
     r: dict
     cycles: int | None = None  # the thread's QueryThreadCycleTime (time-stamp counter ticks); older traces lack it
+    cpu: int | None = None  # the processor it ran on (group << 8 | number); older traces lack it
 
 
 @dataclass
@@ -116,12 +118,17 @@ def read_trace(path: Path) -> tuple[list[Hit], list[tuple[int, int]], dict]:
                 m = TSC_HZ.search(line)
                 if m:
                     head["tsc_hz"] = int(m.group(1))
+                if line.startswith("# cpu efficiency classes"):
+                    head["cpu_class"] = {(int(g) << 8) | int(n): int(k) for g, n, k in CPU_CLASS.findall(line)}
+                if line.startswith("# cpu cores"):
+                    head["cpu_core"] = {(int(g) << 8) | int(n): int(k) for g, n, k in CPU_CLASS.findall(line)}
                 continue
             p = line.rstrip("\n").split("\t")
             if p[0] == "P":
                 addr = int(p[2], 16)
                 hits.append(Hit(int(p[1]), NAME.get(addr, f"{addr:08x}"), int(p[3]), p[4] == "1",
-                                dict(zip(REGS, (int(x, 16) for x in p[5:13]))), int(p[13]) if len(p) > 13 else None))
+                                dict(zip(REGS, (int(x, 16) for x in p[5:13]))), int(p[13]) if len(p) > 13 else None,
+                                int(p[14]) if len(p) > 14 else None))
             elif p[0] == "F":
                 frames.append((int(p[1]), int(p[2])))
     hits.sort(key=lambda h: h.us)
@@ -184,6 +191,7 @@ def report(args) -> int:
     jobs: dict[int, list[tuple[int, int]]] = {}
     open_job: dict[int, Hit] = {}
     cpu: dict[int, float] = {}  # a job's start (us) -> its thread's processor time over the model tick (ms)
+    where: dict[int, tuple] = {}  # a job's start (us) -> the processors of its job_tick and job_done hits
     for h in hits:
         if h.name == "job_tick":
             open_job[h.tid] = h
@@ -192,6 +200,8 @@ def report(args) -> int:
             jobs.setdefault(h.tid, []).append((a.us, h.us))
             if head.get("tsc_hz") and a.cycles is not None and h.cycles is not None:
                 cpu[a.us] = (h.cycles - a.cycles) * 1000 / head["tsc_hz"]
+            if a.cpu is not None and h.cpu is not None:
+                where[a.us] = (a.cpu, h.cpu)
     ends = sorted((e, s) for spans in jobs.values() for s, e in spans)
     print(f"trace {args.trace}: {len(hits)} probe hits, {len(presents)} Presents, {len(pops)} ticks popped "
           f"({sum(1 for p in pops if (p.r['ebx'] >> 8) & 0xFF)} forced), {len(ends)} model ticks on worker threads "
@@ -247,6 +257,39 @@ def report(args) -> int:
     if on_cpu:
         print(f"  of it, its thread's processor time (ms): {spread([c for c, _ in on_cpu])}; "
               f"as a share of the model tick's time (%): {spread([100 * c * 1000 / w for c, w in on_cpu])}")
+    classes = head.get("cpu_class")
+    if classes and where:
+        # the processors the model tick started and ended on (a thread may move between them): by efficiency class
+        names = {k: f"class {k}" + (" (the highest: performance cores)" if k == max(classes.values()) else "")
+                 for k in set(classes.values())}
+        groups: dict[str, list[tuple[float, float | None]]] = {}
+        for s, e in span:
+            if t0 <= s <= t1 and s in where:
+                a, b = (classes.get(x, -1) for x in where[s])
+                key = names.get(a, "?") if a == b else "moved between classes"
+                groups.setdefault(key, []).append(((e - s) / 1000, cpu.get(s)))
+        for key in sorted(groups):
+            v = groups[key]
+            print(f"  model ticks that started and ended on a {key} processor: {len(v)}; ms {spread([w for w, _ in v])}"
+                  + (f"; processor time (ms) {spread([c for _, c in v if c is not None])}" if any(c for _, c in v) else ""))
+        main_cls = [classes.get(h.cpu, -1) for h in hits if h.main and h.cpu is not None and t0 <= h.us <= t1]
+        if main_cls:
+            print("  the main thread's probe hits in the span by the class of their processor: "
+                  + ", ".join(f"{names.get(k, '?')} {main_cls.count(k)}" for k in sorted(set(main_cls))))
+        cores = head.get("cpu_core")
+        disp_hits = [h for h in hits if h.name == "dispatch" and h.cpu is not None and t0 <= h.us <= t1]
+        if cores and disp_hits:  # the main thread's processor as it hands the job over, against the worker's at its start
+            starts_at = sorted((s, where[s][0]) for s, _ in span if s in where)
+            same_core = same_cpu = n = 0
+            for d in disp_hits:
+                nxt_start = next(((s, c) for s, c in starts_at if s >= d.us), None)
+                if nxt_start is None:
+                    continue
+                n += 1
+                same_cpu += nxt_start[1] == d.cpu
+                same_core += nxt_start[1] != d.cpu and cores.get(nxt_start[1]) == cores.get(d.cpu)
+            print(f"  model ticks that started on the main thread's own processor at the dispatch: {same_cpu} of {n}; "
+                  f"on the other processor of its core (SMT): {same_core}")
     print(f"  pop to the worker's start (ms): {spread([x[5] for x in per_tick if x[5] is not None])}")
     disp = [h.us for h in hits if h.name == "dispatch" and t0 <= h.us <= t1]
     starts = sorted(s for s, _ in span)

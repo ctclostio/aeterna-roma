@@ -132,6 +132,25 @@ class TextTests(unittest.TestCase):
         self.assertEqual(header["tsc_hz"], 3000000000)
         self.assertEqual([(h.name, h.tid, h.main, h.cycles) for h in hits],
                          [("job_tick", 7, False, 500), ("job_done", 7, False, 90500)])
+        self.assertEqual([h.cpu for h in hits], [None, None])
+        self.assertNotIn("cpu_class", header)
+
+    def test_processor_column_and_classes(self):
+        # live_main.c's ptrace_write: a line of each logical processor's efficiency class (group:number=class), then a
+        # cpu column (group << 8 | number) after cycles
+        head = ("# live.exe --probe-trace: qpc_frequency 10000000 started_qpc 0 now_qpc 0 now_filetime 0 hits 2 kept 2 "
+                "frames 0 tsc_hz 3000000000\n# cpu efficiency classes (group:number=class): 0:0=1 0:1=1 0:16=0 1:2=0\n"
+                "# cpu cores (group:number=core): 0:0=0 0:1=0 0:16=16 1:2=2\n"
+                "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\n")
+        rows = ["P\t1000\t1030fc29\t7\t0\t0\t0\t0\t0\t0\t0\t0\t0\t500\t1",
+                "P\t81000\t1030fc2e\t7\t0\t0\t0\t0\t0\t0\t0\t0\t0\t90500\t16"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.tsv"
+            path.write_text(head + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+            hits, _, header = pace_trace.read_trace(path)
+        self.assertEqual(header["cpu_class"], {0: 1, 1: 1, 16: 0, 0x102: 0})
+        self.assertEqual(header["cpu_core"], {0: 0, 1: 0, 16: 16, 0x102: 2})
+        self.assertEqual([(h.name, h.cycles, h.cpu) for h in hits], [("job_tick", 500, 1), ("job_done", 90500, 16)])
 
 
 if __name__ == "__main__":
