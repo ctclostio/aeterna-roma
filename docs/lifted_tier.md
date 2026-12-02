@@ -1657,11 +1657,13 @@ under about 53 ms.
 
 #### The original's pace, and where the worker's model tick goes (lane q-worker)
 
-The original runs the same rule; it keeps 10 ticks a second with fast frames
-because its frames are short against R. `pace_trace.py original` reads a
-watched run's ETL trace (DXGI `IDXGISwapChain_Present` start and stop, QPC
-times) against that run's tick logs (their file times). Records on disk, the
-original not launched:
+The original runs the same rule. It keeps 10 ticks a second at 30 and at 213
+Presents a second because its R (a pop to the end of the model tick the worker
+started after it) is short, not because of its frames: its own pops show it,
+and the lifted R replayed over its own frames loses ticks at 30 a second.
+`pace_trace.py original` reads a watched run's ETL trace (DXGI
+`IDXGISwapChain_Present` start and stop, QPC times) against that run's tick
+logs (their file times). Records on disk, the original not launched:
 
 | record | Presents/s, Present to Present ms (p10-p90) | inside Present, ms | ticks 280-387, ticks/s | tick to tick, ms (p10-p90) | Presents between tick logs |
 |---|---|---|---|---|---|
@@ -1671,24 +1673,76 @@ original not launched:
 SyncInterval is 0 in both. In the first, a tick log is written 27.9 ms after
 its interval's Present started, just after it returns. Ticks 0-275 ran at 88-97
 a second (start-up). The traces have no Kernel-File events, so a tick's time is
-its log's file time, and they show nothing of the original's worker (no W, no
-pool threads) or of what reached the screen. A watched run would need
-Kernel-File keyword 0x80 (create, event 12, keeping its TimeCreated) or 0x200
-(write) for per-tick times, DxgKrnl for flip and display times, and CPU
-sampling or context switches for the pool threads.
+its log's file time. In the lifted build the log of tick k is written 1.0-1.1 ms
+after the pop of tick k at the median (at most 2.5 ms; ticks 280-387 of
+m_A_def_1, m_A_def_2, m_B_def_1 and m_A_on_1, `pace_trace.py report --ticks`);
+the original runs the same code natively, so its log times stand for its pops
+to about that (inferred, not measured on the original). The traces show nothing
+of the original's worker (no W, no pool threads) or of what reached the
+screen. A watched run would need Kernel-File keyword 0x80 (create, event 12,
+keeping its TimeCreated) or 0x200 (write) for per-tick times, DxgKrnl for flip
+and display times, and CPU sampling or context switches for the pool threads.
+
+What the original's pops say about its R: the pop of tick k+1 waits for the
+job started after the pop of tick k, so the original's R of tick k is at most
+the time from tick k's log to tick k+1's. In the 30 a second record ticks 281,
+282 and 283 came one, one and two frames after the tick before (33.5, 33.5,
+67.1 ms: the lead from start-up), and 20 of the 107 intervals are two frames
+(66.1-67.5 ms): the original's R was under one frame at ticks 280 and 281 and
+at most 66.1-67.5 ms at those 20 ticks, about one tick in five, while def_1's
+R is at least 67.0 ms at every tick. In the 213 a second record tick 281 was
+logged 11.0 ms after tick 280 (def_1's R of tick 280: 83.6 ms), and no interval
+is longer than 104.8 ms (tick 288 to 289), while the lifted build's slow tick
+of every eleven has R 134-218 ms (def_1's longest, tick 343: 205.6 ms, against
+the original's 103.0). Over ticks 280-386 def_1's R is longer than the
+original's interval at 30 of 107 ticks of the 30 a second record and 11 of 107
+of the 213 a second one (def_2 the same; `pace_trace.py rule --presents` prints
+these).
+
+`pace_trace.py rule` replays the rule with a lifted trace's per-tick R over
+other frames. Over the trace's own frames and its traced T - N it gives the
+traced ticks a second exactly (def_1 10.249, def_2 10.228, on_1 7.786, on_2
+7.902), which checks the replay. Over the original's own Presents (their
+returns as the polls), with def_1's R (ticks a second; the longest tick to
+tick in brackets; T - N at tick 280 is not in the records, so 0 and the cap):
+
+| the original's frames | T - N at tick 280 | R x 1 | R x 0.9 | R x 0.5 | the original's own |
+|---|---|---|---|---|---|
+| `runs/20261201_212129`, 30.00 Presents/s | 0 | 9.414 (233.3) | 9.969 (200.0) | 9.969 (136.5) | 10.159 (134.1) |
+| | 300 | 9.414 | 10.256 | | |
+| `runs/20261202_000213`, 213.44 Presents/s | 0 | 10.000 (207.3) | 10.000 (188.5) | 10.000 (104.1) | 10.123 (104.8) |
+| | 300 | 10.284 | 10.284 | | |
+
+At the original's 30 frames a second the lifted R loses ticks (9.41 against
+10.16). At 213 it keeps the rate, because twenty-odd frames a tick let the
+lead give back what the slow ticks take, but its slowest tick still comes 207.3
+ms after the one before (188.5 with R x 0.9) where the original's never came
+more than 104.8 ms after. Only with R about halved do the replays look like
+the original's records.
 
 Under the rule the period of a tick is P = F·ceil(R/F) when the game clock does
-not hold it back, so ticks are lost only when that passes 100 ms: with R 74 ms,
-frames between 50 and 74 ms. `whatif.py` (scratch; the rule replayed with fixed
-frame times and a trace's per-tick R, a model, not a measurement):
+not hold it back. It passes 100 ms, and the tick loses time, when F lies in
+(100/k, R/(k-1)) with k = ceil(R/F) ≥ 2, or F > 100: with R 74 ms, frames of
+33.3-37 ms (three a tick) and 50-74 ms (two a tick). A tick whose R is over 100
+ms loses time at any F; the lead (at most 300 ms) gives it back only through
+later ticks whose P is under 100 ms, ceil(R/F)·F < 100. At F 33.3 that needs R
+under 2F = 66.7 ms, which the lifted R never is, so the slow ticks' time is
+lost; at F 16.7 a tick of R 74 takes five frames (83.5 ms) and gives back 16.5
+ms. The same replay with fixed frames (a model: R as traced, the frames fixed;
+ticks a second with T - N 0 / 300 at tick 280):
 
-| R series | F 84.8 | F 62.6 | F 33.3 | F 16.7 | F 4.7 |
-|---|---|---|---|---|---|
-| q_worker def_1 (R median 73.9) | 10.00 | 7.63 | 9.42 | 10.01 | 10.00 |
-| q_worker on_1 (`--native-on 1156d710`, R 85.3) | 7.58 | 7.63 | 9.36 | 9.83 | 10.00 |
+| R series | F 84.8 | F 62.6 | F 36 | F 33.3 | F 16.7 | F 4.7 |
+|---|---|---|---|---|---|---|
+| def_1 (R median 73.9) | 9.935 / 10.176 | 7.631 / 7.631 | 9.619 / 9.682 | 9.395 / 9.423 | 9.996 / 10.284 | 9.998 / 10.287 |
+| on_1 (`--native-on 1156d710`, R 85.3) | 7.601 / 7.601 | 7.631 / 7.631 | 8.716 / 8.716 | 9.368 / 9.368 | 9.827 / 9.934 | 9.998 / 10.278 |
 
 At the stand-in's frames (62.6 ms) the default R loses as many ticks as the
 stand-in's R does. The model holds R fixed; R grows with frames a tick (below).
+So mirroring the original means shortening R, which is mostly W. With this R
+the model holds the rate only at frames longer than R (one a tick, as the
+default build's 82-85 ms frames are now) or of about 16.7 ms and shorter, not at
+30 a second or at 50-74 ms, and those faster frames only if R does not grow
+with more frames a tick, which it did with `1156d710`.
 
 Merged build (lane q-native2 `6e32da1` into q-worker `d886245`, lifted.dll
 `f86d52bd`), profiled Pydna replays under one exclusive hold, interleaved,

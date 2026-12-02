@@ -212,6 +212,81 @@ OTHER = """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
 """
 
 
+class RuleTests(unittest.TestCase):
+    """The rule replayed with constant R and frames, against the period F * ceil(R / F) worked out by hand."""
+
+    def rate(self, frame: float, r: float, lead: float = 0.0, ticks: int = 300) -> float:
+        polls = [j * frame for j in range(int(ticks * (max(r, 100) + frame) / frame) + 2)]
+        pops = pace_trace.replay(polls, [r] * ticks, lead)
+        self.assertEqual(len(pops), ticks + 1)
+        return pace_trace.rate(pops)
+
+    def test_clock_bound(self):
+        # F 40, R 74: two frames (80 ms) a tick when the clock allows; the clock holds it to 100 ms on average
+        self.assertAlmostEqual(self.rate(40, 74), 10.0, places=2)
+        self.assertAlmostEqual(self.rate(4.7, 74), 10.0, places=1)
+
+    def test_lost_ticks_in_each_band(self):
+        # R 74: F in (50, 74) takes two frames, F in (33.3, 37) three; both periods pass 100 ms
+        self.assertAlmostEqual(self.rate(60, 74), 1000 / 120, places=3)
+        self.assertAlmostEqual(self.rate(35, 74), 1000 / 105, places=3)
+        # past 74 ms one frame a tick: lost only past 100 ms
+        self.assertAlmostEqual(self.rate(80, 74), 10.0, places=2)
+
+    def test_lead_cap(self):
+        # a lead above the cap counts as the cap: T - N at most 300 ms, so 3 ticks ahead at most
+        polls = [j * 5.0 for j in range(400)]
+        a = pace_trace.replay(polls, [1.0] * 10, 300.0)
+        b = pace_trace.replay(polls, [1.0] * 10, 5000.0)
+        self.assertEqual(a, b)
+        # due at once while the lead lasts (one a poll, each poll adding its 5 ms), then every 100 ms
+        self.assertEqual(a[:6], [0.0, 5.0, 10.0, 15.0, 100.0, 200.0])
+
+    def test_slow_tick_made_up_only_by_short_ones(self):
+        # every 11th R 140 ms: at F 16.7 the others (R 74: 5 frames, 83.5 ms) make it up; at F 33.3 they take
+        # three frames (99.9 ms) and cannot, so with the lead at the cap every period is the worker's: 3 or 5 frames
+        rs = ([74.0] * 10 + [140.0]) * 20
+        polls = lambda f: [j * f for j in range(int(len(rs) * 160 / f))]  # noqa: E731
+        self.assertAlmostEqual(pace_trace.rate(pace_trace.replay(polls(16.7), rs, 0.0)), 10.0, places=1)
+        slow = pace_trace.rate(pace_trace.replay(polls(33.3), rs, 300.0))
+        self.assertAlmostEqual(slow, 1000 / ((10 * 99.9 + 5 * 33.3) / 11), places=6)
+
+    def test_own_frames_give_the_traced_pops(self):
+        # frames every 80 ms: T - N 50 at the first; ticks 280-283 popped at frames 0, 1, 3, 4 (frame 2 finds the job
+        # still running); the worker's jobs after each pop
+        head = ("# live.exe --probe-trace: qpc_frequency 10000000 started_qpc 0 now_qpc 0 now_filetime 0 hits 0 kept 0 "
+                "frames 0\nkind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\n")
+        row = lambda us, probe, tid=1, ecx=0, edx=0, ebp=0: (  # noqa: E731
+            f"P\t{us}\t{probe}\t{tid}\t{int(tid == 1)}\t0\t{ecx & 0xFFFFFFFF:08x}\t{edx:08x}\t0\t0\t{ebp:08x}\t0\t0")
+        rows, lead, tick = [], 50, 280
+        jobs = {0: (1_009_000, 1_070_000), 1: (1_089_000, 1_175_000), 3: (1_249_000, 1_300_000)}
+        for f in range(5):
+            t = 1_000_000 + 80_000 * f
+            rows += [row(t, "100dc2de", ebp=80), row(t + 100, "1021585d", ecx=lead), row(t + 200, "100dc7bc")]
+            if f != 2:
+                rows.append(row(t + 300, "102060de", ecx=tick * 100, edx=(tick - 1) * 100))
+                tick, lead = tick + 1, lead - 100
+            if f in jobs:
+                rows += [row(jobs[f][0], "1030fc29", tid=7), row(jobs[f][1], "1030fc2e", tid=7)]
+            lead += 80
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.tsv"
+            path.write_text(head + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+            hits, _, _ = pace_trace.read_trace(path)
+        pops, rs = pace_trace.traced_r(hits, 280, 283)
+        self.assertEqual([p.us for p in pops], [1_000_300, 1_080_300, 1_240_300, 1_320_300])
+        self.assertEqual([round(r, 1) for r in rs], [69.7, 94.7, 59.7])
+        polls, fms, first = pace_trace.own_polls(hits, pops[0])
+        self.assertEqual((polls[0], fms[:2], first), (1000.2, [80.0, 80.0], 50.0))
+        got = pace_trace.replay(polls, rs, first, fms)
+        self.assertEqual([round(p - 0.2, 1) for p in got], [1000.0, 1080.0, 1240.0, 1320.0])
+
+    def test_bound_from_the_logs(self):
+        logged = {280: 0.0, 281: 33.5, 282: 67.0, 283: 134.1}
+        self.assertEqual(pace_trace.bound([83.6, 80.9, 70.0, 75.0], logged, 280),
+                         [(280, 83.6, 33.5), (281, 80.9, 33.5), (282, 70.0, 134.1 - 67.0)])
+
+
 class OriginalTests(unittest.TestCase):
     def test_system_time_to_filetime(self):
         # 2026-12-02 08:03:19.5 UTC; FILETIME of 1970-01-01 is 116444736000000000

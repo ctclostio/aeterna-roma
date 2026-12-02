@@ -3,9 +3,16 @@
     python scripts/lift/pace_trace.py probes
     python scripts/lift/pace_trace.py report <trace.tsv> [--ticks DIR] [--from-tick N] [--to-tick M]
     python scripts/lift/pace_trace.py original <records/original_<stamp>.etl> --ticks <runs/<stamp>/ticks> [--from-tick N]
+    python scripts/lift/pace_trace.py rule <trace.tsv> [--own] [--frame-ms F ...] [--presents <original .etl> --presents-ticks <ticks>]
+                                           [--lead MS ...] [--r-scale S ...]
 
 original reads a watched launch of the original game (run_original.py, watch_game.py): each IDXGISwapChain::Present's
 start and return from the monitor's DXGI trace, and each tick log's write time from its file time; the same wall clock.
+
+rule replays the rule below with a lifted trace's R (a pop to the end of the model tick the worker started after it)
+over other frames: the trace's own (a check: it gives the traced ticks a second), fixed ones, or a watched original's
+Presents. With the original's, it also sets each tick's lifted R against the original's time from that tick's log to
+the next one's, which is the most the original's R of that tick can have been.
 
 probes prints the --log-at list of PROBES (build_live.py --log-at "$(python scripts/lift/pace_trace.py probes)");
 report reads the file live.exe --probe-trace wrote in a run of that build (battle_ticks.py run ... --live-args
@@ -216,13 +223,14 @@ def report(args) -> int:
     # a pop moves N from (k-1) to k tick lengths: it takes tick k (tick 0 is logged at the battle's set-up, before any
     # pop); with --ticks, check that against the tick logs' times (0x1030f9e0 writes the log after the pop)
     tick_of = {id(p): p.r["ecx"] // max(1, p.r["ecx"] - p.r["edx"]) for p in pops}
+    lo, hi = args.from_tick, args.to_tick if args.to_tick is not None else max(tick_of.values(), default=0)
     if args.ticks:
         logged = tick_times(Path(args.ticks), head)
-        lag = [logged[tick_of[id(p)]] - p.us for p in pops if tick_of[id(p)] in logged]
+        lag = [(tick_of[id(p)], logged[tick_of[id(p)]] - p.us) for p in pops if tick_of[id(p)] in logged]
         if lag:
             print(f"tick logs: {len(logged)}; tick log k written after the pop of tick k by (ms): "
-                  f"{spread([x / 1000 for x in lag])}")
-    lo, hi = args.from_tick, args.to_tick if args.to_tick is not None else max(tick_of.values(), default=0)
+                  f"{spread([x / 1000 for _, x in lag])}; ticks {lo}-{hi}: "
+                  f"{spread([x / 1000 for k, x in lag if lo <= k <= hi])}")
     win = [p for p in pops if lo <= tick_of[id(p)] <= hi]
     if len(win) < 2:
         print(f"ticks {lo}-{hi}: fewer than two popped in the trace")
@@ -519,6 +527,142 @@ def original(args) -> int:
     return 0
 
 
+# ---- the rule replayed: a lifted trace's R against other frames --------------------------------------------------------
+CAP_MS = 300.0  # T may lead N by at most this (the float at 0x1174025c, times the speed: 1.0 in the Pydna replay)
+TICK_MS = 100.0  # a pop adds this to N ([0x11b04ae0] = 0x64 at 0x1020607e)
+
+
+def replay(polls: list[float], rs: list[float], lead: float, frame_ms: list[float] | None = None) -> list[float]:
+    """The rule (the docstring) over the main loop's polls, ms. The first poll pops the first tick with T - N = lead
+    after its frame was added; each later poll first adds its frame (frame_ms, or the time since the poll before:
+    timeGetTime's differences add up to the elapsed time) to T, T - N at most CAP_MS, then pops a tick when the job
+    started at the pop before is done (that pop + its R) and T >= N; at most one a poll. Returns the pops' times: one
+    more than R values, fewer when the polls run out first."""
+    pops = [polls[0]]
+    lead = min(lead, CAP_MS) - TICK_MS
+    end = polls[0] + rs[0]
+    for j in range(1, len(polls)):
+        lead = min(lead + (frame_ms[j] if frame_ms else polls[j] - polls[j - 1]), CAP_MS)
+        if polls[j] >= end and lead >= 0:
+            pops.append(polls[j])
+            lead -= TICK_MS
+            if len(pops) > len(rs):
+                break
+            end = polls[j] + rs[len(pops) - 1]
+    return pops
+
+
+def rate(pops: list[float]) -> float:
+    return (len(pops) - 1) / ((pops[-1] - pops[0]) / 1000)
+
+
+def traced_r(hits: list[Hit], lo: int, hi: int) -> tuple[list[Hit], list[float]]:
+    """The pops of ticks lo-hi in a lifted trace, and for each but the last its R: the pop to the end of the model tick
+    the worker started after it (the job whose start is the last before the next pop), ms."""
+    pops = [h for h in hits if h.name == "pop" and lo <= h.r["ecx"] // max(1, h.r["ecx"] - h.r["edx"]) <= hi]
+    open_job, span = {}, []
+    for h in hits:
+        if h.name == "job_tick":
+            open_job[h.tid] = h.us
+        elif h.name == "job_done" and h.tid in open_job:
+            span.append((open_job.pop(h.tid), h.us))
+    rs = []
+    for a, b in zip(pops, pops[1:]):
+        job = [e for s, e in span if a.us <= s <= b.us]
+        if not job:
+            raise SystemExit(f"no model tick on a worker thread after the pop at {a.us} us: R needs the async ticks")
+        rs.append((job[-1] - a.us) / 1000)
+    return pops, rs
+
+
+def own_polls(hits: list[Hit], first_pop: Hit) -> tuple[list[float], list[float], float]:
+    """A lifted trace's polls (the first tick-loop pass of each frame of the main loop) from the one that popped
+    first_pop on, ms; each frame's ms as the loop measured them; T - N at that first poll (clock_new's ecx)."""
+    polls, fms, leads = [], [], []
+    cur, lead, want = 0, None, False
+    for h in hits:
+        if not h.main:
+            continue
+        if h.name == "frame":
+            cur, lead, want = h.r["ebp"], None, True
+        elif h.name == "clock_new":
+            lead = h.r["ecx"] - (1 << 32) if h.r["ecx"] >= 1 << 31 else h.r["ecx"]
+        elif h.name == "loop" and want:
+            want = False
+            polls.append(h.us / 1000)
+            fms.append(float(cur))
+            leads.append(lead)
+    i = max(j for j, p in enumerate(polls) if p * 1000 <= first_pop.us)
+    return polls[i:], fms[i:], float(leads[i] or 0)
+
+
+def present_polls(trace: Path, ticks: Path, lo: int, pid: int | None) -> tuple[list[float], dict[int, float]]:
+    """A watched original's polls, ms: each Present's return from the last one before tick lo's log on (its tick log
+    is written just after a Present returns: 0.3 ms after, at the median, in records/runs/20261201_212129); and its
+    ticks' log times from tick lo on, on the same clock."""
+    import bisect
+    w = read_watched(trace)
+    pres = w.presents[pid or max(w.presents, key=lambda p: len(w.presents[p]))]
+    tk = tick_filetimes(ticks)
+    returns = [e for _, e in pres]
+    i = bisect.bisect_right(returns, tk[lo]) - 1
+    if i < 0:
+        raise SystemExit(f"no Present returned before tick {lo}'s log")
+    base = returns[i]
+    return [(e - base) / 1e4 for e in returns[i:]], {k: (t - base) / 1e4 for k, t in tk.items() if k >= lo}
+
+
+def bound(rs: list[float], logged: dict[int, float], lo: int) -> list[tuple[int, float, float]]:
+    """(tick k, the lifted R of tick k, the original's log k to log k+1) for each tick with both. The original's R of
+    tick k is at most that interval: its pop of tick k+1 waits for the job started after the pop of tick k; its tick
+    log is written just after the pop (in the lifted build 1.0-1.1 ms after, at the median, over ticks 280-387)."""
+    return [(lo + i, r, logged[lo + i + 1] - logged[lo + i]) for i, r in enumerate(rs)
+            if lo + i in logged and lo + i + 1 in logged]
+
+
+def rule(args) -> int:
+    import collections
+    hits, _, _ = read_trace(Path(args.trace))
+    pops, rs = traced_r(hits, args.from_tick, args.to_tick)
+    print(f"R (a pop to the end of the model tick started after it) from {args.trace}, ticks {args.from_tick}-"
+          f"{args.to_tick}: {spread(rs)}; traced {rate([p.us / 1000 for p in pops]):.3f} ticks a second")
+    sources = []
+    if args.own:
+        polls, fms, lead = own_polls(hits, pops[0])
+        sources.append(("the trace's own frames", polls, fms, [lead], None))
+    for f in args.frame_ms or ():
+        n = int((sum(max(r, TICK_MS) for r in rs) + f * (len(rs) + 2)) / f) + 2
+        sources.append((f"every frame {f} ms", [j * f for j in range(n)], None, args.lead, None))
+    if args.presents:
+        if not args.presents_ticks:
+            raise SystemExit("--presents needs --presents-ticks (the watched run's ticks folder)")
+        polls, logged = present_polls(Path(args.presents), Path(args.presents_ticks), args.from_tick, args.pid)
+        seen = [logged[k] for k in range(args.from_tick, args.from_tick + len(rs) + 1) if k in logged]
+        sources.append((f"the Presents of {args.presents}", polls, None, args.lead, seen))
+        b = bound(rs, logged, args.from_tick)
+        over = [(k, r, g) for k, r, g in b if r > g]
+        print(f"the original's tick to tick (ms), the most its R can be at each tick: {spread([g for _, _, g in b])}")
+        print(f"  the lifted R is longer than that at {len(over)} of {len(b)} ticks; lifted R / that: "
+              f"{spread([r / g for _, r, g in b])}; the largest: "
+              + ", ".join(f"tick {k} {r:.1f} against {g:.1f}" for k, r, g in sorted(b, key=lambda x: -x[1] / x[2])[:3]))
+    for name, polls, fms, leads, seen in sources:
+        gaps = [b - a for a, b in zip(polls, polls[1:])]
+        print(f"frames: {name}: poll to poll (ms) {spread(gaps[:int(len(rs) * TICK_MS / max(1e-9, statistics.median(gaps)))])}"
+              + (f"; its own ticks {args.from_tick}-{args.from_tick + len(seen) - 1}: {rate(seen):.3f} a second, tick to "
+                 f"tick max {max(b - a for a, b in zip(seen, seen[1:])):.1f} ms" if seen else ""))
+        for lead in leads:
+            for s in args.r_scale:
+                got = replay(polls, [r * s for r in rs], lead, fms)
+                if len(got) <= len(rs):
+                    print(f"  T - N {lead:g} ms at the first pop, R x {s:g}: the frames ran out after {len(got)} pops")
+                    continue
+                per = collections.Counter(sum(1 for p in polls if a < p <= b) for a, b in zip(got, got[1:]))
+                print(f"  T - N {lead:g} ms at the first pop, R x {s:g}: {rate(got):.3f} ticks a second, tick to tick max "
+                      f"{max(b - a for a, b in zip(got, got[1:])):.1f} ms; frames a tick "
+                      + ", ".join(f"{k} x{v}" for k, v in sorted(per.items())))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -536,12 +680,25 @@ def main(argv=None) -> int:
     o.add_argument("--from-tick", type=int, default=280)
     o.add_argument("--to-tick", type=int)
     o.add_argument("--list", action="store_true", help="one line per tick")
+    w = sub.add_parser("rule", help="replay the rule with a lifted trace's R against other frames")
+    w.add_argument("trace", help="a lifted --probe-trace with the pace probes (its R: a pop to the worker's end)")
+    w.add_argument("--from-tick", type=int, default=280)
+    w.add_argument("--to-tick", type=int, default=387)
+    w.add_argument("--own", action="store_true", help="the trace's own frames and T - N (a check of the replay)")
+    w.add_argument("--frame-ms", type=float, nargs="+", help="frames of these fixed lengths")
+    w.add_argument("--presents", help="a watched original's trace (.etl or tracerpt's .xml): its Presents' returns")
+    w.add_argument("--presents-ticks", help="that run's ticks folder: where its tick --from-tick was logged")
+    w.add_argument("--pid", type=int, help="the watched process (default: the one with the most Presents)")
+    w.add_argument("--lead", type=float, nargs="+", default=[0.0], help="T - N at the first pop, ms (not --own)")
+    w.add_argument("--r-scale", type=float, nargs="+", default=[1.0], help="replay R times each of these")
     args = ap.parse_args(argv)
     if args.cmd == "probes":
         print(",".join(f"{a:08x}" for a in PROBES))
         return 0
     if args.cmd == "original":
         return original(args)
+    if args.cmd == "rule":
+        return rule(args)
     return report(args)
 
 
