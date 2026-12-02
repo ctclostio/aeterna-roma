@@ -342,6 +342,8 @@ def summarise(rows: list[tuple], top: int, src: dict, mods: dict, write: Path | 
 # A transfer between lifted functions (call, return, a jump out of a function, an import call) leaves the function by
 # lift_leave, whose longjmp lands in the dispatch loop run() of live.exe, which finds the next function (find_fn).
 TRANSFER = ("lift_leave", "longjmp", "__longjmp_internal")
+# A call site of a hot form calls its target's function itself (live_only.h, live_rt.c): its own time is a transfer too.
+LINK_TRANSFER = ("live_link_call", "live_link_icall")
 RUNNER_TRANSFER = ("run", "find_fn", "guest_call")
 FORM = re.compile(r"(?:lifted|atomic)_([0-9a-f]{8}) \((\S+)\.obj\)")
 
@@ -390,6 +392,8 @@ def classify(row: tuple, src: dict, helpers: list, tiers: dict[str, str] | None 
         found = helper_name(rest[0], helpers)
         if found.split(" ")[0] in TRANSFER:
             return "transfers: lift_leave and its longjmp", found
+        if found.split(" ")[0] in LINK_TRANSFER:
+            return "transfers: linked calls (live_link_call, live_link_icall)", found
         if found.startswith("lifted.dll") or "(" in found:
             return "runtime helpers in lifted.dll", found
         return "helpers outside lifted.dll", found

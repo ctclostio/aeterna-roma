@@ -42,6 +42,8 @@ MAP = """ lifted
 
  0001:00001000       lift_r32                   0000000180002000 f   live_rt.obj
  0001:00001100       lift_leave                 0000000180002100 f   live_rt.obj
+ 0001:00001200       live_link_call             0000000180002200 f   live_rt.obj
+ 0001:00001300       live_link_icall            0000000180002300 f   live_rt.obj
  0001:00002000       __longjmp_internal         0000000180003000 f   libvcruntime:longjmp.obj
  0001:00010000       lifted_10000010            0000000180011000 f   batch_f001.obj
  0001:00020000       atomic_10000020            0000000180021000 f   live_hot_01.obj
@@ -79,6 +81,9 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(self.kind((0, "1", "H", "10000010", 5, "lifted.dll!2100", "-"))[0], "transfers: lift_leave and its longjmp")
         self.assertEqual(self.kind((0, "1", "H", "10000010", 5, "lifted.dll!3000", "-"))[0], "transfers: lift_leave and its longjmp")
         self.assertEqual(self.kind((0, "1", "H", "10000010", 5, "ucrtbase.dll", "-")), ("helpers outside lifted.dll", "ucrtbase.dll"))
+        linked = "transfers: linked calls (live_link_call, live_link_icall)"
+        self.assertEqual(self.kind((0, "1", "H", "10000010", 5, "lifted.dll!2210", "-")), (linked, "live_link_call (live_rt.obj)+10"))
+        self.assertEqual(self.kind((0, "1", "H", "10000010", 5, "lifted.dll!2300", "-"))[0], linked)
 
     def test_an_atomic_form_below_its_wrapper_is_lifted_code(self) -> None:
         self.assertEqual(self.kind((0, "1", "H", "10000020", 5, "lifted.dll!21000", "-")),

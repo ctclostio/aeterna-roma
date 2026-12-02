@@ -77,6 +77,26 @@ void live_ctx_destroy_worker(lift_ctx *c);
 /* Native stand-ins (port/native/live_native.c) on or off; returns the previous setting. They start on
  * (live.exe --native 0 turns them off). */
 int live_native_set(int on);
+
+/* Linked calls (live_only.h): a call site of a hot form calls the C function of its target itself instead of leaving
+ * to the dispatch loop, and goes on at its return address when the guest returned there. One record per function of
+ * live_core_get()->fns, in that order: what the dispatch loop does on entering it (the function to call, the first
+ * of its coverage bytes, its entry count); fn NULL where the loop must do it (a native stand-in). */
+typedef struct live_link_rec {
+    lift_fn fn;
+    uint8_t *cov;
+    uint32_t *entered;
+} live_link_rec;
+/* find(eip): the dispatch loop's function index for eip, or -1 (no lifted code there: an import, the sentinel). A call
+ * is linked only while on is nonzero, *stop and *exit_tid are 0 and the host stack keeps room bytes free below it;
+ * recs[none] is a record with fn NULL. live.exe sets it before guest code runs. */
+void live_link_set(const live_link_rec *recs, uint32_t none, int (*find)(uint32_t eip), const volatile long *stop,
+                   const volatile long *exit_tid, uint32_t room, int on);
+/* What LIVE_CALL / LIVE_JMP (target known) and LIVE_ICALL (target in c->eip) of live_only.h call: 1 when the target's
+ * function was called and has returned (c->cov is the caller's again), 0 when the site must leave as the trial form
+ * does. site is the call site's cache of its target's record. */
+int live_link_call(lift_ctx *c, volatile uint32_t *site, uint32_t target);
+int live_link_icall(lift_ctx *c, volatile uint64_t *site);
 /* live.exe --native-capture FILE: records sampled calls at the stand-ins' entries (port/native/native_cases.h).
  * Returns 0 when the file cannot be created. */
 int live_native_capture_open(const char *path);

@@ -187,7 +187,7 @@ class LiveLedgerTests(unittest.TestCase):
         self.assertEqual(functions, sorted(functions, reverse=True))
         self.assertEqual(sum(functions), sum(n for cat, n in everything.items()
                                              if cat.startswith(("lifted code", "runtime helpers", "helpers",
-                                                                "transfers: lift_leave"))))
+                                                                "transfers: lift_leave", "transfers: linked"))))
         self.assertEqual(len({r[0] for r in tables["function"]}), len(functions))
 
 

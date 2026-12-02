@@ -21,4 +21,23 @@
 
 #define lift_leave(c) return
 
+/* The call sites of a hot form (scripts/lift/live_ops.py, linked()): fast_inc/lift_rt.h defines these empty, so that
+ * live_verify.py hot runs a hot form as the trial tier lifts it; here they are linked calls (live.h, live_rt.c). Each
+ * expansion has its own static: the site's cache of its target. The text around them is the trial form's:
+ *     direct call   lift_push32(c, next); { c->eip = target; LIVE_CALL(target, next, L_next) goto leave; }
+ *     indirect call lift_push32(c, next); c->eip = t; LIVE_ICALL(next, L_next) goto dispatch;
+ *     jump out      { c->eip = target; LIVE_JMP(target) goto leave; }
+ * so a site that does not link, or whose target's function returns with c->eip anywhere but next, goes on as the
+ * trial form does. */
+int live_link_call(lift_ctx *c, volatile uint32_t *site, uint32_t target);
+int live_link_icall(lift_ctx *c, volatile uint64_t *site);
+#undef LIVE_CALL
+#undef LIVE_ICALL
+#undef LIVE_JMP
+#define LIVE_CALL(target, next, label) \
+    { static volatile uint32_t live_site_; if (live_link_call(c, &live_site_, (target)) && c->eip == (next)) goto label; }
+#define LIVE_ICALL(next, label) \
+    { static volatile uint64_t live_site_; if (live_link_icall(c, &live_site_) && c->eip == (next)) goto label; }
+#define LIVE_JMP(target) { static volatile uint32_t live_site_; (void)live_link_call(c, &live_site_, (target)); }
+
 #endif

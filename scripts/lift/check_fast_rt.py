@@ -13,7 +13,7 @@ What is compared is read from the header, not listed here:
   - the compiler's preprocessor says which functions declared in lift_rt.h are macros once the header is in front.
     Each must take the context and up to three integers, which is all the driver can call;
   - every other macro the header leaves defined, and every function it defines that none of those replacements
-    reaches, is code the comparison would never run.
+    reaches, is code the comparison would never run; except the call-site markers (MARKERS), which must be empty.
 
 Whatever falls outside is named and fails the check, so a function added to the header is covered or reported.
 
@@ -58,6 +58,10 @@ NAME = re.compile(r"[A-Za-z_]\w*")
 DEFINE = re.compile(r"\s*#\s*define\s+(\w+)(\([^)]*\))?(.*)")
 UNDEF = re.compile(r"\s*#\s*undef\s+(\w+)")
 IFNDEF = re.compile(r"\s*#\s*ifndef\s+(\w+)")
+# live_ops.linked() marks a hot form's call sites with these. Here they expand to nothing, so the hot code makes the
+# trial form's transfers (scripts/test_live_link.py: the marked text less the markers is the trial text); live_only.h,
+# forced into the live build's core objects only, makes them linked calls (check_live_rt.py, part link).
+MARKERS = ("LIVE_CALL", "LIVE_ICALL", "LIVE_JMP")
 LINE = re.compile(r"\s*#line\s+\d+\s+\"(.*)\"")
 PROTOTYPE = re.compile(r"\s*(.*?)\b(\w+)\s*\(([^()]*)\)\s*")
 
@@ -759,7 +763,10 @@ def surface(fast_dir: Path, rt_dir: Path) -> tuple[dict[str, tuple[str, list[str
     macros = leftover_macros((fast_dir / HEADER.name).read_text(encoding="utf-8", errors="replace"))
     declared = runtime_functions((rt_dir / "lift_rt.h").read_text(encoding="utf-8", errors="replace"))
     replaced, inline = compiler_view(fast_dir, rt_dir, declared)
-    uncovered = [f"macro {name}: no function declared in lift_rt.h, so nothing to compare it with" for name in macros if name not in declared]
+    uncovered = [f"macro {name}: a call-site marker, which this header must define empty" for name in MARKERS
+                 if name in macros and macros[name].strip()]
+    macros = {name: text for name, text in macros.items() if name not in MARKERS}
+    uncovered += [f"macro {name}: no function declared in lift_rt.h, so nothing to compare it with" for name in macros if name not in declared]
     uncovered += [f"{name}: a macro once the header is included, but not one its text leaves defined" for name in replaced if name not in macros]
     uncovered += [f"macro {name}: left defined by the header's text, but not a macro once the header is included"
                   for name in macros if name in declared and name not in replaced]

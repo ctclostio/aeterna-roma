@@ -1,7 +1,7 @@
 """The battle phase's rows of port/lifted_live/hot_functions.tsv, chosen from a window profile.
 
-    python scripts/lift/hot_list.py [--profile port/lifted_live/battle_profile.tsv] [--share 0.001] [--extra]
-                                    [--section TEXT] [--write]
+    python scripts/lift/hot_list.py [--profile port/lifted_live/battle_profile.tsv | --worker TABLE] [--share 0.001]
+                                    [--extra] [--section TEXT] [--write]
 
 The profile is a window's tables as profile_live.py --report --write-window writes them; its function rows give
 each lifted function's cycles with the helpers and transfers it was found in, for all threads and for the main
@@ -15,6 +15,12 @@ section headed --section (default SECTION): it replaces that section, from its h
 heading, or is appended. Columns of those rows: entry, n_insn (the ledger row's insn_total, which is
 core/functions.tsv's n_insn), the main thread's cycles and all threads' cycles in the profile's window.
 build_live.py reads only the entry.
+
+--worker TABLE reads a worker_profile.py table instead (port/lifted_live/worker_profile.tsv: the battle's model ticks
+on the pool thread that ran each, the worker): its function rows give the worker's processor time a model tick in each
+function, its own and its helpers', and the form that ran. A cold row's tier comes from its source file (core/batch_f*.c
+the inventory's /Od, core/live_extra_*.c the extra and atomic forms'), and the worker's microseconds stand in for both
+cycle columns; the rest is as above.
 """
 from __future__ import annotations
 
@@ -64,6 +70,27 @@ def function_rows(profile: Path) -> list[dict]:
     return rows
 
 
+WORKER_COLD = "lifted code, cold (/Od)"
+
+
+def worker_rows(table: Path) -> list[dict]:
+    """The function rows of a worker_profile.py table (the worker in its own model ticks) as function_rows gives a window's:
+    the worker's processor ms a model tick in place of the main thread's cycles and all threads' (microseconds, own and
+    helpers), the tier of a cold row by its source (core/batch_fNNN.c is the inventory, live_extra_NN.c the extra and
+    atomic forms)."""
+    rows = []
+    for line in table.read_text(encoding="utf-8").splitlines():
+        f = line.split("\t")
+        if f[0] != "function" or len(f) < 12:
+            continue
+        us = round(1000 * (float(f[5]) + float(f[6])))
+        tier = f[9]
+        if tier == WORKER_COLD:
+            tier = COLD if f[10].startswith("batch_f") else COLD_EXTRA if f[10].startswith("live_extra_") else tier
+        rows.append({"entry": int(f[1], 16), "all": us, "main": us, "source": f[10], "tier": tier})
+    return rows
+
+
 def read_column(paths: list[Path], key: str, column: str) -> dict[int, str]:
     out = {}
     for path in paths:
@@ -85,16 +112,22 @@ def choose(rows: list[dict], hot: set[int], status: dict[int, str], share: float
 
 
 def section(chosen: list[dict], n_insn: dict[int, str], profile: Path, share: float, title: str = SECTION,
-            extra: bool = False) -> list[str]:
-    note = (f"# from {profile.relative_to(ROOT).as_posix() if profile.is_relative_to(ROOT) else profile} by "
-            f"scripts/lift/hot_list.py --share {share:g}{' --extra' if extra else ''}: entry, n_insn, the main "
-            "thread's cycles, all threads' cycles in its window")
+            extra: bool = False, worker: bool = False) -> list[str]:
+    where = profile.relative_to(ROOT).as_posix() if profile.is_relative_to(ROOT) else profile
+    if worker:
+        note = (f"# from {where} by scripts/lift/hot_list.py --worker --share {share:g}{' --extra' if extra else ''}: "
+                "entry, n_insn, the worker's processor microseconds a model tick in it (own and helpers), twice")
+    else:
+        note = (f"# from {where} by scripts/lift/hot_list.py --share {share:g}{' --extra' if extra else ''}: entry, "
+                "n_insn, the main thread's cycles, all threads' cycles in its window")
     return [title, note] + [f"0x{r['entry']:08x}\t{n_insn[r['entry']]}\t{r['main']}\t{r['all']}" for r in chosen]
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--profile", type=Path, default=PROFILE)
+    ap.add_argument("--worker", type=Path, help="choose from a worker_profile.py table (the worker's model ticks) "
+                    "instead of a window profile")
     ap.add_argument("--share", type=float, default=0.001, help="of the main thread's or all threads' lifted cycles")
     ap.add_argument("--extra", action="store_true", help="also functions that ran as an extra or atomic form")
     ap.add_argument("--section", default=SECTION, help="the heading line of the section the rows go in")
@@ -103,9 +136,9 @@ def main(argv: list[str] | None = None) -> int:
     if not is_heading(args.section):
         print(f"--section {args.section!r}: a heading is a line '# ... additions'")
         return 2
-    profile = args.profile.resolve()
+    profile = (args.worker or args.profile).resolve()
     kept, at = without_section(HOT.read_text(encoding="ascii").splitlines(), args.section)
-    rows = function_rows(profile)
+    rows = worker_rows(profile) if args.worker else function_rows(profile)
     if not rows:
         print(f"no function rows in {profile}")
         return 2
@@ -121,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{sum(r['main'] for r in chosen) / main_total:.1%} of the main thread's lifted cycles in the window, "
           f"{sum(r['all'] for r in chosen) / all_total:.1%} of all threads'")
     if args.write:
-        lines = kept[:at] + section(chosen, n_insn, profile, args.share, args.section, args.extra) + kept[at:]
+        lines = kept[:at] + section(chosen, n_insn, profile, args.share, args.section, args.extra, args.worker is not None) + kept[at:]
         HOT.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
         print(f"written {HOT}")
     return 0

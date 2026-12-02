@@ -6263,6 +6263,48 @@ void live_native_frustum_stats(uint64_t out[3]);
 void live_native_pairs_stats(uint64_t out[8]);
 int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
+static int g_link = 1;                /* --link 0|1: linked calls (live_link_set), on unless 0 */
+#define LINK_ROOM (4u << 20)          /* host stack a linked call leaves free below it */
+
+/* The dispatch loop's entry into each function as live_link_set takes it: run()'s choice of function (find_fn), its
+ * coverage and its entry count; the native stand-ins stay with run(), since a stand-in leaves by lift_leave. Then
+ * links are on unless --link 0, or a feature of run() sees every transfer: --trace, --profile-top, a call record. */
+static void link_init(void) {
+    static live_link_rec *recs;
+    static uint32_t none_entered;
+    ULONG_PTR lo = 0u, hi = 0u;
+    uint32_t i, k, native[LIVE_NATIVE_N];
+    const char *why = NULL;
+    for (k = 0u; k < LIVE_NATIVE_N; ++k) {
+        native[k] = (uint32_t)strtoul(g_native_names[k], NULL, 16);
+    }
+    recs = calloc(g_core->n_fns + 1u, sizeof *recs);
+    if (recs == NULL) {
+        die("out of memory");
+    }
+    for (i = 0u; i < g_core->n_fns; ++i) {
+        recs[i].fn = g_core->fns[i].fn;
+        recs[i].cov = g_cov + g_cov_off[i];
+        recs[i].entered = &g_entered[i];
+        for (k = 0u; k < LIVE_NATIVE_N; ++k) {
+            if (g_core->fns[i].entry == native[k]) {
+                recs[i].fn = NULL;
+            }
+        }
+    }
+    recs[g_core->n_fns].cov = g_cov;
+    recs[g_core->n_fns].entered = &none_entered;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    if (!g_link) {
+        why = "--link 0";
+    } else if (g_trace != 0u || g_profile_top != 0u || g_rec != NULL) {
+        why = "--trace, --profile-top or a call record: the dispatch loop sees every transfer";
+    } else if (lo == 0u || (uintptr_t)__readgsqword(0x1478) != lo) {
+        why = "the TEB's stack base is not where live_rt.c reads it";
+    }
+    live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, why == NULL);
+    printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
+}
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
  * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
@@ -6608,6 +6650,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--native") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--native: 0 (off) or 1 (on, the default)");
             g_native_on = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--link") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--link: 0 (off) or 1 (on, the default)");
+            g_link = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0)");
@@ -6694,6 +6739,8 @@ int main(int argc, char **argv) {
             "  --last-frame <path>    when --stop-after, --stop-file or --max-seconds ends the run, save the next frame\n"
             "                        presented to this .bmp first (waiting at most 10 s for it)\n"
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
+            "  --link 0|1             a hot function's call sites call their target's function themselves (1, the\n"
+            "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
@@ -6808,6 +6855,7 @@ int main(int argc, char **argv) {
         }
         strcpy(g_record_path, record);
     }
+    link_init();
     QueryPerformanceCounter(&g_started);
     if (g_max_seconds != 0ull) {
         HANDLE timer = CreateThread(NULL, 0u, time_limit_thread, NULL, 0u, NULL);

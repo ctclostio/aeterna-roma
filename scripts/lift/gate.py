@@ -29,8 +29,9 @@ failed:
     live-rt   scripts/lift/check_live_rt.py (--quick: without the inline leaves, which need the game image)
               the live runtime's own code (port/lifted_live/live_rt.c), which neither ledger runs, against what it
               stands in for: live_lock_* against the host's LOCK instructions, lift_leave (live_jump),
-              lift_stub_insn, live_access_fault, live_env_access_fault, and live_ops.INLINE_LEAFS against the lifted
-              callees; mutants of live_rt.c must each be caught
+              lift_stub_insn, live_access_fault, live_env_access_fault, the linked calls (live_link_call,
+              live_link_icall) against the dispatch loop's entry into a function, and live_ops.INLINE_LEAFS against
+              the lifted callees; mutants of live_rt.c must each be caught
     native   scripts/lift/check_native.py (--quick: only its sse-compare check)
               the native stand-ins of port/native/ against the original bytes and against the lifted functions they
               replace, and live_sse.h's compare helpers against the instructions

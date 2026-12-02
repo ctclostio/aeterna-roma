@@ -233,6 +233,89 @@ const live_core *live_core_get(void) {
     return &core;
 }
 
+/* ---- linked calls (live_only.h: LIVE_CALL, LIVE_ICALL, LIVE_JMP) ---------------------------------------------------
+ * The dispatch loop would return from the caller's C function, find the target's (find_fn), count the entry, point
+ * c->cov at its coverage and call it; and when the target returns, do the same for the caller at the return address
+ * and enter its switch. A linked call does the first half from the call site, on the host stack, and the caller goes
+ * on at its return address itself when the target's C function returns with c->eip there (live_only.h checks that);
+ * whatever else the guest did (a call the target left to the loop, an unwind, a jump elsewhere), the site leaves as
+ * before and the loop goes on at c->eip. The guest state is all in the context, so the same instructions run in the
+ * same order either way; what differs is how many host frames are on the stack, hence the room check. */
+static const live_link_rec *live_link_recs;
+static uint32_t live_link_none;
+static int (*live_link_find)(uint32_t eip);
+static const volatile long *live_link_stop, *live_link_exit;
+static uintptr_t live_link_room;
+static volatile int live_link_on;
+
+void live_link_set(const live_link_rec *recs, uint32_t none, int (*find)(uint32_t eip), const volatile long *stop,
+                   const volatile long *exit_tid, uint32_t room, int on) {
+    live_link_on = 0;
+    live_link_recs = recs;
+    live_link_none = none;
+    live_link_find = find;
+    live_link_stop = stop;
+    live_link_exit = exit_tid;
+    live_link_room = room;
+    live_link_on = on && recs != NULL && find != NULL && stop != NULL && exit_tid != NULL;
+}
+
+/* The stack's lowest reserved address is the TEB's DeallocationStack (x64: gs:[0x1478]), which
+ * GetCurrentThreadStackLimits reports as the low limit; live.exe checks that before it turns links on. */
+static __forceinline int live_link_go(void) {
+    return live_link_on && *live_link_stop == 0 && *live_link_exit == 0 &&
+           (uintptr_t)_AddressOfReturnAddress() - (uintptr_t)__readgsqword(0x1478) > live_link_room;
+}
+
+static __forceinline uint32_t live_link_index(uint32_t eip) {
+    int fn = live_link_find(eip);
+    return (fn < 0 ? live_link_none : (uint32_t)fn) + 1u;
+}
+
+static __forceinline int live_link_enter(lift_ctx *c, uint32_t k) {
+    const live_link_rec *r = &live_link_recs[k - 1u];
+    uint8_t *cov;
+    if (r->fn == NULL) {
+        return 0;
+    }
+    cov = c->cov;
+    c->cov = r->cov;
+    ++*r->entered;
+    r->fn(c);
+    c->cov = cov;
+    return 1;
+}
+
+int live_link_call(lift_ctx *c, volatile uint32_t *site, uint32_t target) {
+    uint32_t k;
+    if (!live_link_go()) {
+        return 0;
+    }
+    k = *site;
+    if (k == 0u) {
+        k = live_link_index(target);
+        *site = k;
+    }
+    return live_link_enter(c, k);
+}
+
+/* The site keeps the last target it saw with its record (one 64-bit word, so another thread reads a whole pair). */
+int live_link_icall(lift_ctx *c, volatile uint64_t *site) {
+    uint32_t t = c->eip, k;
+    uint64_t s;
+    if (!live_link_go()) {
+        return 0;
+    }
+    s = *site;
+    if ((uint32_t)(s >> 32) == t && (uint32_t)s != 0u) {
+        k = (uint32_t)s;
+    } else {
+        k = live_link_index(t);
+        *site = (uint64_t)t << 32 | k;
+    }
+    return live_link_enter(c, k);
+}
+
 void live_fp_enter(lift_ctx *c) {
     c->host_mxcsr = _mm_getcsr();
     _fxsave64(c->host_fx);

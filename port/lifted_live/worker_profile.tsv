@@ -78,6 +78,146 @@ function	103cd500	0.160	0.27	50.21	0.160	0.000	0.000	0.000	lifted code, hot list
 function	10d1a700	0.150	0.25	50.46	0.150	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_56.c	battle
 function	101b59d0	0.150	0.25	50.72	0.150	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	battle
 function	101b1ae0	0.148	0.25	50.97	0.148	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_11.c	core
+function	1059e630	0.148	0.25	51.22	0.148	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_50.c	battle
+function	105d1130	0.145	0.25	51.46	0.000	0.145	0.000	0.000	lifted code, cold (/Od)	batch_f049.c	battle
+function	11683b10	0.145	0.25	51.71	0.145	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_135.c	MSVC CRT/UCRT runtime
+function	100eaf40	0.145	0.25	51.96	0.145	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_00.c	core
+function	105f6ac0	0.144	0.24	52.20	0.144	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_50.c	battle
+function	103c8fd0	0.143	0.24	52.44	0.143	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f031.c	battle
+function	103c6010	0.143	0.24	52.69	0.143	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_29.c	battle
+function	100d6560	0.143	0.24	52.93	0.143	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f004.c	U: mechanical 'crt' default rows
+function	10356170	0.142	0.24	53.17	0.142	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_19.c	battle
+function	1035d4c0	0.141	0.24	53.41	0.141	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_20.c	core
+function	105fb700	0.141	0.24	53.65	0.141	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f050.c	U: subsystem 'unknown'
+function	1017dc80	0.141	0.24	53.89	0.141	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+function	1018b460	0.141	0.24	54.13	0.073	0.067	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	battle
+function	1033b190	0.140	0.24	54.37	0.065	0.075	0.000	0.000	lifted code, cold (/Od)	batch_f026.c	battle
+function	10177180	0.140	0.24	54.61	0.000	0.140	0.000	0.000	lifted code, cold (/Od)	batch_f010.c	battle
+function	101fc4d0	0.139	0.24	54.84	0.139	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f015.c	U: shape-only small stubs
+function	1037c7c0	0.137	0.23	55.08	0.000	0.137	0.000	0.000	lifted code, cold (/Od)	batch_f028.c	battle
+function	103d9260	0.137	0.23	55.31	0.063	0.074	0.000	0.000	lifted code, cold (/Od)	batch_f032.c	core
+function	103dcac0	0.137	0.23	55.54	0.137	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_30.c	anim
+function	103f8600	0.137	0.23	55.78	0.137	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+function	1036b8a0	0.136	0.23	56.01	0.066	0.070	0.000	0.000	lifted code, cold (/Od)	batch_f028.c	U: subsystem 'unknown'
+function	101796d0	0.128	0.22	56.23	0.128	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+function	104049b0	0.126	0.21	56.44	0.126	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+function	1061f830	0.124	0.21	56.65	0.124	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_52.c	core
+function	10353370	0.124	0.21	56.86	0.124	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f027.c	battle
+function	103ea230	0.100	0.17	57.03	0.100	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_31.c	battle
+function	10189330	0.100	0.17	57.20	0.100	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_08.c	core
+function	103751a0	0.097	0.16	57.36	0.097	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	battle
+function	103e57b0	0.095	0.16	57.53	0.000	0.095	0.000	0.000	lifted code, cold (/Od)	batch_f032.c	anim
+function	1062de30	0.088	0.15	57.68	0.088	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f052.c	battle
+function	10372690	0.088	0.15	57.83	0.088	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	battle
+function	1061d5c0	0.083	0.14	57.97	0.083	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_51.c	battle
+function	103cf410	0.082	0.14	58.11	0.082	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_29.c	battle
+function	1018dba0	0.080	0.14	58.24	0.080	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	battle
+function	101a9210	0.079	0.13	58.38	0.079	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	core
+function	10375f10	0.076	0.13	58.50	0.076	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	anim
+function	1031e790	0.075	0.13	58.63	0.000	0.075	0.000	0.000	lifted code, cold (/Od)	batch_f025.c	battle
+function	104051e0	0.075	0.13	58.76	0.075	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	anim
+function	1031e7b0	0.075	0.13	58.89	0.075	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_15.c	battle
+function	1136b670	0.075	0.13	59.01	0.075	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_88.c	core-math
+function	1038e400	0.074	0.13	59.14	0.000	0.074	0.000	0.000	lifted code, cold (/Od)	batch_f029.c	U: subsystem 'unknown'
+function	103a39b0	0.073	0.12	59.26	0.073	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_26.c	core
+function	105cddd0	0.072	0.12	59.39	0.072	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f049.c	battle
+function	1032d570	0.072	0.12	59.51	0.000	0.072	0.000	0.000	lifted code, cold (/Od)	batch_f026.c	battle
+function	104043b0	0.071	0.12	59.63	0.071	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+function	10404500	0.070	0.12	59.75	0.070	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+function	105d0810	0.070	0.12	59.87	0.000	0.070	0.000	0.000	lifted code, cold (/Od)	batch_f049.c	battle
+function	103dbd70	0.069	0.12	59.98	0.069	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_30.c	anim
+function	103c5c30	0.069	0.12	60.10	0.069	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_29.c	battle
+function	103f7c50	0.069	0.12	60.22	0.069	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_33.c	battle
+function	1018ed30	0.068	0.12	60.34	0.000	0.068	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	battle
+function	105a4a40	0.068	0.12	60.45	0.068	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f047.c	battle
+function	10ce5b60	0.068	0.12	60.57	0.068	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_55.c	U: subsystem 'unknown'
+function	1016f9c0	0.068	0.11	60.68	0.068	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f010.c	ui
+function	102922b0	0.067	0.11	60.80	0.067	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f020.c	battle
+function	105b3540	0.067	0.11	60.91	0.000	0.067	0.000	0.000	lifted code, cold (/Od)	batch_f048.c	core
+function	1031eb50	0.066	0.11	61.02	0.066	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f025.c	battle
+function	103fcdc0	0.066	0.11	61.13	0.066	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_33.c	battle
+function	10175300	0.066	0.11	61.25	0.066	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+function	103c5f30	0.065	0.11	61.36	0.065	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f031.c	battle
+function	100d6900	0.065	0.11	61.47	0.000	0.065	0.000	0.000	lifted code, cold (/Od)	batch_f004.c	U: shape-only small stubs
+function	1035be30	0.065	0.11	61.58	0.065	0.000	0.000	0.000	lifted code, cold (/Od)	live_extra_05.c	(not in the module map)
+function	10d7e240	0.065	0.11	61.69	0.065	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_56.c	U: subsystem 'unknown'
+function	10d19680	0.064	0.11	61.80	0.064	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_56.c	battle
+function	103faca0	0.064	0.11	61.91	0.064	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_33.c	battle
+function	1038a2d0	0.063	0.11	62.01	0.063	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_24.c	battle
+function	1038e440	0.063	0.11	62.12	0.000	0.063	0.000	0.000	lifted code, cold (/Od)	batch_f029.c	battle
+function	10372890	0.061	0.10	62.22	0.061	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	anim
+function	10404480	0.061	0.10	62.33	0.000	0.061	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+function	10618570	0.061	0.10	62.43	0.036	0.025	0.000	0.000	lifted code, cold (/Od)	batch_f051.c	battle
+function	1031e8f0	0.060	0.10	62.53	0.060	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_16.c	battle
+function	10385170	0.060	0.10	62.64	0.060	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f029.c	battle
+function	103a7bf0	0.056	0.10	62.73	0.000	0.056	0.000	0.000	lifted code, cold (/Od)	batch_f030.c	battle
+function	105e9910	0.056	0.09	62.83	0.000	0.056	0.000	0.000	lifted code, cold (/Od)	batch_f050.c	battle
+function	1043de30	0.055	0.09	62.92	0.055	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_35.c	battle
+function	10605a60	0.055	0.09	63.01	0.055	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f051.c	battle
+function	10356230	0.053	0.09	63.10	0.053	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_19.c	core
+function	101b3e10	0.052	0.09	63.19	0.032	0.020	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	audio
+function	1043ddb0	0.052	0.09	63.28	0.009	0.043	0.000	0.000	lifted code, cold (/Od)	batch_f035.c	battle
+function	1018b5c0	0.051	0.09	63.37	0.051	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_08.c	terrain
+function	1031e8e0	0.049	0.08	63.45	0.049	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f025.c	battle
+function	1061d8c0	0.049	0.08	63.53	0.049	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_51.c	battle
+function	11364860	0.044	0.08	63.61	0.033	0.012	0.000	0.000	lifted code, cold (/Od)	batch_f180.c	core-math
+function	1034e430	0.044	0.08	63.68	0.024	0.020	0.000	0.000	lifted code, cold (/Od)	batch_f027.c	core
+function	106401b0	0.041	0.07	63.75	0.041	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	ai
+function	1017ebd0	0.041	0.07	63.82	0.015	0.026	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	battle
+function	10173550	0.040	0.07	63.89	0.040	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	anim
+function	1154c530	0.038	0.06	63.96	0.000	0.038	0.000	0.000	lifted code, cold (/Od)	batch_f197.c	MSVC STL instantiations (std_*)
+function	103c1f20	0.035	0.06	64.02	0.035	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_28.c	battle
+function	105f6000	0.035	0.06	64.08	0.000	0.035	0.000	0.000	lifted code, cold (/Od)	batch_f050.c	battle
+function	1063f280	0.035	0.06	64.14	0.035	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	battle
+function	103d80a0	0.032	0.05	64.19	0.032	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f032.c	core
+function	1035b8c0	0.031	0.05	64.24	0.000	0.031	0.000	0.000	lifted code, cold (/Od)	batch_f027.c	battle
+function	1063d620	0.030	0.05	64.29	0.000	0.030	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	battle
+function	103d5a10	0.029	0.05	64.34	0.000	0.029	0.000	0.000	lifted code, cold (/Od)	batch_f031.c	U: shape-only small stubs
+function	10638770	0.028	0.05	64.39	0.028	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_53.c	battle
+function	10637380	0.027	0.05	64.44	0.027	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_53.c	core
+function	1061e840	0.026	0.04	64.48	0.026	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_52.c	core
+function	103959c0	0.025	0.04	64.52	0.025	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f029.c	battle
+function	101a2d50	0.023	0.04	64.56	0.023	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_09.c	core
+function	10d98a70	0.023	0.04	64.60	0.023	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f124.c	battle
+function	101b6a70	0.023	0.04	64.64	0.000	0.023	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	battle
+function	113e1550	0.022	0.04	64.68	0.022	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_92.c	U: superseded placeholder names
+function	1135dc80	0.020	0.03	64.71	0.020	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_86.c	core-math
+function	104ab350	0.020	0.03	64.75	0.020	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_43.c	battle
+function	1062c080	0.019	0.03	64.78	0.019	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_52.c	battle
+function	10337470	0.019	0.03	64.81	0.019	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_16.c	battle
+function	1018c120	0.018	0.03	64.84	0.000	0.018	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	battle
+function	101b8850	0.017	0.03	64.87	0.017	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f013.c	battle
+function	101aeea0	0.014	0.02	64.89	0.014	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_10.c	core
+function	101f8940	0.013	0.02	64.92	0.013	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	FaceFX SDK (OC3Ent)
+function	1063fca0	0.011	0.02	64.94	0.011	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	core
+function	10627d80	0.011	0.02	64.95	0.011	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f052.c	battle
+function	101ac0f0	0.011	0.02	64.97	0.011	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_09.c	core
+function	105d14d0	0.011	0.02	64.99	0.011	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_50.c	battle
+function	11428630	0.010	0.02	65.01	0.010	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_96.c	render
+function	11579290	0.010	0.02	65.03	0.010	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	render
+function	102ea390	0.010	0.02	65.04	0.010	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f023.c	anim
+function	105ca6e0	0.009	0.01	65.06	0.009	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f049.c	battle
+function	101890f0	0.008	0.01	65.07	0.008	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+function	10341220	0.006	0.01	65.08	0.001	0.005	0.000	0.000	lifted code, cold (/Od)	batch_f026.c	battle
+function	101b79d0	0.005	0.01	65.09	0.005	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_11.c	audio
+function	101b8b90	0.004	0.01	65.10	0.000	0.004	0.000	0.000	lifted code, cold (/Od)	batch_f013.c	battle
+function	11571d50	0.004	0.01	65.11	0.004	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_120.c	render
+function	10633770	0.004	0.01	65.11	0.004	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f052.c	battle
+function	11540f30	0.004	0.01	65.12	0.004	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_117.c	U: superseded placeholder names
+function	105ca7d0	0.003	0.01	65.13	0.000	0.003	0.000	0.000	lifted code, cold (/Od)	batch_f049.c	battle
+function	114868b0	0.003	0.00	65.13	0.003	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_107.c	render
+function	1063f3a0	0.002	0.00	65.13	0.002	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	battle
+function	1028a520	0.002	0.00	65.14	0.000	0.002	0.000	0.000	lifted code, cold (/Od)	batch_f020.c	core
+function	101b7f90	0.002	0.00	65.14	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_11.c	battle
+function	102fece0	0.002	0.00	65.14	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_15.c	battle
+function	101b2aa0	0.002	0.00	65.15	0.002	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	core
+function	11448aa0	0.002	0.00	65.15	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_99.c	render
+function	113f8620	0.001	0.00	65.15	0.000	0.001	0.000	0.000	lifted code, cold (/Od)	batch_f185.c	render
+function	103eb530	0.001	0.00	65.15	0.001	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_31.c	terrain
+function	10602e80	0.001	0.00	65.15	0.001	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f050.c	battle
+function	11435430	0.001	0.00	65.16	0.001	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_96.c	render
+function	101b1340	0.000	0.00	65.16	0.000	0.000	0.000	0.000	lifted code, cold (/Od)	live_extra_05.c	(not in the module map)
+function	103d9570	0.000	0.00	65.16	0.000	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f032.c	battle
 pool_function	113e1550	50.476	85.79	85.79	47.187	3.289	0.000	0.000	lifted code, hot list (/O2)	live_hot_92.c	U: superseded placeholder names
 pool_function	11357e10	31.581	53.67	139.46	26.150	5.431	0.000	0.000	lifted code, hot list (/O2)	live_hot_85.c	core
 pool_function	11448aa0	11.583	19.69	159.15	10.717	0.866	0.000	0.000	lifted code, hot list (/O2)	live_hot_99.c	render
@@ -138,6 +278,122 @@ pool_function	1137f700	0.160	0.27	233.78	0.160	0.000	0.000	0.000	lifted code, ho
 pool_function	10d9a080	0.159	0.27	234.05	0.159	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_56.c	core
 pool_function	115159a0	0.158	0.27	234.32	0.158	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_115.c	render
 pool_function	103886c0	0.157	0.27	234.59	0.000	0.157	0.000	0.000	lifted code, hot list (/O2)	live_hot_24.c	battle
+pool_function	1018dd80	0.144	0.24	234.83	0.144	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_08.c	battle
+pool_function	103d20e0	0.143	0.24	235.08	0.000	0.143	0.000	0.000	lifted code, hot list (/O2)	live_hot_29.c	battle
+pool_function	10ca7850	0.142	0.24	235.32	0.082	0.060	0.000	0.000	lifted code, cold (/Od)	batch_f115.c	audio
+pool_function	1038a6a0	0.138	0.23	235.55	0.000	0.138	0.000	0.000	lifted code, native stand-ins (port/native/)	live_native.c	core
+pool_function	105218a0	0.136	0.23	235.78	0.000	0.136	0.000	0.000	lifted code, cold (/Od)	batch_f043.c	battle
+pool_function	1043ddb0	0.133	0.23	236.01	0.058	0.075	0.000	0.000	lifted code, cold (/Od)	batch_f035.c	battle
+pool_function	1043d640	0.132	0.22	236.23	0.038	0.094	0.000	0.000	lifted code, cold (/Od)	batch_f035.c	battle
+pool_function	10490280	0.125	0.21	236.44	0.125	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_41.c	core
+pool_function	104503f0	0.123	0.21	236.65	0.064	0.058	0.000	0.000	lifted code, cold (/Od)	batch_f036.c	battle
+pool_function	1043d6f0	0.120	0.20	236.86	0.062	0.058	0.000	0.000	lifted code, cold (/Od)	batch_f035.c	battle
+pool_function	1156b2e0	0.117	0.20	237.06	0.102	0.015	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	render
+pool_function	10450890	0.114	0.19	237.25	0.000	0.114	0.000	0.000	lifted code, cold (/Od)	batch_f036.c	anim
+pool_function	1031dd60	0.114	0.19	237.44	0.066	0.047	0.000	0.000	lifted code, cold (/Od)	batch_f025.c	U: subsystem 'unknown'
+pool_function	1015e3f0	0.112	0.19	237.63	0.112	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+pool_function	10521670	0.111	0.19	237.82	0.000	0.111	0.000	0.000	lifted code, cold (/Od)	batch_f043.c	battle
+pool_function	101b1280	0.104	0.18	238.00	0.104	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_10.c	terrain
+pool_function	103a1bd0	0.103	0.18	238.18	0.057	0.046	0.000	0.000	lifted code, cold (/Od)	batch_f030.c	anim
+pool_function	105f11e0	0.098	0.17	238.34	0.098	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_50.c	U: shape-only small stubs
+pool_function	115a26c0	0.097	0.17	238.51	0.073	0.024	0.000	0.000	lifted code, cold (/Od)	batch_f200.c	core
+pool_function	11516820	0.096	0.16	238.67	0.096	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_115.c	render
+pool_function	112badd0	0.095	0.16	238.83	0.095	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_76.c	fs
+pool_function	1156acb0	0.095	0.16	238.99	0.095	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_119.c	render
+pool_function	113f8620	0.094	0.16	239.15	0.064	0.031	0.000	0.000	lifted code, cold (/Od)	batch_f185.c	render
+pool_function	1044a5e0	0.091	0.15	239.31	0.091	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_36.c	anim
+pool_function	1156fd00	0.082	0.14	239.45	0.082	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_120.c	render
+pool_function	103a7ce0	0.082	0.14	239.59	0.082	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_26.c	battle
+pool_function	103a92f0	0.081	0.14	239.72	0.081	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_27.c	battle
+pool_function	1168cad5	0.075	0.13	239.85	0.075	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_136.c	U: superseded placeholder names
+pool_function	11386410	0.075	0.13	239.98	0.075	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_91.c	terrain
+pool_function	114949e0	0.074	0.13	240.11	0.074	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_107.c	render
+pool_function	1138ef50	0.074	0.13	240.23	0.074	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_91.c	render
+pool_function	10312d50	0.074	0.13	240.36	0.074	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_15.c	U: subsystem 'unknown'
+pool_function	100f2230	0.073	0.12	240.48	0.073	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f005.c	core
+pool_function	113802f0	0.072	0.12	240.60	0.000	0.072	0.000	0.000	lifted code, cold (/Od)	batch_f181.c	render
+pool_function	100eaf40	0.072	0.12	240.73	0.072	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_00.c	core
+pool_function	103d08b0	0.072	0.12	240.85	0.018	0.053	0.000	0.000	lifted code, cold (/Od)	batch_f031.c	terrain
+pool_function	104eaf70	0.069	0.12	240.97	0.047	0.022	0.000	0.000	lifted code, cold (/Od)	batch_f040.c	core
+pool_function	10371c60	0.069	0.12	241.08	0.069	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	U: shape-only small stubs
+pool_function	1021f1b0	0.068	0.12	241.20	0.068	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	core
+pool_function	1043fde0	0.065	0.11	241.31	0.025	0.041	0.000	0.000	lifted code, cold (/Od)	batch_f035.c	battle
+pool_function	102291c0	0.062	0.10	241.41	0.062	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f017.c	core
+pool_function	114e7110	0.058	0.10	241.51	0.000	0.058	0.000	0.000	lifted code, cold (/Od)	batch_f194.c	render
+pool_function	116835d7	0.057	0.10	241.61	0.057	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f209.c	U: shape-only small stubs
+pool_function	113545d0	0.057	0.10	241.71	0.057	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f179.c	core-math
+pool_function	10226090	0.053	0.09	241.80	0.000	0.053	0.000	0.000	lifted code, cold (/Od)	batch_f017.c	core
+pool_function	1136b670	0.050	0.08	241.88	0.050	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_88.c	core-math
+pool_function	1149c720	0.046	0.08	241.96	0.046	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f191.c	render
+pool_function	11517d80	0.045	0.08	242.04	0.000	0.045	0.000	0.000	lifted code, cold (/Od)	batch_f195.c	render
+pool_function	10498d90	0.044	0.08	242.11	0.000	0.044	0.000	0.000	lifted code, cold (/Od)	batch_f038.c	core
+pool_function	10385700	0.044	0.07	242.19	0.044	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	battle
+pool_function	1138fe30	0.044	0.07	242.26	0.044	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_91.c	render
+pool_function	104e04b0	0.041	0.07	242.33	0.000	0.041	0.000	0.000	lifted code, cold (/Od)	batch_f040.c	battle
+pool_function	100fcc50	0.040	0.07	242.40	0.040	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_03.c	core
+pool_function	100fcc80	0.039	0.07	242.46	0.039	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_03.c	core
+pool_function	11552750	0.038	0.06	242.53	0.038	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f198.c	MSVC STL instantiations (std_*)
+pool_function	10637380	0.038	0.06	242.59	0.038	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_53.c	core
+pool_function	11578d00	0.035	0.06	242.65	0.006	0.029	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	U: superseded placeholder names
+pool_function	1017dc80	0.031	0.05	242.70	0.031	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	battle
+pool_function	104901b0	0.030	0.05	242.76	0.030	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_41.c	core
+pool_function	1021f1e0	0.029	0.05	242.81	0.029	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	core
+pool_function	102128c0	0.027	0.05	242.85	0.000	0.027	0.000	0.000	lifted code, cold (/Od)	batch_f016.c	render
+pool_function	10dbf440	0.027	0.05	242.90	0.021	0.006	0.000	0.000	lifted code, cold (/Od)	batch_f125.c	core
+pool_function	1038e720	0.026	0.04	242.94	0.026	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_25.c	battle
+pool_function	10356170	0.026	0.04	242.99	0.026	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_19.c	battle
+pool_function	101617e0	0.023	0.04	243.02	0.023	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	U: shape-only small stubs
+pool_function	103eb530	0.023	0.04	243.06	0.023	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_31.c	terrain
+pool_function	101eb270	0.023	0.04	243.10	0.023	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	core
+pool_function	115711b0	0.022	0.04	243.14	0.014	0.008	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	U: superseded placeholder names
+pool_function	1021f210	0.022	0.04	243.18	0.022	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	core
+pool_function	104d63d0	0.021	0.04	243.21	0.021	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f040.c	U: subsystem 'unknown'
+pool_function	1169b482	0.021	0.03	243.25	0.000	0.021	0.000	0.000	lifted code, cold (/Od)	batch_f211.c	MSVC CRT/UCRT runtime
+pool_function	1135c0a0	0.018	0.03	243.28	0.018	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f179.c	anim
+pool_function	1154f6c0	0.018	0.03	243.31	0.000	0.018	0.000	0.000	lifted code, cold (/Od)	batch_f198.c	U: superseded placeholder names
+pool_function	11579190	0.017	0.03	243.34	0.006	0.011	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	render
+pool_function	102cecb0	0.016	0.03	243.37	0.000	0.016	0.000	0.000	lifted code, cold (/Od)	batch_f022.c	render
+pool_function	103a1cc0	0.016	0.03	243.39	0.007	0.010	0.000	0.000	lifted code, cold (/Od)	batch_f030.c	anim
+pool_function	101ac0f0	0.014	0.02	243.42	0.014	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_09.c	core
+pool_function	101f8940	0.013	0.02	243.44	0.013	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_12.c	FaceFX SDK (OC3Ent)
+pool_function	1169b6ce	0.012	0.02	243.46	0.012	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_138.c	MSVC CRT/UCRT runtime
+pool_function	10356230	0.012	0.02	243.48	0.012	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_19.c	core
+pool_function	1026ce40	0.012	0.02	243.50	0.012	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_13.c	U: subsystem 'unknown'
+pool_function	103c5c30	0.011	0.02	243.52	0.011	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_29.c	battle
+pool_function	101aeea0	0.011	0.02	243.54	0.011	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_10.c	core
+pool_function	116989a5	0.011	0.02	243.56	0.000	0.011	0.000	0.000	lifted code, cold (/Od)	batch_f210.c	MSVC CRT/UCRT runtime
+pool_function	1169b048	0.010	0.02	243.58	0.010	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_138.c	MSVC CRT/UCRT runtime
+pool_function	11356f60	0.010	0.02	243.59	0.010	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_85.c	core
+pool_function	10337600	0.009	0.02	243.61	0.009	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_16.c	battle
+pool_function	1048c920	0.008	0.01	243.62	0.008	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f037.c	U: shape-only small stubs
+pool_function	1061f830	0.008	0.01	243.64	0.008	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_52.c	core
+pool_function	10337470	0.007	0.01	243.65	0.007	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_16.c	battle
+pool_function	103d5a10	0.006	0.01	243.66	0.000	0.006	0.000	0.000	lifted code, cold (/Od)	batch_f031.c	U: shape-only small stubs
+pool_function	100d6560	0.005	0.01	243.67	0.005	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f004.c	U: mechanical 'crt' default rows
+pool_function	11364860	0.005	0.01	243.68	0.005	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f180.c	core-math
+pool_function	11578b20	0.005	0.01	243.69	0.005	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	render
+pool_function	1134e580	0.005	0.01	243.69	0.005	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_84.c	core-math
+pool_function	1062c080	0.005	0.01	243.70	0.005	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_52.c	battle
+pool_function	101b6a70	0.004	0.01	243.71	0.000	0.004	0.000	0.000	lifted code, cold (/Od)	batch_f012.c	battle
+pool_function	10185a20	0.004	0.01	243.72	0.004	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f011.c	U: shape-only small stubs
+pool_function	101b0810	0.004	0.01	243.72	0.004	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_10.c	battle
+pool_function	101b1ae0	0.004	0.01	243.73	0.004	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_11.c	core
+pool_function	1034e430	0.004	0.01	243.74	0.004	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f027.c	core
+pool_function	101b7f90	0.003	0.01	243.74	0.003	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_11.c	battle
+pool_function	10100270	0.003	0.01	243.75	0.003	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f006.c	U: subsystem 'unknown'
+pool_function	1063fca0	0.003	0.00	243.75	0.003	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f053.c	core
+pool_function	1154c530	0.002	0.00	243.76	0.000	0.002	0.000	0.000	lifted code, cold (/Od)	batch_f197.c	MSVC STL instantiations (std_*)
+pool_function	10372890	0.002	0.00	243.76	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_23.c	anim
+pool_function	1038a450	0.002	0.00	243.76	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_24.c	battle
+pool_function	114486f0	0.002	0.00	243.77	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_98.c	render
+pool_function	10173550	0.002	0.00	243.77	0.002	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_07.c	anim
+pool_function	11579290	0.002	0.00	243.77	0.002	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f199.c	render
+pool_function	102ea390	0.001	0.00	243.78	0.001	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f023.c	anim
+pool_function	1138eaa0	0.001	0.00	243.78	0.001	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_91.c	render
+pool_function	116bd8d0	0.001	0.00	243.78	0.000	0.001	0.000	0.000	lifted code, hot list (/O2)	live_hot_139.c	MSVC CRT/UCRT runtime
+pool_function	114f7990	0.001	0.00	243.78	0.000	0.001	0.000	0.000	lifted code, cold (/Od)	batch_f194.c	core-math
+pool_function	104049b0	0.001	0.00	243.78	0.001	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f033.c	battle
+pool_function	10602e80	0.001	0.00	243.78	0.001	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f050.c	battle
 item	NtWaitForMultipleObjects <- sh_WaitForSingleObject	14.362	24.41	used before a wait it was found blocked in (where is not seen)
 item	run	4.108	6.98	transfers: dispatch loop (run, find_fn, guest_call)
 item	lifted 103ec120 (live_hot_31.c)	2.510	4.27	lifted code, hot list (/O2)
@@ -198,6 +454,155 @@ item	lifted 103f6d70 (live_hot_33.c)	0.183	0.31	lifted code, hot list (/O2)
 item	lifted 103730d0 (live_hot_23.c)	0.176	0.30	lifted code, hot list (/O2)
 item	lifted 113e1af0 (live_hot_93.c)	0.174	0.30	lifted code, hot list (/O2)
 item	lifted 1038d3d0 (live_hot_25.c)	0.164	0.28	lifted code, hot list (/O2)
+item	lifted 103cd500 (live_hot_29.c)	0.160	0.27	lifted code, hot list (/O2)
+item	lifted 1159f510 (live_hot_124.c)	0.151	0.26	lifted code, hot list (/O2)
+item	lifted 10d1a700 (live_hot_56.c)	0.150	0.25	lifted code, hot list (/O2)
+item	lifted 101b59d0 (batch_f012.c)	0.150	0.25	lifted code, cold (/Od)
+item	lifted 101b1ae0 (live_hot_11.c)	0.148	0.25	lifted code, hot list (/O2)
+item	lifted 1059e630 (live_hot_50.c)	0.148	0.25	lifted code, hot list (/O2)
+item	lx_dcc0 (batch.obj)	0.146	0.25	runtime helpers in lifted.dll
+item	lifted 11683b10 (live_hot_135.c)	0.145	0.25	lifted code, hot list (/O2)
+item	lifted 100eaf40 (live_hot_00.c)	0.145	0.25	lifted code, hot list (/O2)
+item	lifted 105f6ac0 (live_hot_50.c)	0.144	0.24	lifted code, hot list (/O2)
+item	lifted 103c8fd0 (batch_f031.c)	0.143	0.24	lifted code, cold (/Od)
+item	lifted 103c6010 (live_hot_29.c)	0.143	0.24	lifted code, hot list (/O2)
+item	lifted 100d6560 (batch_f004.c)	0.143	0.24	lifted code, cold (/Od)
+item	lifted 10356170 (live_hot_19.c)	0.142	0.24	lifted code, hot list (/O2)
+item	lifted 1035d4c0 (live_hot_20.c)	0.141	0.24	lifted code, hot list (/O2)
+item	lifted 105fb700 (batch_f050.c)	0.141	0.24	lifted code, cold (/Od)
+item	lifted 1017dc80 (live_hot_07.c)	0.141	0.24	lifted code, hot list (/O2)
+item	lifted 103a1b90 (batch_f030.c)	0.140	0.24	lifted code, cold (/Od)
+item	lift_logic32 (live_rt.obj)	0.140	0.24	runtime helpers in lifted.dll
+item	lifted 101fc4d0 (batch_f015.c)	0.139	0.24	lifted code, cold (/Od)
+item	lifted 10401be0 (batch_f033.c)	0.138	0.24	lifted code, cold (/Od)
+item	lift_logic8 (live_rt.obj)	0.137	0.23	runtime helpers in lifted.dll
+item	lifted 103dcac0 (live_hot_30.c)	0.137	0.23	lifted code, hot list (/O2)
+item	lifted 103f8600 (batch_f033.c)	0.137	0.23	lifted code, cold (/Od)
+item	lifted 101796d0 (live_hot_07.c)	0.128	0.22	lifted code, hot list (/O2)
+item	lifted 104049b0 (batch_f033.c)	0.126	0.21	lifted code, cold (/Od)
+item	lifted 1061f830 (live_hot_52.c)	0.124	0.21	lifted code, hot list (/O2)
+item	lifted 10353370 (batch_f027.c)	0.124	0.21	lifted code, cold (/Od)
+item	lifted 105cd150 (batch_f049.c)	0.121	0.21	lifted code, cold (/Od)
+item	lifted 1038a6a0 (live_native.c)	0.120	0.20	lifted code, native stand-ins (port/native/)
+item	lifted 103ea230 (live_hot_31.c)	0.100	0.17	lifted code, hot list (/O2)
+item	lifted 10189330 (live_hot_08.c)	0.100	0.17	lifted code, hot list (/O2)
+item	lifted 103751a0 (live_hot_23.c)	0.097	0.16	lifted code, hot list (/O2)
+item	lift_sub8 (live_rt.obj)	0.093	0.16	runtime helpers in lifted.dll
+item	native_count (live_native.obj)+e	0.089	0.15	runtime helpers in lifted.dll
+item	lifted 1062de30 (batch_f052.c)	0.088	0.15	lifted code, cold (/Od)
+item	lifted 10372690 (live_hot_23.c)	0.088	0.15	lifted code, hot list (/O2)
+item	lifted 1061d5c0 (live_hot_51.c)	0.083	0.14	lifted code, hot list (/O2)
+item	lifted 103cf410 (live_hot_29.c)	0.082	0.14	lifted code, hot list (/O2)
+item	lifted 1018dba0 (batch_f011.c)	0.080	0.14	lifted code, cold (/Od)
+item	lifted 101a9210 (batch_f012.c)	0.079	0.13	lifted code, cold (/Od)
+item	NtWaitForAlertByThreadId <- cs_enter	0.078	0.13	used before a wait it was found blocked in (where is not seen)
+item	lifted 10375f10 (live_hot_23.c)	0.076	0.13	lifted code, hot list (/O2)
+item	lifted 1038a6a0 (live_hot_24.c)	0.076	0.13	lifted code, hot list (/O2)
+item	lifted 104051e0 (batch_f033.c)	0.075	0.13	lifted code, cold (/Od)
+item	lifted 1031e7b0 (live_hot_15.c)	0.075	0.13	lifted code, hot list (/O2)
+item	lx_d801 (batch.obj)	0.075	0.13	runtime helpers in lifted.dll
+item	lifted 1136b670 (live_hot_88.c)	0.075	0.13	lifted code, hot list (/O2)
+item	ls_f3410f1100_x (batch.obj)+80	0.074	0.13	runtime helpers in lifted.dll
+item	lift_flags_pack (live_rt.obj)+28	0.074	0.13	runtime helpers in lifted.dll
+item	lifted 1018b460 (batch_f011.c)	0.073	0.12	lifted code, cold (/Od)
+item	lifted 103a39b0 (live_hot_26.c)	0.073	0.12	lifted code, hot list (/O2)
+item	lifted 105cddd0 (batch_f049.c)	0.072	0.12	lifted code, cold (/Od)
+item	lifted 104043b0 (batch_f033.c)	0.071	0.12	lifted code, cold (/Od)
+item	lifted 10404500 (batch_f033.c)	0.070	0.12	lifted code, cold (/Od)
+item	lifted 103dbd70 (live_hot_30.c)	0.069	0.12	lifted code, hot list (/O2)
+item	lifted 103c5c30 (live_hot_29.c)	0.069	0.12	lifted code, hot list (/O2)
+item	ls_660f5ac0_x (batch.obj)+5a	0.069	0.12	runtime helpers in lifted.dll
+item	lx_dcc0 (batch.obj)+2	0.069	0.12	runtime helpers in lifted.dll
+item	lifted 103f7c50 (live_hot_33.c)	0.069	0.12	lifted code, hot list (/O2)
+item	lifted 105a4a40 (batch_f047.c)	0.068	0.12	lifted code, cold (/Od)
+item	lifted 10ce5b60 (live_hot_55.c)	0.068	0.12	lifted code, hot list (/O2)
+item	lifted 1016f9c0 (batch_f010.c)	0.068	0.11	lifted code, cold (/Od)
+item	lifted 102922b0 (batch_f020.c)	0.067	0.11	lifted code, cold (/Od)
+item	ls_660f5ac0_x (batch.obj)	0.067	0.11	runtime helpers in lifted.dll
+item	ls_f3410f1000_x (batch.obj)+4c	0.067	0.11	runtime helpers in lifted.dll
+item	lifted 1031eb50 (batch_f025.c)	0.066	0.11	lifted code, cold (/Od)
+item	lifted 103fcdc0 (live_hot_33.c)	0.066	0.11	lifted code, hot list (/O2)
+item	lifted 10175300 (live_hot_07.c)	0.066	0.11	lifted code, hot list (/O2)
+item	lifted 1036b8a0 (batch_f028.c)	0.066	0.11	lifted code, cold (/Od)
+item	lx_d919 (batch.obj)+2	0.066	0.11	runtime helpers in lifted.dll
+item	lifted 103c5f30 (batch_f031.c)	0.065	0.11	lifted code, cold (/Od)
+item	lifted 1033b190 (batch_f026.c)	0.065	0.11	lifted code, cold (/Od)
+item	lifted 1035be30 (live_extra_05.c)	0.065	0.11	lifted code, cold (/Od)
+item	lifted 10d7e240 (live_hot_56.c)	0.065	0.11	lifted code, hot list (/O2)
+item	lifted 10d19680 (live_hot_56.c)	0.064	0.11	lifted code, hot list (/O2)
+item	lifted 103faca0 (live_hot_33.c)	0.064	0.11	lifted code, hot list (/O2)
+item	lifted 103d9260 (batch_f032.c)	0.063	0.11	lifted code, cold (/Od)
+item	lifted 1038a2d0 (live_hot_24.c)	0.063	0.11	lifted code, hot list (/O2)
+item	lifted 10372890 (live_hot_23.c)	0.061	0.10	lifted code, hot list (/O2)
+item	lx_d9f3 (batch.obj)+2	0.061	0.10	runtime helpers in lifted.dll
+item	lift_pop32 (live_rt.obj)	0.061	0.10	runtime helpers in lifted.dll
+item	lifted 1031e8f0 (live_hot_16.c)	0.060	0.10	lifted code, hot list (/O2)
+item	lifted 10385170 (batch_f029.c)	0.060	0.10	lifted code, cold (/Od)
+item	lift_w32 (live_rt.obj)+36	0.056	0.10	runtime helpers in lifted.dll
+item	lifted 1043de30 (live_hot_35.c)	0.055	0.09	lifted code, hot list (/O2)
+item	lifted 10605a60 (batch_f051.c)	0.055	0.09	lifted code, cold (/Od)
+item	lifted 10356230 (live_hot_19.c)	0.053	0.09	lifted code, hot list (/O2)
+item	lifted 1018b5c0 (live_hot_08.c)	0.051	0.09	lifted code, hot list (/O2)
+item	lifted 1031e8e0 (batch_f025.c)	0.049	0.08	lifted code, cold (/Od)
+item	lifted 1061d8c0 (live_hot_51.c)	0.049	0.08	lifted code, hot list (/O2)
+item	lift_r8 (live_rt.obj)	0.045	0.08	runtime helpers in lifted.dll
+item	lifted 106401b0 (batch_f053.c)	0.041	0.07	lifted code, cold (/Od)
+item	lifted 10173550 (live_hot_07.c)	0.040	0.07	lifted code, hot list (/O2)
+item	memmove (libvcruntime:memcpy.obj)	0.038	0.06	runtime helpers in lifted.dll
+item	lifted 10618570 (batch_f051.c)	0.036	0.06	lifted code, cold (/Od)
+item	lifted 103c1f20 (live_hot_28.c)	0.035	0.06	lifted code, hot list (/O2)
+item	lifted 1063f280 (batch_f053.c)	0.035	0.06	lifted code, cold (/Od)
+item	lifted 11364860 (batch_f180.c)	0.033	0.06	lifted code, cold (/Od)
+item	lifted 103d80a0 (batch_f032.c)	0.032	0.05	lifted code, cold (/Od)
+item	lifted 101b3e10 (batch_f012.c)	0.032	0.05	lifted code, cold (/Od)
+item	lifted 10638770 (live_hot_53.c)	0.028	0.05	lifted code, hot list (/O2)
+item	lifted 10637380 (live_hot_53.c)	0.027	0.05	lifted code, hot list (/O2)
+item	lifted 1061e840 (live_hot_52.c)	0.026	0.04	lifted code, hot list (/O2)
+item	lifted 103959c0 (batch_f029.c)	0.025	0.04	lifted code, cold (/Od)
+item	lifted 1034e430 (batch_f027.c)	0.024	0.04	lifted code, cold (/Od)
+item	lifted 101a2d50 (live_hot_09.c)	0.023	0.04	lifted code, hot list (/O2)
+item	lifted 10d98a70 (batch_f124.c)	0.023	0.04	lifted code, cold (/Od)
+item	lifted 113e1550 (live_hot_92.c)	0.022	0.04	lifted code, hot list (/O2)
+item	lifted 1135dc80 (live_hot_86.c)	0.020	0.03	lifted code, hot list (/O2)
+item	lifted 104ab350 (live_hot_43.c)	0.020	0.03	lifted code, hot list (/O2)
+item	lifted 1062c080 (live_hot_52.c)	0.019	0.03	lifted code, hot list (/O2)
+item	lifted 10337470 (live_hot_16.c)	0.019	0.03	lifted code, hot list (/O2)
+item	lifted 101b8850 (batch_f013.c)	0.017	0.03	lifted code, cold (/Od)
+item	lifted 1017ebd0 (batch_f011.c)	0.015	0.02	lifted code, cold (/Od)
+item	lifted 101aeea0 (live_hot_10.c)	0.014	0.02	lifted code, hot list (/O2)
+item	lifted 101f8940 (live_hot_12.c)	0.013	0.02	lifted code, hot list (/O2)
+item	lifted 1063fca0 (batch_f053.c)	0.011	0.02	lifted code, cold (/Od)
+item	lifted 10627d80 (batch_f052.c)	0.011	0.02	lifted code, cold (/Od)
+item	lifted 101ac0f0 (live_hot_09.c)	0.011	0.02	lifted code, hot list (/O2)
+item	lifted 105d14d0 (live_hot_50.c)	0.011	0.02	lifted code, hot list (/O2)
+item	lifted 11428630 (live_hot_96.c)	0.010	0.02	lifted code, hot list (/O2)
+item	lifted 11579290 (batch_f199.c)	0.010	0.02	lifted code, cold (/Od)
+item	lifted 102ea390 (batch_f023.c)	0.010	0.02	lifted code, cold (/Od)
+item	lifted 1043ddb0 (batch_f035.c)	0.009	0.01	lifted code, cold (/Od)
+item	lifted 105ca6e0 (batch_f049.c)	0.009	0.01	lifted code, cold (/Od)
+item	lifted 101890f0 (live_hot_07.c)	0.008	0.01	lifted code, hot list (/O2)
+item	ls_0f5bc0_x (batch.obj)+5e	0.007	0.01	runtime helpers in lifted.dll
+item	ls_0f5bdb_x (batch.obj)+66	0.007	0.01	runtime helpers in lifted.dll
+item	lifted 101b79d0 (live_hot_11.c)	0.005	0.01	lifted code, hot list (/O2)
+item	ls_0f5bc9_x (batch.obj)+66	0.004	0.01	runtime helpers in lifted.dll
+item	ls_0f5bc0_x (batch.obj)+b	0.004	0.01	runtime helpers in lifted.dll
+item	lifted 11571d50 (live_hot_120.c)	0.004	0.01	lifted code, hot list (/O2)
+item	lifted 10633770 (batch_f052.c)	0.004	0.01	lifted code, cold (/Od)
+item	lifted 11540f30 (live_hot_117.c)	0.004	0.01	lifted code, hot list (/O2)
+item	lift_w32 (live_rt.obj)+16	0.003	0.01	runtime helpers in lifted.dll
+item	lifted 114868b0 (live_hot_107.c)	0.003	0.00	lifted code, hot list (/O2)
+item	lifted 1063f3a0 (batch_f053.c)	0.002	0.00	lifted code, cold (/Od)
+item	lifted 101b7f90 (live_hot_11.c)	0.002	0.00	lifted code, hot list (/O2)
+item	lifted 102fece0 (live_hot_15.c)	0.002	0.00	lifted code, hot list (/O2)
+item	lifted 101b2aa0 (batch_f012.c)	0.002	0.00	lifted code, cold (/Od)
+item	lifted 11448aa0 (live_hot_99.c)	0.002	0.00	lifted code, hot list (/O2)
+item	lifted 10341220 (batch_f026.c)	0.001	0.00	lifted code, cold (/Od)
+item	ls_f30f59e4_x (batch.obj)	0.001	0.00	runtime helpers in lifted.dll
+item	lift_w32 (live_rt.obj)	0.001	0.00	runtime helpers in lifted.dll
+item	lifted 103eb530 (live_hot_31.c)	0.001	0.00	lifted code, hot list (/O2)
+item	lifted 10602e80 (batch_f050.c)	0.001	0.00	lifted code, cold (/Od)
+item	lifted 11435430 (live_hot_96.c)	0.001	0.00	lifted code, hot list (/O2)
+item	lifted 101b1340 (live_extra_05.c)	0.000	0.00	lifted code, cold (/Od)
 pool_item	NtWaitForMultipleObjects <- sh_WaitForSingleObject	185.858	315.88	used before a wait it was found blocked in (where is not seen)
 pool_item	lifted 113e1550 (live_hot_92.c)	47.187	80.20	lifted code, hot list (/O2)
 pool_item	lifted 11357e10 (live_hot_85.c)	26.150	44.44	lifted code, hot list (/O2)
@@ -258,6 +663,222 @@ pool_item	lifted 114b05b0 (live_hot_108.c)	0.247	0.42	lifted code, hot list (/O2
 pool_item	lifted 11515820 (live_hot_115.c)	0.235	0.40	lifted code, hot list (/O2)
 pool_item	lifted 114b1850 (live_hot_109.c)	0.232	0.40	lifted code, hot list (/O2)
 pool_item	lifted 10498e10 (batch_f038.c)	0.224	0.38	lifted code, cold (/Od)
+pool_item	lifted 102947b0 (batch_f021.c)	0.219	0.37	lifted code, cold (/Od)
+pool_item	lifted 10407790 (live_hot_34.c)	0.214	0.36	lifted code, hot list (/O2)
+pool_item	lifted 11380020 (live_hot_90.c)	0.213	0.36	lifted code, hot list (/O2)
+pool_item	lifted 1048ccf0 (live_hot_41.c)	0.206	0.35	lifted code, hot list (/O2)
+pool_item	native_frustum_pre (live_native.obj)	0.203	0.35	runtime helpers in lifted.dll
+pool_item	lift_add32 (live_rt.obj)	0.186	0.32	runtime helpers in lifted.dll
+pool_item	lx_d9f3 (batch.obj)+2	0.174	0.30	runtime helpers in lifted.dll
+pool_item	lift_push32 (live_rt.obj)	0.172	0.29	runtime helpers in lifted.dll
+pool_item	lifted 11368fd0 (batch_f180.c)	0.172	0.29	lifted code, cold (/Od)
+pool_item	ls_0f5bc0_x (batch.obj)+3	0.169	0.29	runtime helpers in lifted.dll
+pool_item	lifted 114b2370 (live_hot_109.c)	0.164	0.28	lifted code, hot list (/O2)
+pool_item	lifted 10458a70 (live_hot_37.c)	0.162	0.27	lifted code, hot list (/O2)
+pool_item	lifted 11481b50 (live_hot_105.c)	0.162	0.27	lifted code, hot list (/O2)
+pool_item	lifted 112badc0 (live_hot_76.c)	0.161	0.27	lifted code, hot list (/O2)
+pool_item	lifted 1137f700 (live_hot_90.c)	0.160	0.27	lifted code, hot list (/O2)
+pool_item	lifted 10d9a080 (live_hot_56.c)	0.159	0.27	lifted code, hot list (/O2)
+pool_item	lifted 115159a0 (live_hot_115.c)	0.158	0.27	lifted code, hot list (/O2)
+pool_item	ls_0f5bc0_x (batch.obj)+54	0.157	0.27	runtime helpers in lifted.dll
+pool_item	lift_imul32 (live_rt.obj)+36	0.148	0.25	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+2f	0.147	0.25	runtime helpers in lifted.dll
+pool_item	lifted 1018dd80 (live_hot_08.c)	0.144	0.24	lifted code, hot list (/O2)
+pool_item	lift_div32 (live_rt.obj)	0.143	0.24	runtime helpers in lifted.dll
+pool_item	native_pairs_run (live_native.obj)	0.138	0.23	runtime helpers in lifted.dll
+pool_item	sh_LeaveCriticalSection	0.136	0.23	import shims
+pool_item	lifted 11379dd0 (batch_f180.c)	0.132	0.22	lifted code, cold (/Od)
+pool_item	lifted 1048ccc0 (batch_f037.c)	0.132	0.22	lifted code, cold (/Od)
+pool_item	lifted 101f1c10 (batch_f015.c)	0.128	0.22	lifted code, cold (/Od)
+pool_item	live_lock_xadd32 (live_rt.obj)	0.127	0.22	runtime helpers in lifted.dll
+pool_item	lifted 10490280 (live_hot_41.c)	0.125	0.21	lifted code, hot list (/O2)
+pool_item	lift_imul32 (live_rt.obj)+68	0.119	0.20	runtime helpers in lifted.dll
+pool_item	lifted 10490390 (batch_f037.c)	0.116	0.20	lifted code, cold (/Od)
+pool_item	lifted 1015e3f0 (live_hot_07.c)	0.112	0.19	lifted code, hot list (/O2)
+pool_item	lift_imul32 (live_rt.obj)+1b	0.104	0.18	runtime helpers in lifted.dll
+pool_item	lifted 101b1280 (live_hot_10.c)	0.104	0.18	lifted code, hot list (/O2)
+pool_item	lifted 1156b2e0 (batch_f199.c)	0.102	0.17	lifted code, cold (/Od)
+pool_item	ls_0f5bc0_x (batch.obj)+4a	0.098	0.17	runtime helpers in lifted.dll
+pool_item	lifted 105f11e0 (live_hot_50.c)	0.098	0.17	lifted code, hot list (/O2)
+pool_item	lift_imul32 (live_rt.obj)+44	0.097	0.16	runtime helpers in lifted.dll
+pool_item	lifted 11516820 (live_hot_115.c)	0.096	0.16	lifted code, hot list (/O2)
+pool_item	lifted 112badd0 (live_hot_76.c)	0.095	0.16	lifted code, hot list (/O2)
+pool_item	ls_f3410f1000_x (batch.obj)+4c	0.095	0.16	runtime helpers in lifted.dll
+pool_item	lifted 1156acb0 (live_hot_119.c)	0.095	0.16	lifted code, hot list (/O2)
+pool_item	lifted 1044a5e0 (live_hot_36.c)	0.091	0.15	lifted code, hot list (/O2)
+pool_item	ls_0f5bc0_x (batch.obj)+37	0.085	0.15	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+7e	0.084	0.14	runtime helpers in lifted.dll
+pool_item	lifted 10ca7850 (batch_f115.c)	0.082	0.14	lifted code, cold (/Od)
+pool_item	lifted 1156fd00 (live_hot_120.c)	0.082	0.14	lifted code, hot list (/O2)
+pool_item	lifted 103a7ce0 (live_hot_26.c)	0.082	0.14	lifted code, hot list (/O2)
+pool_item	lifted 103a92f0 (live_hot_27.c)	0.081	0.14	lifted code, hot list (/O2)
+pool_item	ls_0f5bc0_x (batch.obj)+b	0.077	0.13	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+66	0.076	0.13	runtime helpers in lifted.dll
+pool_item	lx_d9fb (batch.obj)+2	0.076	0.13	runtime helpers in lifted.dll
+pool_item	lifted 1168cad5 (live_hot_136.c)	0.075	0.13	lifted code, hot list (/O2)
+pool_item	lifted 11386410 (live_hot_91.c)	0.075	0.13	lifted code, hot list (/O2)
+pool_item	lifted 114949e0 (live_hot_107.c)	0.074	0.13	lifted code, hot list (/O2)
+pool_item	lifted 1138ef50 (live_hot_91.c)	0.074	0.13	lifted code, hot list (/O2)
+pool_item	lifted 10312d50 (live_hot_15.c)	0.074	0.13	lifted code, hot list (/O2)
+pool_item	lifted 115a26c0 (batch_f200.c)	0.073	0.12	lifted code, cold (/Od)
+pool_item	lifted 100f2230 (batch_f005.c)	0.073	0.12	lifted code, cold (/Od)
+pool_item	lifted 100eaf40 (live_hot_00.c)	0.072	0.12	lifted code, hot list (/O2)
+pool_item	ls_0f5bc9_x (batch.obj)+3	0.072	0.12	runtime helpers in lifted.dll
+pool_item	lift_sub32 (live_rt.obj)	0.071	0.12	runtime helpers in lifted.dll
+pool_item	lifted 10371c60 (live_hot_23.c)	0.069	0.12	lifted code, hot list (/O2)
+pool_item	lifted 103eb8b0 (batch_f032.c)	0.068	0.12	lifted code, cold (/Od)
+pool_item	lifted 1021f1b0 (live_hot_12.c)	0.068	0.12	lifted code, hot list (/O2)
+pool_item	ls_0f5bc0_x (batch.obj)+47	0.067	0.11	runtime helpers in lifted.dll
+pool_item	lifted 1031dd60 (batch_f025.c)	0.066	0.11	lifted code, cold (/Od)
+pool_item	lift_w32 (live_rt.obj)+23	0.065	0.11	runtime helpers in lifted.dll
+pool_item	lifted 104503f0 (batch_f036.c)	0.064	0.11	lifted code, cold (/Od)
+pool_item	ls_0f5bdb_x (batch.obj)+47	0.064	0.11	runtime helpers in lifted.dll
+pool_item	lift_imul32 (live_rt.obj)+41	0.064	0.11	runtime helpers in lifted.dll
+pool_item	lifted 113f8620 (batch_f185.c)	0.064	0.11	lifted code, cold (/Od)
+pool_item	lift_logic8 (live_rt.obj)+7	0.063	0.11	runtime helpers in lifted.dll
+pool_item	lifted 1043d6f0 (batch_f035.c)	0.062	0.11	lifted code, cold (/Od)
+pool_item	lifted 102291c0 (batch_f017.c)	0.062	0.10	lifted code, cold (/Od)
+pool_item	_alloca_probe (LIBCMT:chkstk.obj)	0.061	0.10	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+59	0.061	0.10	runtime helpers in lifted.dll
+pool_item	lifted 1043ddb0 (batch_f035.c)	0.058	0.10	lifted code, cold (/Od)
+pool_item	lifted 103a1bd0 (batch_f030.c)	0.057	0.10	lifted code, cold (/Od)
+pool_item	lifted 116835d7 (batch_f209.c)	0.057	0.10	lifted code, cold (/Od)
+pool_item	lifted 113545d0 (batch_f179.c)	0.057	0.10	lifted code, cold (/Od)
+pool_item	lift_pop32 (live_rt.obj)	0.054	0.09	runtime helpers in lifted.dll
+pool_item	ls_660f5af0_x (batch.obj)	0.054	0.09	runtime helpers in lifted.dll
+pool_item	lift_w32 (live_rt.obj)+de	0.054	0.09	runtime helpers in lifted.dll
+pool_item	lift_dec32 (live_rt.obj)+10	0.054	0.09	runtime helpers in lifted.dll
+pool_item	lift_sub8 (live_rt.obj)	0.052	0.09	runtime helpers in lifted.dll
+pool_item	ls_0f5bdb_x (batch.obj)	0.051	0.09	runtime helpers in lifted.dll
+pool_item	lifted 1136b670 (live_hot_88.c)	0.050	0.08	lifted code, hot list (/O2)
+pool_item	sh_TlsGetValue	0.048	0.08	import shims
+pool_item	lift_imul32 (live_rt.obj)+47	0.048	0.08	runtime helpers in lifted.dll
+pool_item	lifted 104eaf70 (batch_f040.c)	0.047	0.08	lifted code, cold (/Od)
+pool_item	live_lock_xchg32 (live_rt.obj)	0.047	0.08	runtime helpers in lifted.dll
+pool_item	lifted 1149c720 (batch_f191.c)	0.046	0.08	lifted code, cold (/Od)
+pool_item	lx_d901 (batch.obj)+2	0.046	0.08	runtime helpers in lifted.dll
+pool_item	ls_0f5bdb_x (batch.obj)+6e	0.045	0.08	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+66	0.044	0.07	runtime helpers in lifted.dll
+pool_item	lifted 10385700 (live_hot_23.c)	0.044	0.07	lifted code, hot list (/O2)
+pool_item	lifted 1138fe30 (live_hot_91.c)	0.044	0.07	lifted code, hot list (/O2)
+pool_item	lift_bt_flags (live_rt.obj)+22	0.043	0.07	runtime helpers in lifted.dll
+pool_item	ls_f3410f5808_x (batch.obj)+90	0.042	0.07	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+6e	0.042	0.07	runtime helpers in lifted.dll
+pool_item	lift_w32 (live_rt.obj)+36	0.041	0.07	runtime helpers in lifted.dll
+pool_item	lifted 100fcc50 (live_hot_03.c)	0.040	0.07	lifted code, hot list (/O2)
+pool_item	ls_0f5bc9_x (batch.obj)+4f	0.040	0.07	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+1d	0.039	0.07	runtime helpers in lifted.dll
+pool_item	lifted 100fcc80 (live_hot_03.c)	0.039	0.07	lifted code, hot list (/O2)
+pool_item	lifted 1043d640 (batch_f035.c)	0.038	0.06	lifted code, cold (/Od)
+pool_item	lifted 11552750 (batch_f198.c)	0.038	0.06	lifted code, cold (/Od)
+pool_item	ls_0f5bc0_x (batch.obj)+76	0.038	0.06	runtime helpers in lifted.dll
+pool_item	lifted 10637380 (live_hot_53.c)	0.038	0.06	lifted code, hot list (/O2)
+pool_item	ls_f3410f1008_x (batch.obj)+56	0.037	0.06	runtime helpers in lifted.dll
+pool_item	lift_imul32 (live_rt.obj)+1e	0.036	0.06	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+47	0.036	0.06	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+1d	0.034	0.06	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+8e	0.033	0.06	runtime helpers in lifted.dll
+pool_item	lift_leave (live_rt.obj)	0.033	0.06	transfers: lift_leave and its longjmp
+pool_item	lift_bt_flags (live_rt.obj)	0.031	0.05	runtime helpers in lifted.dll
+pool_item	lifted 1017dc80 (live_hot_07.c)	0.031	0.05	lifted code, hot list (/O2)
+pool_item	lift_imul32 (live_rt.obj)+65	0.031	0.05	runtime helpers in lifted.dll
+pool_item	lifted 104901b0 (live_hot_41.c)	0.030	0.05	lifted code, hot list (/O2)
+pool_item	lifted 1021f1e0 (live_hot_12.c)	0.029	0.05	lifted code, hot list (/O2)
+pool_item	ls_f3410f1100_x (batch.obj)+4c	0.029	0.05	runtime helpers in lifted.dll
+pool_item	lift_imul32 (live_rt.obj)+6c	0.027	0.05	runtime helpers in lifted.dll
+pool_item	lifted 1038e720 (live_hot_25.c)	0.026	0.04	lifted code, hot list (/O2)
+pool_item	lift_imul32 (live_rt.obj)+7	0.026	0.04	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+6e	0.026	0.04	runtime helpers in lifted.dll
+pool_item	lifted 10356170 (live_hot_19.c)	0.026	0.04	lifted code, hot list (/O2)
+pool_item	NtDelayExecution <- run	0.025	0.04	used before a wait it was found blocked in (where is not seen)
+pool_item	lifted 1043fde0 (batch_f035.c)	0.025	0.04	lifted code, cold (/Od)
+pool_item	lifted 101617e0 (live_hot_07.c)	0.023	0.04	lifted code, hot list (/O2)
+pool_item	lifted 103eb530 (live_hot_31.c)	0.023	0.04	lifted code, hot list (/O2)
+pool_item	lifted 101eb270 (live_hot_12.c)	0.023	0.04	lifted code, hot list (/O2)
+pool_item	lifted 1021f210 (live_hot_12.c)	0.022	0.04	lifted code, hot list (/O2)
+pool_item	lifted 104d63d0 (batch_f040.c)	0.021	0.04	lifted code, cold (/Od)
+pool_item	ls_0f5bc0_x (batch.obj)+3f	0.021	0.04	runtime helpers in lifted.dll
+pool_item	lifted 10dbf440 (batch_f125.c)	0.021	0.04	lifted code, cold (/Od)
+pool_item	lift_imul32 (live_rt.obj)+4d	0.020	0.03	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)+5e	0.020	0.03	runtime helpers in lifted.dll
+pool_item	ls_0f5bc0_x (batch.obj)+18	0.020	0.03	runtime helpers in lifted.dll
+pool_item	lifted 103d08b0 (batch_f031.c)	0.018	0.03	lifted code, cold (/Od)
+pool_item	ls_0f5bdb_x (batch.obj)+66	0.018	0.03	runtime helpers in lifted.dll
+pool_item	lifted 1135c0a0 (batch_f179.c)	0.018	0.03	lifted code, cold (/Od)
+pool_item	sh_WaitForSingleObject	0.018	0.03	import shims
+pool_item	lift_imul32 (live_rt.obj)+f	0.018	0.03	runtime helpers in lifted.dll
+pool_item	lift_logic32 (live_rt.obj)+21	0.016	0.03	runtime helpers in lifted.dll
+pool_item	ls_0f5bc9_x (batch.obj)	0.014	0.02	runtime helpers in lifted.dll
+pool_item	lifted 115711b0 (batch_f199.c)	0.014	0.02	lifted code, cold (/Od)
+pool_item	lifted 101ac0f0 (live_hot_09.c)	0.014	0.02	lifted code, hot list (/O2)
+pool_item	lifted 101f8940 (live_hot_12.c)	0.013	0.02	lifted code, hot list (/O2)
+pool_item	ls_f30f58ed_x (batch.obj)+4b	0.013	0.02	runtime helpers in lifted.dll
+pool_item	lifted 1169b6ce (live_hot_138.c)	0.012	0.02	lifted code, hot list (/O2)
+pool_item	lifted 10356230 (live_hot_19.c)	0.012	0.02	lifted code, hot list (/O2)
+pool_item	lifted 1026ce40 (live_hot_13.c)	0.012	0.02	lifted code, hot list (/O2)
+pool_item	ls_660f5ac0_x (batch.obj)+5f	0.012	0.02	runtime helpers in lifted.dll
+pool_item	ls_0f5bdb_x (batch.obj)+54	0.012	0.02	runtime helpers in lifted.dll
+pool_item	ls_f3410f1100_x (batch.obj)	0.012	0.02	runtime helpers in lifted.dll
+pool_item	lift_w32 (live_rt.obj)	0.012	0.02	runtime helpers in lifted.dll
+pool_item	lift_w32 (live_rt.obj)+3a	0.011	0.02	runtime helpers in lifted.dll
+pool_item	lifted 103c5c30 (live_hot_29.c)	0.011	0.02	lifted code, hot list (/O2)
+pool_item	ls_f3410f1000_x (batch.obj)+70	0.011	0.02	runtime helpers in lifted.dll
+pool_item	lifted 101aeea0 (live_hot_10.c)	0.011	0.02	lifted code, hot list (/O2)
+pool_item	ls_f30f5ccc_x (batch.obj)+b	0.011	0.02	runtime helpers in lifted.dll
+pool_item	lifted 1169b048 (live_hot_138.c)	0.010	0.02	lifted code, hot list (/O2)
+pool_item	lifted 11356f60 (live_hot_85.c)	0.010	0.02	lifted code, hot list (/O2)
+pool_item	ls_f3410f1000_x (batch.obj)+b	0.009	0.02	runtime helpers in lifted.dll
+pool_item	lifted 10337600 (live_hot_16.c)	0.009	0.02	lifted code, hot list (/O2)
+pool_item	ls_f3410f5c00_x (batch.obj)	0.009	0.02	runtime helpers in lifted.dll
+pool_item	ls_f3410f1000_x (batch.obj)+2f	0.008	0.01	runtime helpers in lifted.dll
+pool_item	ls_660f5ac0_x (batch.obj)+3	0.008	0.01	runtime helpers in lifted.dll
+pool_item	lifted 1048c920 (batch_f037.c)	0.008	0.01	lifted code, cold (/Od)
+pool_item	lifted 1061f830 (live_hot_52.c)	0.008	0.01	lifted code, hot list (/O2)
+pool_item	lx_db19 (batch.obj)+2	0.007	0.01	runtime helpers in lifted.dll
+pool_item	ls_f3410f1000_x (batch.obj)+56	0.007	0.01	runtime helpers in lifted.dll
+pool_item	lifted 10337470 (live_hot_16.c)	0.007	0.01	lifted code, hot list (/O2)
+pool_item	ls_f30fe6c0_x (batch.obj)+5a	0.007	0.01	runtime helpers in lifted.dll
+pool_item	ls_0f28cb_x (batch.obj)	0.007	0.01	runtime helpers in lifted.dll
+pool_item	lifted 103a1cc0 (batch_f030.c)	0.007	0.01	lifted code, cold (/Od)
+pool_item	lifted 11578d00 (batch_f199.c)	0.006	0.01	lifted code, cold (/Od)
+pool_item	lx_d901 (batch.obj)	0.006	0.01	runtime helpers in lifted.dll
+pool_item	lifted 11579190 (batch_f199.c)	0.006	0.01	lifted code, cold (/Od)
+pool_item	lifted 100d6560 (batch_f004.c)	0.005	0.01	lifted code, cold (/Od)
+pool_item	lifted 11364860 (batch_f180.c)	0.005	0.01	lifted code, cold (/Od)
+pool_item	lift_imul32 (live_rt.obj)+21	0.005	0.01	runtime helpers in lifted.dll
+pool_item	ls_f3410f1000_x (batch.obj)+22	0.005	0.01	runtime helpers in lifted.dll
+pool_item	lifted 11578b20 (batch_f199.c)	0.005	0.01	lifted code, cold (/Od)
+pool_item	lx_d821 (batch.obj)	0.005	0.01	runtime helpers in lifted.dll
+pool_item	lifted 1134e580 (live_hot_84.c)	0.005	0.01	lifted code, hot list (/O2)
+pool_item	ls_f3410f1118_x (batch.obj)+b	0.005	0.01	runtime helpers in lifted.dll
+pool_item	lifted 1062c080 (live_hot_52.c)	0.005	0.01	lifted code, hot list (/O2)
+pool_item	lifted 10185a20 (batch_f011.c)	0.004	0.01	lifted code, cold (/Od)
+pool_item	lifted 101b0810 (live_hot_10.c)	0.004	0.01	lifted code, hot list (/O2)
+pool_item	lifted 101b1ae0 (live_hot_11.c)	0.004	0.01	lifted code, hot list (/O2)
+pool_item	lifted 1034e430 (batch_f027.c)	0.004	0.01	lifted code, cold (/Od)
+pool_item	lx_dd01 (batch.obj)+2	0.004	0.01	runtime helpers in lifted.dll
+pool_item	ls_66410f1300_x (batch.obj)+5b	0.004	0.01	runtime helpers in lifted.dll
+pool_item	lifted 101b7f90 (live_hot_11.c)	0.003	0.01	lifted code, hot list (/O2)
+pool_item	lifted 10100270 (batch_f006.c)	0.003	0.01	lifted code, cold (/Od)
+pool_item	lift_imul32 (live_rt.obj)+4a	0.003	0.00	runtime helpers in lifted.dll
+pool_item	lifted 1063fca0 (batch_f053.c)	0.003	0.00	lifted code, cold (/Od)
+pool_item	ls_410f1000_x (batch.obj)+4b	0.002	0.00	runtime helpers in lifted.dll
+pool_item	lifted 10372890 (live_hot_23.c)	0.002	0.00	lifted code, hot list (/O2)
+pool_item	ls_660f5ac0_x (batch.obj)	0.002	0.00	runtime helpers in lifted.dll
+pool_item	lx_9b (batch.obj)	0.002	0.00	runtime helpers in lifted.dll
+pool_item	lifted 1038a450 (live_hot_24.c)	0.002	0.00	lifted code, hot list (/O2)
+pool_item	lifted 114486f0 (live_hot_98.c)	0.002	0.00	lifted code, hot list (/O2)
+pool_item	ls_0f5bc9_x (batch.obj)+b	0.002	0.00	runtime helpers in lifted.dll
+pool_item	lifted 10173550 (live_hot_07.c)	0.002	0.00	lifted code, hot list (/O2)
+pool_item	lifted 11579290 (batch_f199.c)	0.002	0.00	lifted code, cold (/Od)
+pool_item	lift_logic32 (live_rt.obj)+42	0.001	0.00	runtime helpers in lifted.dll
+pool_item	lifted 102ea390 (batch_f023.c)	0.001	0.00	lifted code, cold (/Od)
+pool_item	lifted 1138eaa0 (live_hot_91.c)	0.001	0.00	lifted code, hot list (/O2)
+pool_item	lift_movs (live_rt.obj)	0.001	0.00	runtime helpers in lifted.dll
+pool_item	lift_r8 (live_rt.obj)	0.001	0.00	runtime helpers in lifted.dll
+pool_item	lifted 104049b0 (batch_f033.c)	0.001	0.00	lifted code, cold (/Od)
+pool_item	lifted 10602e80 (batch_f050.c)	0.001	0.00	lifted code, cold (/Od)
+pool_item	NtWaitForSingleObject <- sh_Sleep	0.000	0.00	used before a wait it was found blocked in (where is not seen)
 thread	def_2:29752	18.052	30.68	worker	guest thread 1169b4e1
 thread	def_1:13656	17.821	30.29	worker	guest thread 1169b4e1
 thread	def_1:30380	9.075	15.42	pool	guest thread 1169b4e1

@@ -22,9 +22,9 @@
       "verified_functions_fully_covered": 11436
     },
     "live_form": {
-      "same": 11669,
+      "same": 11667,
       "atomic": 147,
-      "hot": 11,
+      "hot": 13,
       "-": 0
     },
     "functions_by_seeds": {
@@ -39,38 +39,38 @@
   },
   "hot": {
     "list": "port/lifted_live/hot_functions.tsv",
-    "list_sha256": "6ec69e54c251e7fc9c0236c91258b04ab7b69eeb8ee1809532b9874b4635ac6d",
-    "functions": 937,
+    "list_sha256": "cf46264e508796230f93503be5c676d9d244df1d4374d0f6f0e956d947338689",
+    "functions": 1026,
     "status_counts": {
-      "verified": 937,
+      "verified": 1026,
       "mismatch": 0,
       "unsupported": 0,
       "uncomparable": 0,
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 14644,
-      "matched": 14644
+      "comparable": 16058,
+      "matched": 16058
     },
     "instructions": {
-      "total": 187093,
-      "covered_in_verified": 155393,
-      "verified_functions_fully_covered": 577
+      "total": 197605,
+      "covered_in_verified": 164141,
+      "verified_functions_fully_covered": 642
     },
     "form": {
-      "exact": 862,
+      "exact": 951,
       "no-atomic": 75,
       "-": 0
     },
     "functions_by_seeds": {
-      "16": 936,
+      "16": 1025,
       "64": 1
     },
-    "reach_what_their_od_row_reaches": 936,
+    "reach_what_their_od_row_reaches": 1025,
     "sources": {
-      "port/lifted_live/fast_inc/lift_rt.h": "9271ac8b67499a38c4ca9e31adc006f102a9d195656d75161de2e7f412ad7539",
+      "port/lifted_live/fast_inc/lift_rt.h": "260bbdf5402e3175648216bfed1cc99f4f8cf1c2a3203a990951bfc770d5778f",
       "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
-      "scripts/lift/live_ops.py": "427ce48f59601dab2b0aef599a13d05e894c89ceebcfc200e614336c1cd04ba4",
+      "scripts/lift/live_ops.py": "ebdf66eb6e22a045eaad2d496cce0ae5ebf81a0bf65e07d2a7e78542a23f2502",
       "LIVE_GEN_CFLAGS": "/nologo /std:c17 /TC /W0 /O2 /guard:cf- /GS- /bigobj"
     }
   },
@@ -91,15 +91,15 @@
   "files": {
     "live_extra_ledger.tsv": {
       "rows": 11827,
-      "sha256": "ffe4a1dcb03c3dfb8f8c0a7647d6f9805283d46ef1f39a9f8c568378597f3cdf"
+      "sha256": "63c0d74864cfb889f335a9eee4911b03f4ff0a8ab26d9c91c691f65a02eac131"
     },
     "live_extra_trials.tsv": {
       "rows": 3225,
       "sha256": "c6638c89d2da636313895cb7b40b32942351f9ca8b52e0218e34358dcf16b73a"
     },
     "live_hot_ledger.tsv": {
-      "rows": 937,
-      "sha256": "e2ae262d1e61ae93104a24c4d56eb31f77a82477b39e9281828a8d22a56f5c45"
+      "rows": 1026,
+      "sha256": "1cc7bb652e6153420e8d85764fe281137021ed0d3350daf43ce6c7e2590b9d1a"
     }
   }
 }

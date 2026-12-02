@@ -9,9 +9,10 @@ extra      the functions of port/lifted_live/extra_functions.tsv, which have no
            inventory row: verified like inventory functions (first trials, second
            round, extra trials, directed search).
 hot        the functions of port/lifted_live/hot_functions.tsv in the form the
-           live build compiles: lifted with live_ops.fast_sse() and built with
-           build_live.LIVE_GEN_CFLAGS (/O2) against port/lifted_live/fast_inc/lift_rt.h
-           and live_sse.h. Each runs the trials its ledger row stands on (its seeds
+           live build compiles: lifted with live_ops.fast_sse() and live_ops.linked()
+           and built with build_live.LIVE_GEN_CFLAGS (/O2) against
+           port/lifted_live/fast_inc/lift_rt.h (where linked()'s call-site markers are
+           empty: the trial form's transfers) and live_sse.h. Each runs the trials its ledger row stands on (its seeds
            and the trials listed for it); nothing is explored, because fast_inc's
            inline paths do not report to the exploration hooks.
 ledger     writes port/lifted/live_extra_ledger.tsv, live_extra_trials.tsv,
@@ -115,14 +116,15 @@ def hot_digest() -> str:
 
 
 def checked_form(meta):
-    """What the hot check compiles: the live build's lifting without live_ops.atomic() (see the module text)."""
-    with live_ops.fast_sse():
+    """What the hot check compiles: the live build's lifting without live_ops.atomic() (see the module text). Its call
+    sites carry live_ops.linked()'s macros, which fast_inc/lift_rt.h defines empty: the trial form's transfers."""
+    with live_ops.fast_sse(), live_ops.linked(meta.fn.addr):
         return lifter.lift_function(meta)
 
 
 def live_form(meta):
     """What build_live.write_extra compiles for a hot function."""
-    with live_ops.atomic(), live_ops.fast_sse():
+    with live_ops.atomic(), live_ops.fast_sse(), live_ops.linked(meta.fn.addr):
         return lifter.lift_function(meta)
 
 

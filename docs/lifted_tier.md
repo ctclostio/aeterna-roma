@@ -1003,7 +1003,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 937 (926 inventory, 33 of them in `atomic.tsv` and 3 the native stand-ins' fallbacks; 11 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 1026 (1013 inventory, 33 of them in `atomic.tsv` and 3 the native stand-ins' fallbacks; 13 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`, and 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)` |
 | native stand-ins (`live_ops.NATIVE`) | 3 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650` and `1018ce70` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` is admitted but off unless live.exe is given `--native-on 1156d710` (`live_main.c` `g_native_default_off`, `b03b7c2`) |
@@ -1221,6 +1221,49 @@ take. `lift_leave` itself stays for the stand-ins, the shims that transfer
 does not depend on (it loads the guest's x87 state and MXCSR from `c->fx`).
 In ticks 280-387 of the profiled Pydna replay before it (`battle_profile_hot2.tsv`),
 `lift_leave` and its jump took 0.7% of the main thread's processor time.
+
+Linked calls (lane q-worker, 2026-12-02). With every transfer a return to
+`run()`, a call between two lifted functions goes through the loop twice: to
+enter the callee (its checks, the transfer ring, `find_fn`, the entry count,
+the coverage pointer, an indirect call) and to come back to the caller's
+return address, which `find_fn` and the caller's `switch` find again. The
+worker's model tick makes about 37 guest instructions a transfer (def_2: 4.23e9
+transfers, 156.4e9 instructions), and of its 58.84 ms of processor time a tick
+5.85 went to `run`, `find_fn` and `guest_call` (`worker_profile.tsv`). A hot
+form's call sites now call their target themselves. `live_ops.linked()` adds
+`LIVE_CALL(target, next, L_next)` after `c->eip = target;` of a direct call that
+leaves the function, `LIVE_ICALL(next, L_next)` before an indirect call's
+`goto dispatch`, and `LIVE_JMP(target)` to a jump out of the function and to a
+call whose return address is not one of its instructions; a call inside the
+function, to an inline leaf or with a 16-bit operand size keeps its text.
+`fast_inc/lift_rt.h` defines the three empty, so `live_verify.py hot` checks
+the trial form's transfers (`scripts/test_live_link.py`: the linked text less
+the macros is the trial text, on a made-up function and on every 25th hot
+function). `live_only.h` makes them `live_link_call` and `live_link_icall`
+(`live_rt.c`): what `run()` does on entering a function (the function of the
+site's cached record, `find_fn` once a site or once a target for an indirect
+site; its coverage; its entry count), the call, and the caller's coverage put
+back. The site then goes on at `L_next` when the guest returned there
+(`c->eip == next`); otherwise it leaves as before and `run()` goes on at
+`c->eip` (an unwind, a call the callee left to the loop, a stop). The guest
+state is all in the context, so the same instructions run in the same order;
+the host stack holds more frames. No call is linked to a native stand-in (its
+record has no function: it leaves by `lift_leave`), to an address with no
+lifted code (imports, the sentinel), while a stop is pending or another thread
+ends the process, with less than 4 MB of host stack left (from the TEB's
+DeallocationStack, which live.exe checks against GetCurrentThreadStackLimits
+before it turns links on; the largest fixed frame in lifted.dll's unwind data is
+127 KB), with `live.exe --link 0`, or with `--trace`, `--profile-top` or a call
+record, which need every transfer to pass `run()`. A native stand-in's fallback
+form is lifted without `linked()`: it hands each call to the loop so that the
+stand-in, not the fallback, runs from the return. Linked transfers are not in
+`run()`'s transfer ring or its "control transfers" count (the Pydna replay:
+about 3.39e9 without, 0.46e9 to 0.60e9 with); their entries count in
+"functions executed". `check_live_rt.py` part `link` runs `live_link_call` and
+`live_link_icall` on made-up functions (records, cache, every reason not to
+link) and a chain of linked calls on a 1 MB thread stack with 256 KB of room
+(367 deep, stopped with 262,184 bytes left), with five mutants. `profile_live.py`
+counts `live_link_call` and `live_link_icall` as "transfers: linked calls".
 
 What a live run executed that no trial reached: `live.exe --cov-out <file>`
 (build_live.py's runs write `generated/lifted/live/live_cov.txt`) writes the
@@ -1814,6 +1857,56 @@ two things land on the worker:
    `0x103d1790` run less. The ticks logged are identical, so the model tick
    takes other paths on state the tick logs do not hold; which state is not
    established.
+
+Shortening W through the runner and the build (lane q-worker, stage
+dispatch-hot). Two changes: linked calls (above, under Live build) and the
+89 functions of the worker's attribution that ran cold made hot
+(`hot_list.py --worker`, the "worker model-tick additions" of
+`hot_functions.tsv`; all 89 have verified `/Od` rows; `worker_profile.tsv` now
+holds every row of the table). Three builds with pace_trace.py's probes, all
+live.exe `cef4789d` but the base (the committed `live_main.c` differs from that
+build's only in a line of the usage text): base (HEAD `67e7f15`: live.exe `6fd7cec3`,
+lifted.dll `f86d52bd`), linked only (lifted.dll `1ca57759`, 937 hot), linked
+and the additions (lifted.dll `fa54cec1`, 1026 hot; `--link 0` turns the links
+off in the same build). Pydna replays, each exclusive, interleaved, each 388 of
+388 ticks identical to `pydna_replay_ebbe18b_20261201_0152`; ticks 280-387. R
+is pop to the worker's end (the earliest the next tick can be taken), main is
+pop to the worker's start:
+
+| run | build | ticks/s | Presents/s | W, ms (p10-p90) | worker processor, ms | main, ms | R, ms | transfers through `run()` |
+|---|---|---|---|---|---|---|---|---|
+| qw_base_0 | base | 10.246 | 12.18 | 64.0 (61.6-71.2) | 62.0 | 8.7 | 72.8 | 3.39e9 |
+| qw_l1_1 | linked + additions | 10.281 | 12.12 | 54.4 (52.1-58.5) | 52.5 | 10.3 | 64.8 | 0.46e9 |
+| qw_l0_1 | additions, `--link 0` | 10.239 | 12.07 | 60.4 (57.9-64.3) | 58.2 | 10.7 | 71.6 | 3.39e9 |
+| qw_base_1 | base | 10.236 | 12.36 | 65.0 (62.0-69.9) | 62.8 | 8.4 | 73.5 | 3.40e9 |
+| qw_l0_2 | additions, `--link 0` | 10.280 | 11.83 | 60.8 (58.5-63.7) | 58.5 | 10.8 | 71.7 | 3.39e9 |
+| qw_l1_2 | linked + additions | 10.228 | 12.44 | 54.5 (51.9-58.1) | 52.1 | 10.2 | 64.8 | 0.60e9 |
+| qw_base_2 | base | 10.246 | 12.27 | 64.6 (62.1-69.5) | 62.3 | 8.5 | 73.3 | 3.40e9 |
+| qw_a_1 | linked only | 10.260 | 12.39 | 59.1 (56.6-64.3) | 57.7 | 10.3 | 69.5 | 0.54e9 |
+
+No cl.exe or link.exe at any run's start or end except qw_a_1's end (1); one
+was seen in a 5-second poll during qw_base_0, qw_l1_2, qw_base_2 and qw_a_1.
+W: 64.0-65.0 base, 59.1 linked only, 54.4-54.5 with both; the additions alone
+(with the markers' calls declining, `--link 0`) 60.4-60.8. R: 72.8-73.5 to
+64.8. Ticks stay at 10.2-10.3 a second and frames at one a tick (Presents
+11.8-12.4 a second, Present to Present 80-85 ms): the main loop's frames (81-83
+ms measured) are longer than R, so a shorter R does not show in frames yet.
+Ten ticks a second at 30 frames a second needs W at most about 25 ms, at 60
+about 8 ms (this stage's targets, with R = main + W); W is still 2.2 times the
+first.
+
+The main part grew in every build with the markers, links on or off, with or
+without the additions: the main thread's processor time from `decide`
+(`0x103072df`) to `dispatch` (`0x103073a0`) in `0x10307220` is 2.30-2.31 ms in
+the base runs and 4.17-4.45 ms in the others (wall 2.34-2.41 against
+4.35-4.62), the rest of main unchanged (pop to `decide` 5.8-6.1 ms). The
+callees there (`0x103074a0` and below) hold four of the additions, leaves of
+9-15 instructions that the main thread did not run in `battle_profile_hot2.tsv`
+(and qw_a_1, without them, has the 2 ms too). The eight shards with the largest
+hot functions compile to 1-4% larger objects with the markers than without and
+give the same C4883 (only `atomic_10465900`, in both forms). What costs the 2 ms is not established; a
+profiled window of the main thread from `decide` to `dispatch` in both builds
+would show it.
 
 ## Mutation audit
 

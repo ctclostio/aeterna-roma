@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -47,6 +48,28 @@ class SectionTests(unittest.TestCase):
         lines = hot_list.section([row(0x1156d710, 7, 9)], {0x1156d710: "207"}, ROOT / "p.tsv", 0.001, extra=True)
         self.assertEqual(lines, [hot_list.SECTION, "# from p.tsv by scripts/lift/hot_list.py --share 0.001 --extra: entry, "
                                  "n_insn, the main thread's cycles, all threads' cycles in its window", "0x1156d710\t207\t7\t9"])
+
+    def test_worker_table_rows(self) -> None:
+        # Lines in worker_profile.py's table layout (made-up numbers): function rows give own + helpers ms a model tick;
+        # a cold row's tier comes from its source file; the other tables are not function rows.
+        text = "\n".join([
+            "# worker_profile.py table: made up",
+            "function\t101b5d90\t1.000\t1.7\t1.7\t0.700\t0.200\t0.100\t0.000\tlifted code, hot list (/O2)\tlive_hot_12.c\tm",
+            "function\t100d6560\t0.500\t0.8\t2.5\t0.300\t0.150\t0.050\t0.000\tlifted code, cold (/Od)\tbatch_f004.c\tm",
+            "function\t101b1340\t0.010\t0.0\t2.5\t0.004\t0.002\t0.004\t0.000\tlifted code, cold (/Od)\tlive_extra_05.c\tm",
+            "pool_function\t11357e10\t9.000\t1.0\t1.0\t9.000\t0.000\t0.000\t0.000\tlifted code, cold (/Od)\tbatch_f180.c\tm",
+            "item\tlifted 100d6560 (batch_f004.c)\t0.300\t0.5\tlifted code, cold (/Od)",
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "worker_profile.tsv"
+            path.write_text(text + "\n", encoding="utf-8", newline="\n")
+            rows = hot_list.worker_rows(path)
+        self.assertEqual([(r["entry"], r["main"], r["all"], r["tier"]) for r in rows],
+                         [(0x101b5d90, 900, 900, "lifted code, hot list (/O2)"), (0x100d6560, 450, 450, hot_list.COLD),
+                          (0x101b1340, 6, 6, hot_list.COLD_EXTRA)])
+        lines = hot_list.section(rows[1:2], {0x100d6560: "59"}, ROOT / "w.tsv", 0.0, "# worker additions", worker=True)
+        self.assertEqual(lines[1], "# from w.tsv by scripts/lift/hot_list.py --worker --share 0: entry, n_insn, the worker's "
+                                   "processor microseconds a model tick in it (own and helpers), twice")
 
     def test_committed_list_parses_as_build_live_reads_it(self) -> None:
         lines = hot_list.HOT.read_text(encoding="ascii").splitlines()

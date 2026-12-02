@@ -23,6 +23,13 @@
  *        unmapped page faults at its address. live_env_access_fault through lift_mptr_env (an x87 environment
  *        image): the same on mapped pages, also outside the trial model's ranges, except that one straddling into
  *        an unmapped page faults at its last byte (lm_env_access_fault's rule).
+ * link   live_link_call / live_link_icall (live_only.h's linked calls) against what the dispatch loop does on entering
+ *        a function: made-up functions in place of lifted ones are called with their record's coverage and entry
+ *        count, the caller's coverage is back after them, a site keeps its target (an indirect one per target), and
+ *        nothing is called (nor looked up or counted) for a native stand-in, an address with no lifted code, a stop
+ *        pending, the process ending, links off, or less host stack left than the room; then a chain of linked
+ *        calls on a 1 MB thread stack stops linking with about the room left, and gs:[0x1478] is
+ *        GetCurrentThreadStackLimits' low limit on the main thread and on that thread.
  * leafs  each live_ops.INLINE_LEAFS snippet against the lifted callee entered through the call (return address
  *        pushed) and left through its ret, on the same registers, flags and memory: EAX..EDI, the flags image, the
  *        data pages and the stack at and above the final ESP, and that the callee returned to the pushed address.
@@ -651,6 +658,208 @@ static void test_fault(lift_ctx *c) {
            (unsigned long long)(g_failed - failed));
 }
 
+/* ---- link ------------------------------------------------------------------------------------------------------- */
+/* Made-up functions in place of lifted ones: each "returns" to EDX as a ret would to its return address, and leaves
+ * its mark in EAX. Index 2 is a native stand-in (fn NULL), index 3 calls itself through a linked call, 4 is the record
+ * for an address with no lifted code. */
+#define LINK_A 0x10001000u
+#define LINK_B 0x10002000u
+#define LINK_NATIVE 0x10003000u
+#define LINK_REC 0x10004000u
+#define LINK_NONE 4u
+#define LINK_RET 0x10009000u
+
+static uint8_t g_link_cov[LINK_NONE + 1u][8];
+static uint32_t g_link_entered[LINK_NONE + 1u];
+static uint32_t g_link_finds, g_link_depth, g_link_too_deep, g_link_room, g_link_target;
+static uintptr_t g_link_left;
+static const uint8_t *g_link_seen_cov;
+static volatile long g_link_stop, g_link_exit;
+static live_link_rec g_link_recs[LINK_NONE + 1u];
+
+static int link_find(uint32_t eip) {
+    ++g_link_finds;
+    switch (eip) {
+    case LINK_A: return 0;
+    case LINK_B: return 1;
+    case LINK_NATIVE: return 2;
+    case LINK_REC: return 3;
+    default: return -1;
+    }
+}
+
+static void link_fn_a(lift_ctx *c) {
+    g_link_seen_cov = c->cov;
+    c->r[LM_EAX] += 1u;
+    c->eip = c->r[LM_EDX];
+}
+
+static void link_fn_b(lift_ctx *c) {
+    g_link_seen_cov = c->cov;
+    c->r[LM_EAX] += 0x100u;
+    c->eip = c->r[LM_EDX];
+}
+
+/* Calls itself through a linked call, with 2 KB of its own on the host stack, until live_link_call declines; it stops
+ * by itself (a mismatch) before the stack has less than half the room left, so a wrong room check fails here instead
+ * of overflowing the stack. */
+static void link_fn_rec(lift_ctx *c) {
+    static volatile uint32_t site;
+    volatile uint8_t frame[2048];
+    ULONG_PTR lo = 0u, hi = 0u;
+    uintptr_t left;
+    frame[(c->r[LM_ECX] + g_link_depth) & 2047u] = 1u;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    left = (uintptr_t)_AddressOfReturnAddress() - lo;
+    ++g_link_depth;
+    if (left < g_link_room / 2u) {
+        g_link_too_deep = 1u;
+    } else if (!live_link_call(c, &site, LINK_REC)) {
+        g_link_left = left;
+    }
+    c->eip = c->r[LM_EDX] + frame[(c->r[LM_ECX] + g_link_depth) & 2047u] * 0u;
+}
+
+/* The TEB's DeallocationStack, which live_link_go reads, against GetCurrentThreadStackLimits' low limit. */
+static int link_teb_ok(void) {
+    ULONG_PTR lo = 0u, hi = 0u;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    return lo != 0u && (uintptr_t)__readgsqword(0x1478) == lo;
+}
+
+typedef struct link_depth_run {
+    lift_ctx *c;
+    int teb_ok;
+} link_depth_run;
+
+static DWORD WINAPI link_depth_thread(void *arg) {
+    link_depth_run *run = arg;
+    run->teb_ok = link_teb_ok();
+    run->c->eip = LINK_REC;
+    run->c->r[LM_EDX] = LINK_RET;
+    link_fn_rec(run->c);
+    return 0u;
+}
+
+/* One linked call: what live_link_call or live_link_icall returned, and the state the checks look at. */
+static int link_once(lift_ctx *c, volatile uint32_t *site, volatile uint64_t *isite, uint32_t target) {
+    g_link_target = target;
+    c->eip = target;
+    c->r[LM_EAX] = 0u;
+    c->r[LM_EDX] = LINK_RET;
+    c->cov = g_cov;
+    g_link_seen_cov = NULL;
+    return isite != NULL ? live_link_icall(c, isite) : live_link_call(c, site, target);
+}
+
+static void link_expect(lift_ctx *c, const char *what, int got, int linked, uint32_t eax, uint32_t fn) {
+    uint32_t target = g_link_target;
+    ++g_cases;
+    if (got != linked) {
+        fail("link: %s: live_link_call returned %d, expected %d", what, got, linked);
+    } else if (c->r[LM_EAX] != eax) {
+        fail("link: %s: eax %08x, expected %08x (the callee %s)", what, c->r[LM_EAX], eax, eax ? "ran" : "did not run");
+    } else if (c->eip != (linked ? LINK_RET : target) || c->cov != g_cov) {
+        fail("link: %s: eip %08x and coverage %s after the call", what, c->eip,
+             c->cov == g_cov ? "the caller's" : "not the caller's");
+    } else if (linked && g_link_seen_cov != g_link_cov[fn]) {
+        fail("link: %s: the callee ran with %s coverage", what, g_link_seen_cov == g_cov ? "the caller's" : "other");
+    }
+}
+
+static void test_link(lift_ctx *c) {
+    uint64_t failed = g_failed, before = g_cases;
+    volatile uint32_t site = 0u, site_native = 0u, site_none = 0u;
+    volatile uint64_t isite = 0u, isite_none = 0u;
+    uint32_t finds, entered;
+    link_depth_run run;
+    HANDLE thread;
+    static const lift_fn fns[LINK_NONE] = {link_fn_a, link_fn_b, NULL, link_fn_rec};
+    for (uint32_t k = 0u; k <= LINK_NONE; ++k) {
+        g_link_recs[k].fn = k < LINK_NONE ? fns[k] : NULL;
+        g_link_recs[k].cov = g_link_cov[k];
+        g_link_recs[k].entered = &g_link_entered[k];
+    }
+    live_link_set(g_link_recs, LINK_NONE, link_find, &g_link_stop, &g_link_exit, 0u, 1);
+
+    link_expect(c, "a direct call", link_once(c, &site, NULL, LINK_A), 1, 1u, 0u);
+    ++g_cases;
+    if (g_link_entered[0] != 1u || g_link_finds != 1u || site != 1u) {
+        fail("link: a direct call: entered %u times, %u lookups, site %u (expected 1, 1, 1)", g_link_entered[0],
+             g_link_finds, site);
+    }
+    link_expect(c, "the same site again", link_once(c, &site, NULL, LINK_A), 1, 1u, 0u);
+    ++g_cases;
+    if (g_link_entered[0] != 2u || g_link_finds != 1u) {
+        fail("link: the same site again: entered %u times, %u lookups (expected 2, 1: the site keeps its target)",
+             g_link_entered[0], g_link_finds);
+    }
+    link_expect(c, "a native stand-in", link_once(c, &site_native, NULL, LINK_NATIVE), 0, 0u, 2u);
+    link_expect(c, "no lifted code", link_once(c, &site_none, NULL, 0x7ffe0000u), 0, 0u, LINK_NONE);
+    ++g_cases;
+    if (g_link_entered[2] != 0u || g_link_entered[LINK_NONE] != 0u || site_none != LINK_NONE + 1u) {
+        fail("link: a native stand-in or no lifted code counted an entry (%u, %u) or the site holds %u",
+             g_link_entered[2], g_link_entered[LINK_NONE], site_none);
+    }
+
+    finds = g_link_finds;
+    entered = g_link_entered[1];
+    g_link_stop = 1;
+    link_expect(c, "a stop pending", link_once(c, &site, NULL, LINK_B), 0, 0u, 1u);
+    g_link_stop = 0;
+    g_link_exit = 1;
+    link_expect(c, "the process ending", link_once(c, &site, NULL, LINK_B), 0, 0u, 1u);
+    g_link_exit = 0;
+    live_link_set(g_link_recs, LINK_NONE, link_find, &g_link_stop, &g_link_exit, 0u, 0);
+    link_expect(c, "links off", link_once(c, &site, NULL, LINK_B), 0, 0u, 1u);
+    live_link_set(g_link_recs, LINK_NONE, link_find, &g_link_stop, &g_link_exit, 0xffffffffu, 1);
+    link_expect(c, "less host stack left than the room", link_once(c, &site, NULL, LINK_B), 0, 0u, 1u);
+    ++g_cases;
+    if (g_link_finds != finds || g_link_entered[1] != entered) {
+        fail("link: a declined call looked its target up or counted an entry");
+    }
+
+    live_link_set(g_link_recs, LINK_NONE, link_find, &g_link_stop, &g_link_exit, 0u, 1);
+    link_expect(c, "an indirect call", link_once(c, NULL, &isite, LINK_A), 1, 1u, 0u);
+    link_expect(c, "the same indirect site, another target", link_once(c, NULL, &isite, LINK_B), 1, 0x100u, 1u);
+    link_expect(c, "the same indirect site, the first target", link_once(c, NULL, &isite, LINK_A), 1, 1u, 0u);
+    finds = g_link_finds;
+    link_expect(c, "the same indirect site, the same target", link_once(c, NULL, &isite, LINK_A), 1, 1u, 0u);
+    ++g_cases;
+    if (g_link_finds != finds) {
+        fail("link: an indirect site looked up the target it holds");
+    }
+    link_expect(c, "an indirect call to no lifted code", link_once(c, NULL, &isite_none, 0x7ffe0000u), 0, 0u, LINK_NONE);
+
+    /* Depth: on a thread with a 1 MB stack and 256 KB of room, the chain links until about the room is left. */
+    g_link_room = 256u << 10;
+    g_link_depth = 0u;
+    live_link_set(g_link_recs, LINK_NONE, link_find, &g_link_stop, &g_link_exit, g_link_room, 1);
+    run.c = c;
+    run.teb_ok = 0;
+    thread = CreateThread(NULL, 1u << 20, link_depth_thread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (thread == NULL) {
+        fail("link: cannot start the depth thread");
+    } else {
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+        g_cases += 2u;
+        if (!link_teb_ok() || !run.teb_ok) {
+            fail("link: gs:[0x1478] is not GetCurrentThreadStackLimits' low limit (main thread %d, a 1 MB thread %d)",
+                 link_teb_ok(), run.teb_ok);
+        }
+        if (g_link_too_deep || g_link_depth < 64u || g_link_left + 8192u < g_link_room || g_link_left > g_link_room + 8192u) {
+            fail("link: a chain of linked calls on a 1 MB stack with %u bytes of room: %u deep, %s, %llu bytes left where "
+                 "it stopped", g_link_room, g_link_depth, g_link_too_deep ? "went past half the room" : "stopped by itself",
+                 (unsigned long long)g_link_left);
+        }
+    }
+    live_link_set(NULL, 0u, NULL, NULL, NULL, 0u, 0);
+    printf("link    live_link_call, live_link_icall: %llu cases, %llu mismatches; a 1 MB stack linked %u deep and "
+           "stopped with %llu bytes left (room %u)\n", (unsigned long long)(g_cases - before),
+           (unsigned long long)(g_failed - failed), g_link_depth, (unsigned long long)g_link_left, g_link_room);
+}
+
 /* ---- leafs ------------------------------------------------------------------------------------------------------ */
 
 #ifdef LIVE_RT_LEAFS
@@ -800,6 +1009,7 @@ int main(int argc, char **argv) {
     test_leave(c);
     test_stub(c);
     test_fault(c);
+    test_link(c);
 #ifdef LIVE_RT_LEAFS
     test_leafs(c, cases);
 #else

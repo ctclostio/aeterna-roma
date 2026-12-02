@@ -292,4 +292,11 @@ static __forceinline void live_fast_flags_unpack(lift_ctx *c, uint32_t ax) {
 #define lift_flags_pack(c) live_fast_flags_pack((c))
 #define lift_flags_unpack(c, ax) live_fast_flags_unpack((c), (ax))
 
+/* Call sites of a hot form (scripts/lift/live_ops.py, linked()): nothing here, so a hot form behaves as the trial form
+ * (live_verify.py hot compiles it so). port/lifted_live/live_only.h, forced into the live build's core objects only,
+ * makes them linked calls. */
+#define LIVE_CALL(target, next, label)
+#define LIVE_ICALL(next, label)
+#define LIVE_JMP(target)
+
 #endif /* ROME2_LIVE_FAST_LIFT_RT_H */

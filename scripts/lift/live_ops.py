@@ -326,6 +326,71 @@ def atomic():
                 ops.REGISTRY[mnem] = prev
 
 
+def _linked_call(plain):
+    """call: the trial form's text with a LIVE_CALL / LIVE_ICALL at the site, or LIVE_JMP when the return address is not
+    an instruction of the function. A call to an inline leaf, or one inside the function, stays as plain makes it."""
+    def handler(e, i):
+        target = i.ops[0] if i.ops else None
+        if target is None or i.opsize16 or (target.type == OP_IMM and (target.imm & 0xFFFFFFFF) in INLINE_LEAFS):
+            plain(e, i)
+            return
+        nxt = i.next
+        if target.type == OP_IMM:
+            t = target.imm & 0xFFFFFFFF
+            if t in e.starts:
+                plain(e, i)
+                return
+            site = f"LIVE_CALL(0x{t:08x}u, 0x{nxt:08x}u, L_{nxt:08x})" if nxt in e.starts else f"LIVE_JMP(0x{t:08x}u)"
+            e.line(f"lift_push32(c, 0x{nxt:08x}u);")
+            e.line(f"{{ c->eip = 0x{t:08x}u; {site} goto leave; }}")
+            e.fallthrough = False
+            return
+        if nxt not in e.starts:
+            plain(e, i)
+            return
+        # As ops/control.py's call: the target is read before the return address is pushed (call [esp+n], call esp).
+        e.decl(f"uint32_t t = {rd(i, target)};")
+        e.line(f"lift_push32(c, 0x{nxt:08x}u);")
+        e.line(f"c->eip = t; LIVE_ICALL(0x{nxt:08x}u, L_{nxt:08x}) goto dispatch;")
+        e.fallthrough = False
+    return handler
+
+
+def _linked_jmp(plain):
+    """jmp to a known address outside the function (a tail call): the trial form's text with a LIVE_JMP."""
+    def handler(e, i):
+        target = i.ops[0] if i.ops else None
+        if target is None or i.opsize16 or target.type != OP_IMM or (target.imm & 0xFFFFFFFF) in e.starts:
+            plain(e, i)
+            return
+        t = target.imm & 0xFFFFFFFF
+        e.line(f"{{ c->eip = 0x{t:08x}u; LIVE_JMP(0x{t:08x}u) goto leave; }}")
+        e.fallthrough = False
+    return handler
+
+
+@contextlib.contextmanager
+def linked(entry: int):
+    """While active, the call sites and the jumps out of the function lifted (a hot form: build_live.write_extra,
+    live_verify.py) carry LIVE_CALL, LIVE_ICALL or LIVE_JMP (port/lifted_live/live_only.h): empty in the trial form's
+    headers, linked calls in the live build. Not for a native stand-in's fallback (NATIVE), which hands each call back
+    to the dispatch loop so that the stand-in, not the fallback, runs from the call's return."""
+    if entry in NATIVE:
+        yield
+        return
+    saved = {mnem: ops.REGISTRY.get(mnem) for mnem in ("call", "jmp")}
+    ops.REGISTRY["call"] = _linked_call(saved["call"])
+    ops.REGISTRY["jmp"] = _linked_jmp(saved["jmp"])
+    try:
+        yield
+    finally:
+        for mnem, prev in saved.items():
+            if prev is None:
+                ops.REGISTRY.pop(mnem, None)
+            else:
+                ops.REGISTRY[mnem] = prev
+
+
 def scan(functions) -> tuple[list[int], list[str]]:
     """(entries of the functions that need live-only overrides, LOCK-prefixed instructions with no atomic form)."""
     image = load_image()
