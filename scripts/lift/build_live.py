@@ -251,6 +251,12 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
             name = f"{prefix}_{fn.addr:08x}"
         elif lifted.unsupported:
             bad.append(fn.addr)
+        if fn.addr in live_ops.NATIVE:
+            # A native stand-in hands calls to this form and is not returned to (live_native.c): the form leaves through
+            # lift_leave itself, called as (lift_leave)(c), which live_only.h's macro does not take.
+            if text.count(LEAVE) != 1:
+                raise toolchain.BuildError(f"atomic_{fn.addr:08x}: not one '{LEAVE!r}' to keep for live_native.c")
+            text = text.replace(LEAVE, LEAVE.replace("lift_leave(c)", "(lift_leave)(c)"))
         thunks.update(lifted.thunks)
         if fn.addr in probed:
             probe_code.append(text)
@@ -310,10 +316,16 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
 
 COLD_INC = (toolchain.RUNTIME_DIR, LIVE_DIR)  # a core object's /I directories, in cl's order
 HOT_INC = (FAST_INC, *COLD_INC)
+# Both compiles of compile_core, and only those (not LIVE_GEN_CFLAGS or toolchain.GENERATED_CFLAGS, which the ledgers
+# key): port/lifted_live/live_only.h, found through the /I path, makes a lifted function leave by return.
+LIVE_ONLY = "live_only.h"
+LIVE_ONLY_CFLAGS = [f"/FI{LIVE_ONLY}"]
+LEAVE = "\nleave:\n    lift_leave(c);\n"  # where every generated function leaves (lifter.py)
 
 
 def _core_cflags_stamp() -> str:
-    return f"hot={' '.join(LIVE_GEN_CFLAGS)}\ncold={' '.join(toolchain.GENERATED_CFLAGS)}\n"
+    return (f"hot={' '.join([*LIVE_GEN_CFLAGS, *LIVE_ONLY_CFLAGS])}\n"
+            f"cold={' '.join([*toolchain.GENERATED_CFLAGS, *LIVE_ONLY_CFLAGS])}\n")
 
 
 def compile_core(adopt_headers: bool = False) -> list[Path]:
@@ -327,7 +339,7 @@ def compile_core(adopt_headers: bool = False) -> list[Path]:
     cur_lines = dict(line.split("=", 1) for line in stamp.splitlines() if "=" in line)
     force_hot = old_lines.get("hot") != cur_lines.get("hot")
     force_cold = old_lines.get("cold") != cur_lines.get("cold")
-    deps = live_deps.Deps(CORE / ".live_deps.json")
+    deps = live_deps.Deps(CORE / ".live_deps.json", forced=(LIVE_ONLY,))
     deps.forget_missing(s.name for s in sources)
     include = lambda s: HOT_INC if s.name.startswith("live_hot_") else COLD_INC  # noqa: E731
     stale, for_headers, n_headers = [], collections.Counter(), 0
@@ -351,14 +363,14 @@ def compile_core(adopt_headers: bool = False) -> list[Path]:
         if stale_cold:
             mp = ["/MP"] if len(stale_cold) > 4 else []
             toolchain.run_tool(
-                ["cl", *toolchain.GENERATED_CFLAGS, *mp, "/c", *[f"/I{d}" for d in COLD_INC],
+                ["cl", *toolchain.GENERATED_CFLAGS, *LIVE_ONLY_CFLAGS, *mp, "/c", *[f"/I{d}" for d in COLD_INC],
                  *[s.name for s in stale_cold]],
                 cwd=CORE,
             )
         if stale_hot:
             mp = ["/MP"] if len(stale_hot) > 4 else []
             toolchain.run_tool(
-                ["cl", *LIVE_GEN_CFLAGS, *mp, "/c", *[f"/I{d}" for d in HOT_INC],
+                ["cl", *LIVE_GEN_CFLAGS, *LIVE_ONLY_CFLAGS, *mp, "/c", *[f"/I{d}" for d in HOT_INC],
                  *[s.name for s in stale_hot]],
                 cwd=CORE,
             )
@@ -589,14 +601,16 @@ def dump_threads(pid: int) -> None:
 
 
 def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None, exe: Path | None = None,
-             exclusive: bool = False) -> tuple[int, str, dict]:
+             exclusive: bool = False, behind: bool = False) -> tuple[int, str, dict]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
     window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads).
     Returns the exit code, the output and live.exe's compatibility layer when the run started (read in the slot, just
     before it) and when it ended: the value can appear while a run goes on, with the slot's mode (live_slot). An
     earlier run's stall_dump.txt is removed only once this run has the slot. exe: a copy of live.exe at another path
-    (--exe), OUT/live.exe by default. exclusive: the machine to this run alone (module text), else a shared slot."""
+    (--exe), OUT/live.exe by default. exclusive: the machine to this run alone (module text), else a shared slot.
+    behind (--behind): the original's foreground condition, run_log.behind, in place of allow_foreground; the returned
+    dict then has its line as "foreground"."""
     exe = OUT / "live.exe" if exe is None else Path(exe)
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait, exclusive=exclusive) as slot:
         layer = run_log.compat_layer(exe)
@@ -604,13 +618,17 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(run_log.launcher_line(exe, layer=layer), flush=True)
         before = run_log.desktop_modes()
         print(f"launcher: display mode before the run: {before}", flush=True)
+        foreground = None
         try:
             (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
-            code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                          "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
-                                         OUT / "last_run.txt",
-                                         started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
-                                         times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
+            with run_log.behind() if behind else contextlib.nullcontext() as foreground:
+                if foreground:
+                    print(foreground, flush=True)
+                code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
+                                              "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
+                                             OUT / "last_run.txt",
+                                             started=None if behind else lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
+                                             times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
         except run_log.Stalled as stalled:
             print(f"live.exe printed nothing for {stalled.seconds:.0f} s (--stall): it was ended", flush=True)
             code, out, err = 1, stalled.out, stalled.err
@@ -621,7 +639,8 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(f"launcher: the compatibility layer of {exe} changed during the run: {layer or 'none'} when it started, "
               f"{at_end or 'none'} when it ended (status.json records both)", flush=True)
     return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none",
-                             "display_mode_before": before, "display_mode_after": after, "live_slot": slot.mode}
+                             "display_mode_before": before, "display_mode_after": after, "live_slot": slot.mode,
+                             **({"foreground": foreground} if behind else {})}
 
 
 STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
@@ -734,6 +753,10 @@ def main(argv=None) -> int:
                     help="with --run --run-only: run this copy of live.exe, with the same lifted.dll beside it, instead of "
                          "generated/lifted/live/live.exe (a path of its own: Windows keeps compatibility layers by path); "
                          "the log and the status go to generated/lifted/live as for any run")
+    ap.add_argument("--behind", action="store_true",
+                    help="with --run: the original's foreground condition (run_log.behind): the right to take the foreground "
+                         "window is not passed to live.exe, and while this launcher may set it, LockSetForegroundWindow is held; "
+                         "give live.exe --front 0 too")
     ap.add_argument("--record", action="store_true",
                     help="with --run: also write port/lifted_live/status.json and keep the run's log (run_archive.py)")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
@@ -804,7 +827,8 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing, layer = 0, "", [], {}, None, {}
         for _ in range(args.max_rounds if args.run else 0):
-            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, args.exclusive or args.record)
+            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, args.exclusive or args.record,
+                                         **({"behind": True} if args.behind else {}))
             if not args.survey:
                 run = {**run_record(sys.argv[1:] if argv is None else list(argv)), "live_args": list(args.live_args), **layer}
             hit = MISSING_CODE.search(text)

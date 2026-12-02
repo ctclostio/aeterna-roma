@@ -12,6 +12,9 @@ address	what (scripts/lift/live_probes.py: every live build reports the first ex
 102224d8	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018ecd0 holds: the battle is over
 10222516	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018db90 or 0x1018ecd0 holds: the battle is over
 10753e83	0x107503c0 passes the BattleCompleted event (vtable 0x1179b094) to 0x10cb8880
+10985b48	0x10985a30 passes the GarrisonAttackedEvent event (vtable 0x117bd8c8) to 0x10cb8880
+107897fb	0x10789650 passes the PendingBattle event (vtable 0x1179dc18) to 0x10cb8880
+110e9f04	the pre-battle panel's button listener 0x110e9ea0 goes on past its button_attack test (0x100f28e0 at 0x110e9ef4 matched the name "button_attack", 0x1186d7d8): the battle is to be fought, not auto-resolved (button_autoresolve, 0x1186d7e8, is tested after it)
 106ba23e	0x106b9630 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880
 106bc068	0x106ba2e0 passes the NewCampaignStarted event (vtable 0x11792b5c) to 0x10cb8880
 106bc09b	0x106ba2e0 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880
@@ -23,3 +26,5 @@ address	what (scripts/lift/live_probes.py: every live build reports the first ex
 107e4301	0x107e15f0 passes the LoadingGame event (vtable 0x117a3e68) to 0x10cb8880
 10774150	the sync logger call (0x10c87f30, ecx 0x11f843f4) in 0x107740f0 with the label CAMPAIGN_MODEL::advance_turn_after_all_end_turn_phases_handled (push 0x1179e118) and LINE 0xc56
 111b2a4a	0x111b2a20 goes on past its 0x107aa0d0 test (call at 0x111b2a3a, je 0x111b2be8) to the end-turn warning dialog: the localised strings campaign_localised_strings_string_end_turn_warning_dialog_title (push 0x1187f278) and _message (push 0x1187f2b8), then "dialogue_box" (push 0x1186021c) passed to 0x110ca4f0
+111ce72d	0x111ce540 (the campaign Game Menu's component handler) goes on past its button_ok test (0x100f28e0 at 0x111ce5e1 matched "button_ok", 0x1185e014) with its panel in save mode (cmp [edi+0x3c], 6 at 0x111ce724; its branch for "button_save" (0x1186d3b4) sets 6 at 0x111ce5b5 and opens ui\Campaign UI\load-save_game through 0x112112e0): the save panel's OK, which calls 0x1129c8b0 (0x1129c8c0 reads the panel's input_name, 0x11879528)
+1125f65e	0x1125f440 (the component handler of the LoadGame UI callback: vtable 0x11890178, whose second slot it is, registered under the name "LoadGame" at 0x100be6d1) goes on past its button_load test (0x100f28e0 at 0x1125f652 matched "button_load", 0x1188647c): a load screen's Load button

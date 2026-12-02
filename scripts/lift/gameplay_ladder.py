@@ -2,7 +2,9 @@
 
     python scripts/lift/gameplay_ladder.py <run log> [<run log> ...]            each rung: REACHED in which log, or not
     python scripts/lift/gameplay_ladder.py <run log> [...] --record             and write port/lifted_live/gameplay_ladder.json
-    python scripts/lift/gameplay_ladder.py --check                              the record holds to its rules
+    python scripts/lift/gameplay_ladder.py --check                              the record holds to its rules, and the
+                                                                                README row is the one the record gives
+    python scripts/lift/gameplay_ladder.py --readme                             write the README row from the record
 
 It is a record of its own, beside the start-up ladder (scripts/lift/milestones.py, port/lifted_live/milestones.json),
 which it neither reads nor changes: that ladder ends at the battle's conflict phase and counts rungs compared with the
@@ -15,6 +17,9 @@ shim returned 0 there), and whose run record satisfies its run conditions:
     mode=M           the run's start-up mode was M (summary.json "mode")
     wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
                      (summary.json "profile_written")
+    from=FOLDER      the run started from a copy of another run's profile (battle_ticks.py --profile-from) whose
+                     folders named FOLDER held one file, and one only (summary.json "profile_from"): the save a
+                     load screen of that run could list
 A log whose run record shows a --survey run (--survey in summary.json's command or status.json's live_args) must also
 hold live.exe's report as far as its "imports called:" line: in such a run an import without a shim returns 0 and
 prints nothing, and live.exe lists those imports only in its report (port/lifted_live/live_main.c report(), between
@@ -30,7 +35,8 @@ run of 2026-12-01 had "...0MREACHED: guest address 11056dba, ...").
 runs, or --archive DIR) with its run record beside it, and writes for the rung its evidence lines, the archive folder's
 name, the log's SHA-256 and the build from the run record: live.exe's and lifted.dll's SHA-256, the source commit and
 whether tracked files differed from it, the mode, the switches and live.exe's arguments, the checkout's own paths cut
-to paths from the checkout. --record writes nothing when a rung's log has no run record naming its build and source
+to paths from the checkout. The checkout is the run's: the folder that holds the log's generated folder (another
+checkout's log, read where it lies, as an integrator does), else this one. --record writes nothing when a rung's log has no run record naming its build and source
 commit, or when the record it would write fails --check. A rung the committed record has and the logs given do not
 show stays as it is: a record never loses a rung. --only RUNG (repeatable) records only those rungs from the logs and
 leaves the others as the record has them: a rule can match a log that does not show what the rung says (a campaign
@@ -41,6 +47,13 @@ satisfy its rule in order (and its run conditions), it names its archive folder,
 commit, and the record holds no absolute path. When a rung's archive folder is on this machine, its log is read
 again: its SHA-256 must be the recorded one and the rung must be REACHED by it with the same evidence; a folder not on
 this machine is named in a note, not as a problem.
+
+The record is one row of the README status table, "Live gameplay record", under the start-up ladder's row: "N / M
+rungs" (rungs reached of all, no percentage: nothing is compared), the reached rungs by the start-up mode of the run
+that shows each, and the rungs not established (row). --record writes the row with the record, --readme writes it
+from the committed record, and --check fails while the README's row is not the one the record gives (as
+milestones.py --check does for its row); scripts/test_gameplay_ladder.py holds the row to the file, and
+scripts/gen_status_site.py reads both.
 """
 from __future__ import annotations
 
@@ -61,6 +74,9 @@ import run_archive  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = ROOT / "port" / "lifted_live" / "gameplay_ladder.json"
+README = ROOT / "README.md"
+ROW = re.compile(r"(?m)^\| Live gameplay record \|.*$")
+AFTER = re.compile(r"(?m)^\| Live x64 run milestones \|.*$")  # the row goes under the start-up ladder's (milestones.py)
 RUN_RECORDS = ("status.json", "summary.json")  # build_live.py --run's, battle_ticks.py run's: beside the log
 BUILD_KEYS = ("live_exe_sha256", "lifted_dll_sha256", "source_commit", "source_changed", "mode", "switches")
 ABSOLUTE = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\\s]")  # a drive path or a UNC path in a string
@@ -92,6 +108,8 @@ QUIT = (r"\[quit\] PostQuitMessage\(0\) called from [0-9a-f]{8} ",
 # person or Windows. Without one, the game's window is destroyed only by its own teardown: DestroyWindow at 0x100fd120
 # (in 0x100fd0e0, called from 0x100e0810 at 0x100e0fcb).
 CLOSES = (r"\[wm\] WM_CLOSE for the game's window ", r"\[input\] frame=\d+ msg=0x10 ")
+# The campaign rung's rule lines: a campaign world is created (WorldCreated), then its first tick runs.
+CAMPAIGN_WORLD = (probe(0x106BA23E, 0x106BC09B), probe(0x106C3A92))
 # (id, name, what it shows, rule lines in order, absent lines, run conditions)
 RUNGS = (
     # The banner alone is not the front end: a battle or battle_logger start-up mode logs it too and never loads a
@@ -121,8 +139,38 @@ RUNGS = (
     ("load", "load", "a campaign_load run loads its save (LoadingGame: probe 0x107e4301) and then the loaded world's "
      "first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no STOP", (probe(0x107E4301), probe(0x106C3A92)),
      (STOP,), ("mode=campaign_load",)),
+    # A campaign's battle: the probes of probes.tsv in the order the battle comes (cb runs of lane p-cbattle). The
+    # pending battle is 0x10789650's PendingBattle, the pre-battle panel's Attack 0x110e9f04 (auto-resolve is the
+    # listener's next test, so a battle past it is fought); the conflict probe is the battle rung's.
+    ("campaign_battle", "campaign battle", "a battle of a campaign is fought: the campaign's world is created and ticks "
+     "(as the campaign rung), a battle is pending in it (PendingBattle: probe 0x107897fb), the pre-battle panel's Attack "
+     "is taken, not auto-resolve (0x110e9f04), and the battle's conflict phase starts (0x1018583f), with no STOP",
+     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F)), (STOP,), ()),
+    # BattleCompleted is passed on only inside the campaign tick: 0x106c38f0 calls 0x1078d920, which alone calls
+    # 0x107503c0, the function of 0x10753e83 (scripts/test_live_probes.py), so its first hit after the battle is the
+    # campaign's tick running after that battle. The battle rungs' Complete probes are no rule here: the battle
+    # script's notifier 0x10222380 is not reached in this battle (cb4_battle, cb6_route: 102224d8=0 and 10222516=0, with
+    # phases C and D in the sync log, D after End Battle).
+    ("campaign_battle_return", "back on the campaign map", "after a campaign battle's conflict phase (as the rung "
+     "above) the campaign's tick runs again: it passes BattleCompleted on (0x10753e83, which only the campaign tick "
+     "0x106c38f0 reaches), with no STOP",
+     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F), probe(0x10753E83)), (STOP,), ()),
+    # The Game Menu's Save opens ui\Campaign UI\load-save_game in save mode; its OK reads the name typed into the
+    # panel's input_name and saves under it (port/lifted_live/probes.tsv, 111ce72d). An autosave passes no OK.
+    ("manual_save", "manual save", "the campaign Game Menu's save panel is confirmed with its OK (probe 0x111ce72d), the "
+     "game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a save_games folder of the "
+     "run's profile, with no STOP", (probe(0x111CE72D), probe(0x107E6DA0)), (STOP,), ("wrote=save_games",)),
+    # A front_end run loads no campaign unless one is chosen there: LoadingGame, WorldCreated and the first tick have
+    # no hit in the front-end sessions (m_fe_sess: 107e4301=0, 106bc09b=0, 106c3a92=0). A new campaign passes
+    # NewCampaignStarted (0x106bc068); a loaded save does not (t3_load).
+    ("manual_load", "manual load", "a front_end run that starts with one save in its profile takes a load screen's Load "
+     "button (probe 0x1125f65e), loads the save (LoadingGame: probe 0x107e4301) and the loaded world's first tick runs "
+     "(FirstTickAfterWorldCreated: 0x106c3a92), with no NewCampaignStarted (0x106bc068) and no STOP",
+     (probe(0x1125F65E), probe(0x107E4301), probe(0x106C3A92)), (STOP, probe(0x106BC068)),
+     ("mode=front_end", "from=save_games")),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
+FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")
 
 
 def sha256(path: Path) -> str:
@@ -160,6 +208,14 @@ def run_lines(run: dict | None, conditions: tuple[str, ...]) -> list[str] | None
             if hit is None:
                 return None
             found.append(f"summary.json: wrote {hit['path']} ({hit['bytes']} bytes, sha256 {hit['sha256']})")
+        elif key == "from":
+            start = (run or {}).get("profile_from") or {}
+            held = start.get(value) if isinstance(start.get(value), dict) else {}
+            if len(held) != 1 or not start.get("run"):
+                return None
+            (path, digest), = held.items()
+            found.append(f"summary.json: started from run {start['run']}'s profile, whose one file in {value} is {path} "
+                         f"(sha256 {digest})")
         else:
             return None
     return found
@@ -176,6 +232,12 @@ def run_record(log: Path) -> tuple[Path, dict] | None:
         if found.get("log_sha256") == digest:
             return log.parent / name, found
     return None
+
+
+def run_checkout(log: Path) -> Path:
+    """The checkout a log's run was made in: the folder that holds the log's generated folder, else this checkout."""
+    found = next((p.parent for p in Path(log).resolve().parents if p.name.lower() == "generated"), None)
+    return found if found is not None else ROOT
 
 
 def checkout_relative(value, root: Path | None = None):
@@ -226,7 +288,8 @@ def assess(logs: list[Path]) -> dict[str, dict]:
             lines = reached_by(text, found[1] if found else None, rule, absent, conditions)
             if lines is not None:
                 out[rung_id] = {"status": "REACHED", "evidence": lines, "log": log, "log_sha256": sha256(log),
-                                "run_record": found[0] if found else None, "build": build_of(found[1] if found else None)}
+                                "run_record": found[0] if found else None,
+                                "build": build_of(found[1] if found else None, run_checkout(log))}
                 break
     return out
 
@@ -259,9 +322,9 @@ def record(found: dict[str, dict], old: dict | None) -> dict:
         entry = {"id": rung_id, "name": name, "shows": shows, "rule": list(rule), "absent": list(absent), "run": list(conditions)}
         if rung_id in found:
             hit = found[rung_id]
-            log = Path(hit["log"])
+            log, home = Path(hit["log"]), run_checkout(Path(hit["log"]))
             entry.update(status="REACHED", evidence=hit["evidence"], archive=hit.get("archive"), log_sha256=hit["log_sha256"],
-                         log=log.resolve().relative_to(ROOT).as_posix() if log.resolve().is_relative_to(ROOT) else log.name,
+                         log=log.resolve().relative_to(home).as_posix() if log.resolve().is_relative_to(home) else log.name,
                          build=hit["build"], recorded=datetime.date.today().isoformat())
         elif rung_id in kept:
             entry.update({k: v for k, v in kept[rung_id].items() if k not in entry})
@@ -343,27 +406,88 @@ def ok_condition(condition: str, line: str) -> bool:
     key, _, value = condition.partition("=")
     if key == "mode":
         return line == f"summary.json: mode {value}"
+    if key == "from":
+        hit = FROM_LINE.match(line)
+        return hit is not None and hit.group(2) == value
     hit = WROTE_LINE.match(line)
     return key == "wrote" and hit is not None and value in PureWindowsPath(hit.group(1)).parts[:-1] and int(hit.group(2)) > 0
+
+
+def row(rec: dict) -> str:
+    """The README status table's row for a record (module text)."""
+    rungs = rec["rung"]
+    reached = [r for r in rungs if r.get("status") == "REACHED"]
+    modes: dict[str, list[str]] = {}
+    for r in reached:
+        mode = (r.get("build") or {}).get("mode")
+        modes.setdefault(f"`{mode}`" if mode else "mode not recorded", []).append(r["name"])
+    logs = len({r.get("archive") for r in reached})
+    by_mode = "; ".join(mode + ": " + ", ".join(names) for mode, names in modes.items())
+    rest = [r["name"] for r in rungs if r.get("status") != "REACHED"]
+    return (
+        f"| Live gameplay record | {len(reached)} / {len(rungs)} rungs | "
+        "What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside "
+        "the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies "
+        "its rule and the run record beside the log names the build and its source commit. "
+        + (f"Reached, by the start-up mode of the run that shows it: {by_mode} ({logs} run log{'' if logs == 1 else 's'}). "
+           if reached else "Reached: none. ")
+        + f"Not established: {', '.join(rest) if rest else 'none'}. "
+        "See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |"
+    )
+
+
+def with_row(text: str, rec: dict) -> str | None:
+    """README text with the record's row in place of the old one, or under the start-up ladder's row when it has none;
+    None when it has neither."""
+    new = row(rec)
+    if ROW.search(text):
+        return ROW.sub(lambda _: new, text, count=1)
+    under = AFTER.search(text)
+    return None if under is None else text[:under.end()] + "\n" + new + text[under.end():]
+
+
+def readme_problem(rec: dict, text: str) -> str | None:
+    """Why the README text's row is not the record's (None when it is)."""
+    found = ROW.search(text)
+    if found is None:
+        return "README.md has no 'Live gameplay record' row (python scripts/lift/gameplay_ladder.py --readme writes it)"
+    if found.group(0) != row(rec):
+        return ("README.md: the 'Live gameplay record' row is not the one port/lifted_live/gameplay_ladder.json gives "
+                "(python scripts/lift/gameplay_ladder.py --readme writes it)")
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("logs", nargs="*", type=Path)
     ap.add_argument("--record", action="store_true", help=f"write {RECORD.relative_to(ROOT)}")
-    ap.add_argument("--check", action="store_true", help="check the committed record against the rules")
+    ap.add_argument("--check", action="store_true",
+                    help="check the committed record against the rules, and the README row against the record")
+    ap.add_argument("--readme", action="store_true", help="write the README row from the committed record")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
                     help="the run archive: where --record keeps the logs and --check reads them again (default: %(default)s)")
     ap.add_argument("--only", action="append", choices=[r[0] for r in RUNGS], metavar="RUNG",
                     help="--record only this rung from the logs (repeatable); the others stay as the record has them")
     args = ap.parse_args(argv)
     if args.check:
-        problems, notes = check(json.loads(RECORD.read_text(encoding="utf-8")), args.archive)
+        rec = json.loads(RECORD.read_text(encoding="utf-8"))
+        problems, notes = check(rec, args.archive)
+        said = readme_problem(rec, README.read_text(encoding="utf-8"))
+        problems += [said] if said else []
         for line in [f"gameplay_ladder: {p}" for p in problems] + [f"gameplay_ladder: note: {n}" for n in notes]:
             print(line)
         return 1 if problems else 0
+    if args.readme:
+        text = README.read_text(encoding="utf-8")
+        new = with_row(text, json.loads(RECORD.read_text(encoding="utf-8")))
+        if new is None:
+            print("README.md has no 'Live gameplay record' row and no 'Live x64 run milestones' row to put it under")
+            return 1
+        README.write_text(new, encoding="utf-8", newline="\n")
+        print("README.md row " + ("updated" if new != text else "already current"))
+        return 0
     if not args.logs:
-        ap.error("give run logs, or --check")
+        ap.error("give run logs, --check or --readme")
     found = assess(args.logs)
     for rung_id, name, *_ in RUNGS:
         hit = found.get(rung_id)
@@ -377,6 +501,10 @@ def main(argv: list[str] | None = None) -> int:
         if unbuilt:
             print(f"not written: no run record beside {', '.join(unbuilt)} names the build and its source commit")
             return 1
+        text = README.read_text(encoding="utf-8")
+        if not (ROW.search(text) or AFTER.search(text)):
+            print("not written: README.md has no 'Live gameplay record' row and no 'Live x64 run milestones' row to put it under")
+            return 1
         old = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.is_file() else None
         keep(found, args.archive, sys.argv[1:] if argv is None else list(argv))
         rec = record(found, old)
@@ -385,8 +513,9 @@ def main(argv: list[str] | None = None) -> int:
             print("not written: " + "; ".join(problems))
             return 1
         RECORD.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        print(f"written {RECORD}: {rec['reached']} of {rec['rungs']} rungs reached; logs kept in {args.archive}: "
-              + ", ".join(sorted({h['archive'] for h in found.values()})))
+        README.write_text(with_row(text, rec), encoding="utf-8", newline="\n")
+        print(f"written {RECORD} and its README.md row: {rec['reached']} of {rec['rungs']} rungs reached; logs kept in "
+              f"{args.archive}: " + ", ".join(sorted({h['archive'] for h in found.values()})))
     return 0
 
 

@@ -177,7 +177,7 @@ class ImageTests(unittest.TestCase):
                 self.assertEqual((ins.mnemonic, ins.op_str), ("push", f"0x{m.group(2)}"), key)
                 self.assertEqual(text(int(m.group(2), 16)), m.group(1).encode(), key)
                 phases += 1
-        self.assertEqual((events, phases), (15, 3))
+        self.assertEqual((events, phases), (17, 3))
         quit_test = {ins.address: ins for ins in meta.build_meta(functions[0x11049B70]).insns}
         self.assertEqual(quit_test[0x11049C1F].op_str, "0x11860068")
         self.assertEqual(text(0x11860068), b"button_quit")
@@ -190,6 +190,51 @@ class ImageTests(unittest.TestCase):
         self.assertEqual([text(int(dialog[a].op_str.split(", ")[1], 16)) for a in (0x112111A8, 0x112111B2, 0x112111B7)],
                          [b"quit_warning", b"quit_battle", b"quit_game_main"])
         self.assertEqual(text(0x1186022C), b"ui\\Common UI\\dialogue_box")
+
+    def test_the_campaign_battle_probes_are_what_probes_tsv_says(self) -> None:
+        """The pre-battle panel's Attack row: the instruction after 0x110e9ea0's button_attack test, which comes before its
+        button_autoresolve test. BattleCompleted (0x10753e83) is passed on inside the campaign tick only: 0x107503c0 is
+        reached by two direct calls in 0x1078d920 and 0x1078d920 by one in the tick 0x106c38f0 (gameplay_identity.md,
+        step 3), with no other call, jump or stored pointer to either in the image."""
+        image = load_image()
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        self.assertIn("110e9f04", rows)
+        listener = meta.build_meta(functions[0x110E9EA0]).insns
+        at = {ins.address: ins for ins in listener}
+        self.assertEqual([(at[a].mnemonic, at[a].op_str) for a in (0x110E9EEE, 0x110E9EF4, 0x110E9EFE)],
+                         [("push", "0x1186d7d8"), ("call", "0x100f28e0"), ("je", "0x110e9f9a")])
+        self.assertEqual(listener[listener.index(at[0x110E9EFE]) + 1].address, 0x110E9F04)
+        self.assertEqual((at[0x110E9F9F].op_str, at[0x110E9FA5].op_str), ("0x1186d7e8", "0x100f28e0"))
+        self.assertEqual((text(0x1186D7D8), text(0x1186D7E8)), (b"button_attack", b"button_autoresolve"))
+        for addr in ("0x110e9ea0", "0x110e9ef4", "0x1186d7d8", "0x1186d7e8"):
+            self.assertIn(addr, rows["110e9f04"])
+
+        def reached_from(target: int) -> list[int]:
+            """Every rel32 call, jump or conditional jump to target, every rel8 jump to it, and every dword equal to it."""
+            out = []
+            for o in range(len(image) - 6):
+                op = image[o]
+                if op in (0xE8, 0xE9) and (IMAGE_BASE + o + 5 + struct.unpack_from("<i", image, o + 1)[0]) & 0xFFFFFFFF == target:
+                    out.append(IMAGE_BASE + o)
+                elif op == 0x0F and 0x80 <= image[o + 1] <= 0x8F and \
+                        (IMAGE_BASE + o + 6 + struct.unpack_from("<i", image, o + 2)[0]) & 0xFFFFFFFF == target:
+                    out.append(IMAGE_BASE + o)
+            for o in range(max(0, target - IMAGE_BASE - 130), target - IMAGE_BASE + 130):
+                if (image[o] == 0xEB or 0x70 <= image[o] <= 0x7F) and IMAGE_BASE + o + 2 + struct.unpack_from("<b", image, o + 1)[0] == target:
+                    out.append(IMAGE_BASE + o)
+            out += [IMAGE_BASE + m.start() for m in re.finditer(re.escape(struct.pack("<I", target)), image)]
+            return sorted(out)
+
+        self.assertEqual(reached_from(0x107503C0), [0x1078E345, 0x1078E8A4])
+        self.assertEqual(reached_from(0x1078D920), [0x106C3A2A])
+        tick = {ins.address: ins for ins in meta.build_meta(functions[0x106C38F0]).insns}
+        self.assertEqual((tick[0x106C3A2A].mnemonic, tick[0x106C3A2A].op_str), ("call", "0x1078d920"))
+        inner = {ins.address: ins for ins in meta.build_meta(functions[0x1078D920]).insns}
+        for site in (0x1078E345, 0x1078E8A4):
+            self.assertEqual((inner[site].mnemonic, inner[site].op_str), ("call", "0x107503c0"))
+        self.assertEqual([f.addr for f in live_probes.holders([0x10753E83], list(functions.values()))], [0x107503C0])
 
     SYNC_ROW = re.compile(r"^the sync logger call \(0x10c87f30, ecx 0x11f843f4\) in 0x([0-9a-f]{8}) with the label (\S+) "
                           r"\(push 0x([0-9a-f]{8})\) and LINE 0x([0-9a-f]+)$")
@@ -225,6 +270,44 @@ class ImageTests(unittest.TestCase):
             self.assertIn(addr, pushed, f"{addr:08x}")
             self.assertEqual(text(addr), want)
             self.assertIn(f"push 0x{addr:08x}", rows["111b2a4a"])
+
+    def test_the_save_and_load_button_probes_are_what_probes_tsv_says(self) -> None:
+        """111ce72d: in the campaign Game Menu's handler 0x111ce540, button_save sets the mode 6 and opens the load-save
+        panel; the probe is the instruction after the button_ok test and the mode-6 test, before the call that reads
+        the panel's input_name. 1125f65e: the instruction after 0x1125f440's button_load test; 0x1125f440 is the second
+        slot of the vtable that 0x100be6d0 registers under the name LoadGame."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        menu = at(0x111CE540)
+        self.assertEqual([menu[a] for a in (0x111CE5A0, 0x111CE5A6, 0x111CE5B5, 0x111CE5C0)],
+                         [("push", "0x1186d3b4"), ("call", "0x100f28e0"), ("mov", "dword ptr [edi + 0x3c], 6"), ("call", "0x112112e0")])
+        self.assertEqual([menu[a] for a in (0x111CE5DB, 0x111CE5E1, 0x111CE5EB, 0x111CE5F1, 0x111CE5F4, 0x111CE724, 0x111CE727)],
+                         [("push", "0x1185e014"), ("call", "0x100f28e0"), ("je", "0x111ce74d"), ("mov", "eax, dword ptr [edi + 0x3c]"),
+                          ("cmp", "eax, 7"), ("cmp", "eax, 6"), ("jne", "0x111ce831")])
+        self.assertEqual((menu[0x111CE72D], menu[0x111CE736]), (("mov", "ecx, dword ptr [edi + 0x64]"), ("call", "0x1129c8b0")))
+        self.assertEqual([text(a) for a in (0x1186D3B4, 0x1185E014)], [b"button_save", b"button_ok"])
+        self.assertIn(("push", "0x11887644"), at(0x112112E0).values())
+        self.assertEqual(text(0x11887644), b"ui\\Campaign UI\\load-save_game")
+        self.assertIn(("push", "0x11879528"), at(0x1129C8C0).values())
+        self.assertEqual(text(0x11879528), b"input_name")
+        for addr in (0x1186D3B4, 0x1185E014, 0x111CE5B5, 0x111CE724, 0x112112E0, 0x1129C8B0, 0x11879528):
+            self.assertIn(f"0x{addr:08x}", rows["111ce72d"])
+        load = at(0x1125F440)
+        self.assertEqual([load[a] for a in (0x1125F64C, 0x1125F652, 0x1125F65C)],
+                         [("push", "0x1188647c"), ("call", "0x100f28e0"), ("je", "0x1125f6c0")])
+        self.assertIn(0x1125F65E, load)
+        self.assertEqual(text(0x1188647C), b"button_load")
+        self.assertEqual(dword(0x11890178 + 4), 0x1125F440)
+        register = at(0x100BE6D0)
+        self.assertEqual(register[0x100BE6D1], ("push", "0x118907a4"))
+        self.assertEqual(text(0x118907A4), b"LoadGame")
+        self.assertIn(("mov", "dword ptr [0x1202f4dc], 0x11890178"), register.values())
+        for addr in (0x11890178, 0x100BE6D1, 0x1125F652, 0x1188647C):
+            self.assertIn(f"0x{addr:08x}", rows["1125f65e"])
 
 
 if __name__ == "__main__":

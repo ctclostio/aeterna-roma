@@ -12,6 +12,8 @@
  * (a driver's clean stop from outside, stop_file_thread). The instruction budget (--max-insns, 0 for none) ends it
  * with a STOP line and exit code 1. --import-times F times every import call from the F-th Present on and adds that
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
+ * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
+ * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -128,6 +130,7 @@ static uint64_t g_max_frames = 0ull;
 static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
+static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -213,12 +216,17 @@ static void display_start(void) {
     display_modes(g_display_at_start, sizeof g_display_at_start);
 }
 
+/* --screenshots "F:PATH;onK+F:PATH;...": the frame presented as F, or F frames after the line of --input's K-th on:
+ * entry came (the frame its events count from, g_inp.start[K]); the frame numbers of a run's loading screens vary
+ * from run to run, those after a line of the game do not as much. */
 typedef struct shot_req {
     uint64_t frame;
+    uint32_t group; /* 0: frame counts from the start; K: from the K-th on: entry */
     char path[MAX_PATH];
     int taken;
 } shot_req;
-static shot_req g_shots[16];
+#define SHOTS_MAX 48u
+static shot_req g_shots[SHOTS_MAX];
 static uint32_t g_shot_n = 0u;
 static char g_exe_path[MAX_PATH]; /* --mirror: the executable path the guest sees */
 static uint32_t g_stack_top = 0x70000000u, g_entry_esp; /* --mirror: the original's stack, and ESP at its DLL entry */
@@ -5303,7 +5311,9 @@ static int run(uint32_t ceil) {
                     }
                 }
                 for (uint32_t si = 0u; si < g_shot_n; ++si) {
-                    if (!g_shots[si].taken && g_shots[si].frame == next_frame) {
+                    const uint32_t k = g_shots[si].group;
+                    if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
+                                               : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
                         g_shots[si].taken = 1;
                         capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
                     }
@@ -5416,8 +5426,15 @@ static int run(uint32_t ceil) {
         ++g_entered[fn];
         c->cov = g_cov + g_cov_off[fn];
         g_core->fns[fn].fn(c);
-        stop("lifted function %08x returned to the dispatcher", g_core->fns[fn].entry);
-        goto done;
+        /* A lifted function leaves by returning (live_only.h), and the loop goes on at c->eip. A native stand-in, a
+         * shim and the levels of guest_call still leave through lift_leave, to the setjmp above. */
+        if (g_profile_top != 0u) {
+            uint64_t delta = c->steps - last_steps;
+            if (delta != 0ull) {
+                _InterlockedExchangeAdd64(&g_fn_steps[fn], (LONG64)delta);
+            }
+            last_fn = -1;
+        }
     }
 done:
     g_level = level.outer;
@@ -6228,6 +6245,13 @@ static void report(int stopped) {
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
     }
+    if (g_d3d11_check) {
+        uint64_t k[D3D11_BRIDGE_CHECK_STATS];
+        d3d11_bridge_check_stats(k);
+        printf("d3d11 checked Unmaps:         %llu compared (%llu bytes), %llu with bytes that differ (%llu bytes), %llu not compared\n",
+               (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
+               (unsigned long long)k[4]);
+    }
     {
         uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3], pr[8];
         int k;
@@ -6361,8 +6385,16 @@ static void parse_shots_spec(const char *spec) {
     for (tok = strtok_s(buf, ";", &ctx); tok != NULL; tok = strtok_s(NULL, ";", &ctx)) {
         char *colon = strchr(tok, ':');
         if (colon == NULL) die("bad --screenshots entry");
-        if (g_shot_n >= 16u) die("too many --screenshots entries");
+        if (g_shot_n >= SHOTS_MAX) die("too many --screenshots entries");
         *colon = '\0';
+        g_shots[g_shot_n].group = 0u;
+        if (strncmp(tok, "on", 2u) == 0) {
+            char *plus;
+            g_shots[g_shot_n].group = (uint32_t)strtoul(tok + 2, &plus, 10);
+            if (*plus != '+' || g_shots[g_shot_n].group == 0u || g_shots[g_shot_n].group > INP_TRIGGERS)
+                die("bad --screenshots entry (onK+F: K an on: entry of --input, from 1)");
+            tok = plus + 1;
+        }
         g_shots[g_shot_n].frame = strtoull(tok, NULL, 0);
         GetFullPathNameA(colon + 1, sizeof g_shots[g_shot_n].path, g_shots[g_shot_n].path, NULL);
         g_shots[g_shot_n].taken = 0;
@@ -6447,6 +6479,9 @@ int main(int argc, char **argv) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
             g_window_from = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--d3d11-check-unmaps") == 0) {
+            g_d3d11_check = atoi(argv[i + 1]) != 0;
+            d3d11_bridge_check_unmaps(g_d3d11_check);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {

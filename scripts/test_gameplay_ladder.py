@@ -59,6 +59,9 @@ REPORT_HEAD = "static imports with a shim:   379 of 615\n"
 REPORT_END = "imports called: RegOpenKeyExA=9\n"
 SURVEY_ARGS = ["--stop-after", "107b34ba+60", "--survey", "stack_bytes.tsv"]
 STALLED = "no output and no new tick for 900 s"  # battle_ticks.py's --stall kill
+# A status table in the README's form: the record's row goes under the start-up ladder's.
+README_TABLE = ("| Axis | Current state | What it means |\n| --- | ---: | --- |\n| Live x64 run milestones | 2 / 9 rungs (22.2%) | x |\n"
+                "| Playable/game-equivalent reconstruction | <1% (planning estimate) | y |\n")
 
 
 def hit(addr: int) -> str:
@@ -204,6 +207,74 @@ class RuleTests(unittest.TestCase):
         summary(log, mode="campaign_load")
         self.assertNotIn("load", gameplay_ladder.assess([log]), "the first tick before the load")
 
+    def test_a_campaign_battle_and_the_return(self) -> None:
+        world = hit(0x106BC09B) + hit(0x106C3A92)
+        fought = world + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F)
+        found = gameplay_ladder.assess([self.log("a.txt", fought + hit(0x10753E83))])
+        self.assertEqual(found["campaign_battle"]["evidence"], fought.splitlines())
+        self.assertEqual(found["campaign_battle_return"]["evidence"], (fought + hit(0x10753E83)).splitlines())
+        self.assertNotIn("battle_end", found, "a campaign battle's end is not the battle script's Complete")
+        self.assertEqual(sorted(gameplay_ladder.assess([self.log("b.txt", fought)])),
+                         ["battle", "campaign", "campaign_battle"], "no BattleCompleted: not back")
+        for name, text, why in (
+                ("c.txt", hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F), "no campaign world"),
+                ("d.txt", world + hit(0x110E9F04) + hit(0x1018583F), "no pending battle"),
+                ("e.txt", world + hit(0x107897FB) + hit(0x1018583F), "the panel's Attack not taken (auto-resolve or none)"),
+                ("f.txt", world + hit(0x107897FB) + hit(0x1018583F) + hit(0x110E9F04), "the conflict before the Attack"),
+                ("g.txt", fought + "STOP: unimplemented import\n", "a STOP")):
+            self.assertNotIn("campaign_battle", gameplay_ladder.assess([self.log(name, text)]), why)
+        for name, text, why in (
+                ("h.txt", world + hit(0x10753E83) + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F),
+                 "BattleCompleted before this battle"),
+                ("i.txt", world + hit(0x107897FB) + hit(0x110E9F04) + hit(0x10753E83) + hit(0x1018583F),
+                 "BattleCompleted before the conflict"),
+                ("j.txt", fought + hit(0x10753E83) + "STOP: unimplemented import\n", "a STOP")):
+            self.assertNotIn("campaign_battle_return", gameplay_ladder.assess([self.log(name, text)]), why)
+
+    def test_the_manual_save_needs_the_panel_s_ok_and_its_file(self) -> None:
+        log = self.log("ms/run.txt", hit(0x111CE72D) + hit(0x107E6DA0))
+        written = {"path": "The Creative Assembly/Rome2/save_games/named.save", "bytes": 120, "sha256": "a" * 64, "new": True}
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertEqual(gameplay_ladder.assess([log])["manual_save"]["evidence"],
+                         [hit(0x111CE72D).rstrip("\n"), hit(0x107E6DA0).rstrip("\n"),
+                          f"summary.json: wrote {written['path']} (120 bytes, sha256 {'a' * 64})"])
+        self.assertIn("save", gameplay_ladder.assess([log]))
+        log.write_text(hit(0x107E6DA0), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "an autosave: no OK of the save panel")
+        log.write_text(hit(0x107E6DA0) + hit(0x111CE72D), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "the save before the OK")
+        log.write_text(hit(0x111CE72D) + hit(0x107E6DA0), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "no file written")
+
+    def test_the_manual_load_needs_a_front_end_run_from_one_save(self) -> None:
+        text = hit(0x1125F65E) + hit(0x107E4301) + hit(0x106C3A92)
+        log = self.log("ml/run.txt", text)
+        save = "The Creative Assembly/Rome2/save_games/named.save"
+        start = {"run": "ms", "save_games": {save: "b" * 64}, "replays": {}, "engine_logs_left_out": 0}
+        summary(log, mode="front_end", profile_from=start)
+        lines = gameplay_ladder.assess([log])["manual_load"]["evidence"]
+        self.assertEqual(lines, [*text.splitlines(), "summary.json: mode front_end",
+                                 f"summary.json: started from run ms's profile, whose one file in save_games is {save} (sha256 {'b' * 64})"])
+        self.assertTrue(gameplay_ladder.ok_condition("from=save_games", lines[-1]))
+        self.assertFalse(gameplay_ladder.ok_condition("from=replays", lines[-1]))
+        self.assertNotIn("load", gameplay_ladder.assess([log]), "the load rung is the campaign_load start-up mode's")
+        for fields, why in (({"mode": "campaign_load", "profile_from": start}, "not a front_end run"),
+                            ({"mode": "front_end"}, "no profile copied from a run"),
+                            ({"mode": "front_end", "profile_from": {**start, "save_games": {}}}, "no save"),
+                            ({"mode": "front_end", "profile_from": {**start, "save_games": {save: "b" * 64, "x.save": "c" * 64}}},
+                             "two saves: which one loaded is not shown")):
+            summary(log, **fields)
+            self.assertNotIn("manual_load", gameplay_ladder.assess([log]), why)
+        for body, why in ((hit(0x107E4301) + hit(0x106C3A92), "no Load button"),
+                          (text + hit(0x106BC068), "a new campaign"),
+                          (hit(0x1125F65E) + hit(0x106C3A92) + hit(0x107E4301), "the first tick before the load")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end", profile_from=start)
+            self.assertNotIn("manual_load", gameplay_ladder.assess([log]), why)
+
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
         a, b = self.log("a.txt", "nothing\n"), self.log("b.txt", QUIT_LOG)
         c = self.log("c.txt", QUIT_LOG + hit(0x1018583F))
@@ -242,6 +313,9 @@ class RecordTests(unittest.TestCase):
         self.enterContext(unittest.mock.patch.object(gameplay_ladder, "ROOT", self.dir))
         self.record_path = self.dir / "port" / "gameplay_ladder.json"
         self.enterContext(unittest.mock.patch.object(gameplay_ladder, "RECORD", self.record_path))
+        self.readme = self.dir / "README.md"
+        self.readme.write_text(README_TABLE, encoding="utf-8", newline="\n")
+        self.enterContext(unittest.mock.patch.object(gameplay_ladder, "README", self.readme))
 
     def run_log(self, name: str, text: str, **fields) -> Path:
         log = self.dir / "generated" / name / "run.txt"
@@ -270,6 +344,23 @@ class RecordTests(unittest.TestCase):
         second = gameplay_ladder.record(gameplay_ladder.assess([log]), first)
         self.assertEqual([r["status"] for r in second["rung"]], [r["status"] for r in first["rung"]])
         self.assertEqual(next(r for r in second["rung"] if r["id"] == "battle")["evidence"], [hit(0x1018583F).rstrip("\n")])
+
+    def test_another_checkout_s_log_read_where_it_lies(self) -> None:
+        """An integrator records from a lane's log in the lane's checkout: that checkout's paths are cut, not this one's."""
+        lane = self.dir.parent / f"{self.dir.name}-lane"
+        self.addCleanup(lambda: __import__("shutil").rmtree(lane, ignore_errors=True))
+        log = lane / "generated" / "lifted" / "battle_ticks" / "b" / "run.txt"
+        log.parent.mkdir(parents=True)
+        log.write_text(QUIT_LOG, encoding="utf-8", newline="\n")
+        summary(log)
+        self.assertEqual(gameplay_ladder.run_checkout(log), lane.resolve())
+        self.assertEqual(gameplay_ladder.run_checkout(self.dir / "elsewhere" / "run.txt"), self.dir, "no generated folder")
+        rec = self.recorded(log)
+        quit_ = next(r for r in rec["rung"] if r["id"] == "quit")
+        self.assertEqual(quit_["log"], "generated/lifted/battle_ticks/b/run.txt")
+        self.assertEqual(quit_["build"]["arguments"],
+                         ["--profile", "generated\\lifted\\battle_ticks\\b\\profile", "--max-seconds", "900"])
+        self.assertEqual(gameplay_ladder.check(rec, self.archive), ([], []))
 
     def test_the_check(self) -> None:
         rec = gameplay_ladder.record({}, None)
@@ -311,7 +402,53 @@ class RecordTests(unittest.TestCase):
         with unittest.mock.patch("sys.stdout"):
             self.assertEqual(gameplay_ladder.main([str(log), "--record", "--archive", str(self.archive)]), 0)
             self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
-        self.assertEqual(json.loads(self.record_path.read_text(encoding="utf-8"))["reached"], 2)
+        rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(rec["reached"], 2)
+        lines = self.readme.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[3], gameplay_ladder.row(rec), "--record writes the row, under the start-up ladder's")
+        self.assertEqual(len(lines), 5)
+
+    def test_the_readme_row_and_its_check(self) -> None:
+        """--check fails while the README's row is not the record's (none, or another), and --readme writes it once."""
+        self.record_path.parent.mkdir()
+        self.record_path.write_text(json.dumps(self.recorded(self.run_log("a", QUIT_LOG))), encoding="utf-8")
+        rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        with unittest.mock.patch("sys.stdout") as out:
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 1)
+        self.assertIn("README.md has no 'Live gameplay record' row", str(out.mock_calls))
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 0)
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 0)
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
+        text = self.readme.read_text(encoding="utf-8")
+        self.assertEqual(text.count("| Live gameplay record |"), 1)
+        self.assertEqual(text.splitlines()[3], gameplay_ladder.row(rec))
+        total = len(gameplay_ladder.RUNGS)
+        wrong = text.replace(f"| {rec['reached']} / {total} rungs |", f"| {rec['reached'] + 1} / {total} rungs |")
+        self.assertNotEqual(wrong, text, "the row's count is changed")
+        self.readme.write_text(wrong, encoding="utf-8", newline="\n")
+        with unittest.mock.patch("sys.stdout") as out:
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 1)
+        self.assertIn("the 'Live gameplay record' row is not the one", str(out.mock_calls))
+        self.readme.write_text("| Axis | Current state | What it means |\n", encoding="utf-8", newline="\n")
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 1, "no row and no start-up ladder's row to put it under")
+
+    def test_the_row(self) -> None:
+        """The counts, the reached rungs by the start-up mode of their run, and the rungs not established."""
+        rec = self.recorded(self.run_log("a", QUIT_LOG + hit(0x1018583F)),
+                            self.run_log("c", hit(0x106BC09B) + hit(0x106C3A92), mode="campaign"))
+        text = gameplay_ladder.row(rec)
+        self.assertTrue(text.startswith(f"| Live gameplay record | 4 / {len(gameplay_ladder.RUNGS)} rungs | "), text)
+        self.assertIn("Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, "
+                      "battle conflict; `campaign`: campaign world (2 run logs). ", text)
+        rest = [name for rung, name, *_ in gameplay_ladder.RUNGS if rung not in {"menu", "quit", "battle", "campaign"}]
+        self.assertEqual(rest[:6], ["the front end's Quit", "battle over", "BattleCompleted", "campaign turn end", "save", "load"])
+        self.assertIn(f"Not established: {', '.join(rest)}. ", text)
+        self.assertNotIn("%", text.split(" | ")[1], "nothing is compared: no percentage")
+        self.assertTrue(gameplay_ladder.row(gameplay_ladder.record({}, None)).startswith(
+            f"| Live gameplay record | 0 / {len(gameplay_ladder.RUNGS)} rungs | "))
+        self.assertIn("Reached: none. ", gameplay_ladder.row(gameplay_ladder.record({}, None)))
 
     def test_only_the_rungs_named(self) -> None:
         """--only: a campaign start-up run's TIME TO FIRST FRAME (no front end) does not replace the menu rung's log."""
@@ -356,6 +493,12 @@ class CommittedRecordTests(unittest.TestCase):
         """Its logs are read again where the run archive of this machine has them (notes name those it has not)."""
         rec = json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))
         self.assertEqual(gameplay_ladder.check(rec, run_archive.DEFAULT_ROOT)[0], [])
+
+    @unittest.skipUnless(gameplay_ladder.RECORD.is_file(), "no committed record")
+    def test_the_readme_row(self) -> None:
+        """The README's 'Live gameplay record' row is the one the committed record gives (gameplay_ladder.py --readme)."""
+        rec = json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))
+        self.assertIsNone(gameplay_ladder.readme_problem(rec, gameplay_ladder.README.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
