@@ -22,6 +22,8 @@
 #include <stdlib.h>
 
 #include "live.h"
+#include "frustum_classify.h"
+#include "layer_blend.h"
 #include "native_cases.h"
 #include "tile_feedback.h"
 
@@ -40,7 +42,7 @@
 #define DEVICE_VT 0x120f5d10u
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-void live_native_counts(uint64_t out[6]);
+void live_native_counts(uint64_t out[10]);
 /* 0x1156d710's runs: ended [0] at DONE, [1] at PUSH to grow, [2] at a refused PUSH, [3] at COUNT; [4] texels, [5] pushes */
 void live_native_tiles_stats(uint64_t out[6]);
 
@@ -199,6 +201,8 @@ typedef struct {
     uint16_t fcw;
     uint32_t x87_depth, x87_vals[8]; /* values on the x87 stack at entry (the ABI has none) */
     uint32_t resume; /* 0x1156d710's resume points: the run ends at the call after DONE, ESP = esp0 - 4 */
+    uint32_t final_esp; /* when not 0: ESP after the run (0x11357e10's resume point: S + 0x30; 0x11448aa0's: F + 0x54) */
+    uint64_t budget;    /* when not 0: the lifted instructions a run may take, then it ends (LIVE_JMP_STOP) */
 } start_state;
 
 static uint8_t *g_snap_data, *g_snap_stack;
@@ -218,6 +222,7 @@ static void run_case(const start_state *s, int native, outcome *o) {
     c->eip = s->entry;
     memcpy(&c->cf, s->flags, 7u);
     c->steps = 0u;
+    c->budget = c->limit = s->budget != 0u ? s->budget : ~0ull;
     live_fp_enter(c); /* clears c->xmm: set after */
     memcpy(c->xmm, s->xmm, sizeof c->xmm);
     {
@@ -246,7 +251,7 @@ static void run_case(const start_state *s, int native, outcome *o) {
     o->eip = c->eip;
     memcpy(o->flags, &c->cf, 7u);
     memcpy(o->xmm, c->xmm, sizeof o->xmm);
-    final_esp = o->end == 0 ? (s->resume ? s->esp0 - 4u : s->esp0 + 4u + s->pop) : s->esp0;
+    final_esp = o->end == 0 ? (s->final_esp ? s->final_esp : s->resume ? s->esp0 - 4u : s->esp0 + 4u + s->pop) : s->esp0;
     if (final_esp < STACK_LO || final_esp > STACK_LO + STACK_SIZE) {
         final_esp = STACK_LO + STACK_SIZE;
     }
@@ -653,6 +658,221 @@ static void tiles_dry(const start_state *s) {
            ran ? o.texels : 0u, ran ? o.pushes : 0u);
 }
 
+/* ---- 0x11357e10 (layer_blend.h) ------------------------------------------------------------------------------
+ * A case starts at the resume point 0x11357e22 (after 0x101150a0) with ESP = S and runs to the `ret 4`, whose return
+ * address [S+0x28] is SENTINEL: the final ESP is S + 0x30. With the stand-ins on, a case the core declines runs the
+ * lifted body from the resume point, which sets its coverage: counted as handed to the lifted body. */
+static uint32_t b_float(void) {
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7f800000u, 0xff800000u, 0x4f000000u, 0xcf000001u,
+                                   0x00000001u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x3f800000u, 0x43808000u};
+    uint32_t q = rnd() % 10u;
+    if (q == 0u) return odd[rnd() % (sizeof odd / sizeof odd[0])];
+    if (q == 1u) return rnd();
+    return fbits((float)(int)(rnd() % 600u) * 0.5f - (rnd() % 4u == 0u ? 100.0f : 0.0f) + (float)(rnd() % 256u) / 256.0f);
+}
+
+static uint16_t b_word(void) {
+    static const uint16_t k[] = {0u, 1u, 0x7fffu, 0x8000u, 0xfffeu, 0xffffu};
+    return rnd() % 4u == 0u ? k[rnd() % (sizeof k / sizeof k[0])] : (uint16_t)rnd();
+}
+
+static uint32_t b_factor(void) {
+    static const uint32_t k[] = {0u, 1u, 0x80u, 0xffu, 0x100u, 0x101u, 0xffffffffu, 0x80000000u, 0x7fffffffu, 0x10000u};
+    uint32_t q = rnd() % 8u;
+    return q == 0u ? k[rnd() % (sizeof k / sizeof k[0])] : q == 1u ? rnd() : rnd() % 257u;
+}
+
+/* Kinds as test_native32.c's (0-7 ordinary, 8 no rows, 9 no elements, 10-16 the target over what the loop reads,
+ * 17 ESI not the frame's this, 18 an MXCSR the core declines, 19 end below first: rows of elements to an unmapped
+ * target, so that the lifted run ends at the first store), and 20-22 the layer bytes, the parameters or the target's
+ * data unmapped (both fault alike). bench: 16 rows of 256 elements, two layers. */
+/* A case whose target lies over what the loop reads (kinds 10-16) can change its own bounds (the rows, the elements
+ * a row, the frame's counters), so its lifted run may take billions of instructions: every run of these makers ends
+ * after BLEND_BUDGET lifted instructions, and both runs of a case the stand-in declines end alike. A case the core
+ * runs is far shorter (an ordinary case: at most 6 rows of 24 elements), so the lifted run of one never reaches it. */
+#define BLEND_BUDGET 20000000ull
+
+static void make_blend(start_state *s, int bench) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u};
+    uint32_t kind = bench ? 99u : rnd() % 23u, S, self, rows_at, first, n, width, stride, target, data, params, table, nl, i;
+    uint32_t blend, ia, ib, shift[4], pairs[4], last;
+    g_data_hi = DATA_LO;
+    base_state(s, NATIVE_BLEND_RESUME, 4u);
+    s->final_esp = s->esp0 + 0x30u;
+    s->budget = BLEND_BUDGET;
+    S = s->esp0;
+    fill(S - 4u, 0x40u, 0);
+    first = bench ? 0u : rnd() % 4u == 0u ? rnd() % 6u : rnd() % 3u;
+    n = bench ? 16u : kind == 8u ? 0u : 1u + rnd() % 6u;
+    width = bench ? 256u : kind == 9u ? 0u : kind != 19u && rnd() % 10u == 0u ? 0u : 1u + rnd() % 24u;
+    stride = bench ? 256u : rnd() % 6u == 0u ? rnd() % (width + 1u) : width + rnd() % 3u;
+    last = first + (n != 0u ? n - 1u : 0u);
+    self = galloc(0x10u);
+    rows_at = !bench && rnd() % 3u == 0u ? S + 0x30u + 4u * (rnd() % 4u) : galloc(8u);
+    target = galloc(0x14u);
+    data = galloc(4u * (stride * last + width) + 8u);
+    fill(data, 4u * (stride * last + width) + 8u, 0);
+    params = galloc(0x50u);
+    fill(params, 0x50u, 0);
+    nl = bench ? 2u : 1u + rnd() % 4u;
+    table = galloc(0x48u * nl);
+    fill(table, 0x48u * nl, 0);
+    for (i = 0u; i < nl; ++i) {
+        uint32_t sh = 0u, len;
+        while ((1u << sh) < width && sh < 8u) ++sh;
+        if (!bench) {
+            sh += rnd() % 3u == 0u ? rnd() % 2u : 0u;
+            if (rnd() % 8u == 0u) sh = rnd() % 3u;
+        }
+        shift[i] = sh | (!bench && rnd() % 4u == 0u ? rnd() & ~31u : 0u);
+        len = 2u * ((last << sh) + width) + 4u;
+        pairs[i] = galloc(len) + (!bench && rnd() % 3u == 0u ? 1u : 0u);
+        fill(pairs[i], len - 1u, bench ? 0 : (int)(rnd() % 5u));
+        G32(table + 0x48u * i + 0x10u) = pairs[i];
+        G32(table + 0x48u * i + 0x18u) = shift[i];
+    }
+    ia = bench ? 0u : rnd() % nl;
+    ib = bench ? 1u : rnd() % 3u == 0u ? ia : rnd() % nl;
+    blend = galloc(0x10u);
+    fill(blend, 0x10u, 0);
+    G32(blend) = ia;
+    G32(blend + 4u) = ib;
+    G32(blend + 0xcu) = bench ? 0x80u : b_factor();
+    *(uint16_t *)GP(params + 8u) = bench ? (uint16_t)0x100u : b_word();
+    *(uint16_t *)GP(params + 0xau) = bench ? (uint16_t)0x200u : b_word();
+    G32(params + 0x30u) = bench ? fbits(257.0f) : b_float();
+    G32(params + 0x34u) = bench ? fbits(64.5f) : b_float();
+    G32(params + 0x48u) = table;
+    if (n != 0u && width != 0u) {
+        uint32_t span = 4u * (stride * (n - 1u) + width), at = 0u;
+        if (kind == 10u) at = S - 4u + 4u * (rnd() % 13u);
+        if (kind == 11u) at = self + 4u * (rnd() % 4u);
+        if (kind == 12u) at = params + (rnd() % 2u ? 8u : 0x30u + 4u * (rnd() % 2u));
+        if (kind == 13u) at = blend + 4u * (rnd() % 4u);
+        if (kind == 14u) at = table + 0x48u * ia + 0x10u + 4u * (rnd() % 3u);
+        if (kind == 15u) at = pairs[ib] + 2u * ((first << (shift[ib] & 31u)) + rnd() % width);
+        if (kind == 16u) at = rows_at + 4u * (rnd() % 2u);
+        if (at != 0u) { /* a target dword on what the loop reads */
+            data = at - 4u * stride * first - 4u * (rnd() % (span / 4u));
+        }
+    }
+    if (kind == 20u) G32(table + 0x48u * ia + 0x10u) = UNMAPPED;
+    if (kind == 21u) params = UNMAPPED;
+    if (kind == 22u || kind == 19u) data = UNMAPPED; /* 19: about 4 billion rows, so the first store faults in both */
+    G32(target + 4u) = stride;
+    G32(target + 0x10u) = data;
+    G32(self) = target;
+    G32(self + 4u) = width;
+    G32(self + 8u) = params;
+    G32(self + 0xcu) = blend;
+    s->r[LM_ESI] = self;
+    G32(S + 0x24u) = kind == 17u ? self + 4u : self;
+    G32(S + 0x28u) = SENTINEL;
+    G32(S + 0x2cu) = rows_at;
+    G32(rows_at) = first;
+    G32(rows_at + 4u) = kind == 19u ? first - 1u - rnd() % 3u : first + n;
+    if (!bench) {
+        s->mxcsr = kind == 18u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])] : 0x1f80u | (rnd() % 4u == 0u ? rnd() % 64u : 0u);
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, rows %u from %u, %u elements a row, stride %u, target data %08x, "
+             "layers %u/%u of %u, S %08x, mxcsr %04x", kind, n, first, width, stride, data, ia, ib, nl, S, s->mxcsr);
+}
+
+/* ---- 0x11448aa0 (frustum_classify.h) --------------------------------------------------------------------------
+ * A case starts at the resume point 0x11448b61 (after the virtual call) with ESP = F and runs to the `ret 0x14`, whose
+ * return address [F+0x3c] is SENTINEL: the final ESP is F + 0x54. The xorps operand's image page (SIGN_PAGE) holds the
+ * image's bytes. Kinds as test_native32.c's (0-7 ordinary, 8 no frustums, 9 more than 8, 10 odd floats, 11 arg5 with
+ * every bit, 12 arg3 in the caller's stack, 13-16 a result dword over the frame, this, arg5 or the planes, 17 EDI not
+ * arg3, 18 an MXCSR the core declines, 19 a sweep across a plane), and 20-21 this or arg3 unmapped (both fault
+ * alike). bench: 6 frustums, each tested against its planes. */
+#define SIGN_PAGE (NATIVE_FRUSTUM_SIGN & ~0xfffu)
+static uint8_t g_sign_page[4096]; /* the image's bytes of SIGN_PAGE */
+
+static uint32_t fr_val(float lo, float hi, int odd) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    if (odd && rnd() % 12u == 0u) return k[rnd() % (sizeof k / sizeof k[0])];
+    return fbits(lo + (hi - lo) * (float)(rnd() % 65536u) / 65536.0f);
+}
+static uint32_t fr_class(void) {
+    static const uint32_t k[] = {0u, 1u, 2u, 2u, 3u, 3u, 3u, 4u, 0xffffffffu, 0x80000000u, 7u};
+    return k[rnd() % (sizeof k / sizeof k[0])];
+}
+
+static void make_frustum(start_state *s, int bench) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u};
+    uint32_t kind = bench ? 99u : rnd() % 22u, F, self, n, base, arg3, arg4, arg5, i, odd = kind == 10u;
+    g_data_hi = DATA_LO;
+    base_state(s, NATIVE_FRUSTUM_RESUME, 0x14u);
+    s->final_esp = s->esp0 + 0x54u;
+    s->budget = BLEND_BUDGET;
+    F = s->esp0;
+    fill(F - 0x40u, 0xc0u, 0);
+    n = bench ? 6u : kind == 8u ? 0u : kind == 9u ? 9u + rnd() % 12u : rnd() % 9u;
+    base = bench ? 0u : rnd() % 4u == 0u ? rnd() % 80u : rnd() % 4u == 0u ? rnd() : rnd() % 8u;
+    self = galloc(0x780u + 0x60u * (n != 0u ? n : 1u));
+    fill(self, 0x780u + 0x60u * (n != 0u ? n : 1u), 0);
+    G32(self + 0x38u) = base;
+    G32(self + 0x88u) = n;
+    for (i = 0u; i < 6u * n; ++i) {
+        const uint32_t q = self + 0x780u + 0x10u * i;
+        G32(q) = bench ? fbits(i % 3u == 0u ? 1.0f : 0.0f) : fr_val(-1.0f, 1.0f, odd);
+        G32(q + 4u) = bench ? fbits(i % 3u == 1u ? 1.0f : 0.0f) : fr_val(-1.0f, 1.0f, odd);
+        G32(q + 8u) = bench ? fbits(i % 3u == 2u ? 1.0f : 0.0f) : fr_val(-1.0f, 1.0f, odd);
+        G32(q + 0xcu) = bench ? fbits(50.0f) : fr_val(-8.0f, 8.0f, odd);
+    }
+    if (kind == 12u && n > 6u) n = 6u, G32(self + 0x88u) = n;
+    arg3 = kind == 12u ? F + 0x54u + 4u * (rnd() % 3u) : galloc(0x28u + 4u * n);
+    arg4 = rnd() % 2u ? rnd() : rnd() & ~4u;
+    arg5 = bench || rnd() % 3u == 0u ? 0u : galloc(0x28u + 4u * n);
+    if (kind == 11u && arg5 == 0u) arg5 = galloc(0x28u + 4u * n);
+    G32(arg3) = bench ? 1u : fr_class();
+    G32(arg3 + 0x20u) = rnd();
+    G32(arg3 + 0x24u) = rnd();
+    for (i = 0u; i < n; ++i) G32(arg3 + 8u + 4u * i) = rnd();
+    if (arg5 != 0u) {
+        G32(arg5 + 0x20u) = kind == 11u ? 0xffffffffu : rnd() % 3u == 0u ? 0u : rnd();
+        G32(arg5 + 0x24u) = kind == 11u ? 0xffffffffu : rnd();
+        for (i = 0u; i < n; ++i) G32(arg5 + 8u + 4u * i) = kind == 11u ? 2u + rnd() % 2u : fr_class();
+    }
+    if (n != 0u) {
+        uint32_t over = 0u, wat;
+        if (kind == 13u) over = F + 4u * (rnd() % 21u);
+        if (kind == 14u) over = self + (rnd() % 2u ? 0x38u : 0x88u);
+        if (kind == 15u && arg5 != 0u) over = arg5 + (rnd() % 2u ? 0x20u + 4u * (rnd() % 2u) : 8u + 4u * (rnd() % n));
+        if (kind == 16u) over = self + 0x780u + 4u * (rnd() % (24u * n));
+        if (over != 0u) {
+            wat = rnd() % 3u;
+            arg3 = over - (wat == 0u ? 0u : wat == 1u ? 0x20u + 4u * (rnd() % 2u) : 8u + 4u * (rnd() % n));
+        }
+        if (kind == 21u) arg3 = UNMAPPED;
+    }
+    G32(F + 8u) = bench ? fbits(1.0f) : fr_val(-4.0f, 4.0f, odd);
+    G32(F + 0xcu) = bench ? fbits(0.5f) : fr_val(-4.0f, 4.0f, odd);
+    G32(F + 0x10u) = bench ? fbits(0.25f) : fr_val(-4.0f, 4.0f, odd);
+    G32(F + 0x20u) = bench ? fbits(2.0f) : fr_val(0.0f, 3.0f, odd);
+    G32(F + 0x28u) = bench ? fbits(3.0f) : fr_val(-6.0f, 6.0f, odd);
+    G32(F + 0x2cu) = bench ? fbits(-2.0f) : fr_val(-6.0f, 6.0f, odd);
+    G32(F + 0x30u) = bench ? fbits(1.0f) : fr_val(-6.0f, 6.0f, odd);
+    if (kind == 19u && n != 0u) {
+        const uint32_t q = self + 0x780u;
+        G32(q) = fbits(1.0f), G32(q + 4u) = 0u, G32(q + 8u) = 0u, G32(q + 0xcu) = 0u;
+        G32(F + 0x30u) = fbits(-5.0f), G32(F + 0x20u) = fbits(1.0f), G32(F + 8u) = fbits(rnd() % 2u ? 8.0f : 1.0f);
+    }
+    G32(F + 0x34u) = kind == 20u ? UNMAPPED : self; /* kind 20: this unmapped, read at 0x11448bad */
+    G32(F + 0x3cu) = SENTINEL;
+    G32(F + 0x44u) = bench ? fbits(1.0f) : fr_val(0.0f, 2.0f, odd);
+    G32(F + 0x48u) = arg3;
+    G32(F + 0x4cu) = arg4;
+    G32(F + 0x50u) = arg5;
+    s->r[LM_EDI] = kind == 17u ? arg3 + 4u : arg3;
+    if (!bench) {
+        s->mxcsr = kind == 18u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])] : 0x1f80u | (rnd() % 4u == 0u ? rnd() % 64u : 0u);
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, %u frustums from bit %u, this %08x, arg3 %08x, arg4 %08x, arg5 %08x, "
+             "F %08x, mxcsr %04x", kind, n, base, self, arg3, arg4, arg5, F, s->mxcsr);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -793,7 +1013,11 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     o->eip = c->eip;
     memcpy(o->flags, &c->cf, 7u);
     memcpy(o->xmm, c->xmm, sizeof o->xmm);
-    final_esp = o->end == 0 ? (native_tiles_entry(k->h->entry) >= 0 ? esp0 - 4u : esp0 + 4u + pop) : esp0;
+    final_esp = o->end == 0 ? (k->h->entry == NATIVE_BLEND_RESUME     ? esp0 + 0x30u
+                               : k->h->entry == NATIVE_FRUSTUM_RESUME ? esp0 + 0x54u
+                               : native_tiles_entry(k->h->entry) >= 0 ? esp0 - 4u
+                                                                      : esp0 + 4u + pop)
+                            : esp0;
     o->live_esp = final_esp;
     len = g_npages * 4096u + (g_arena - g_arena_lo);
     o->mem_len = len;
@@ -820,9 +1044,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     size_t size, pos;
     rec_ref *refs = NULL;
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
-    int cases[3] = {0, 0, 0}, bad[3] = {0, 0, 0}, back[3] = {0, 0, 0}, unmapped[3] = {0, 0, 0}, image[3] = {0, 0, 0}, fi;
+    int cases[5] = {0}, bad[5] = {0}, back[5] = {0}, unmapped[5] = {0}, image[5] = {0}, fi;
     uint64_t tiles_ran = 0u;
-    static const char *const names[3] = {"1156a650", "1018ce70", "1156d710"};
+    static const char *const names[5] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -853,7 +1077,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             break;
         }
         pos += h->size;
-        if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u && native_tiles_entry(h->entry) < 0) {
+        if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u && native_tiles_entry(h->entry) < 0 && h->entry != NATIVE_BLEND_RESUME &&
+            h->entry != NATIVE_FRUSTUM_RESUME) {
             ++other;
             continue;
         }
@@ -904,7 +1129,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         const rec_ref *k = &refs[i];
         uint32_t j, pop = k->h->entry == 0x1156a650u ? 4u : 0xcu;
         int image_ok = 1;
-        fi = native_tiles_entry(k->h->entry) >= 0 ? 2 : k->h->entry == 0x1018ce70u;
+        fi = k->h->entry == NATIVE_FRUSTUM_RESUME ? 4 : k->h->entry == NATIVE_BLEND_RESUME ? 3 : native_tiles_entry(k->h->entry) >= 0 ? 2
+                                                                                                                       : k->h->entry == 0x1018ce70u;
         ++cases[fi];
         if (!case_pages(k) || !map_pages()) {
             ++unmapped[fi];
@@ -914,14 +1140,21 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         }
         for (j = 0u; j < k->h->n_ranges; ++j) {
             const native_case_range *r = k->rg[j];
-            if ((r->flags & NATIVE_RANGE_IMAGE) && (r->addr < TABLE_PAGE || (uint64_t)r->addr + r->len > TABLE_PAGE + 4096u ||
-                                                    memcmp(table_page + (r->addr - TABLE_PAGE), k->bytes[j], r->len) != 0)) {
-                image_ok = 0;
+            if (r->flags & NATIVE_RANGE_IMAGE) { /* the table's page, or the page of 0x11448aa0's xorps operand */
+                const uint32_t pg = r->addr & ~0xfffu;
+                const uint8_t *img = pg == TABLE_PAGE ? table_page : pg == SIGN_PAGE ? g_sign_page : NULL;
+                if (img == NULL || (uint64_t)r->addr + r->len > pg + 4096u || memcmp(img + (r->addr - pg), k->bytes[j], r->len) != 0) {
+                    image_ok = 0;
+                }
             }
             memcpy(GP(r->addr), k->bytes[j], r->len);
         }
         if (fi == 2) {
             G32(k->h->r[LM_ESP] + 0x20u) = SENTINEL; /* the return address, above the frame (tile_feedback.h) */
+        } else if (fi == 3) {
+            G32(k->h->r[LM_ESP] + 0x28u) = SENTINEL; /* the return address, above the frame (layer_blend.h) */
+        } else if (fi == 4) {
+            G32(k->h->r[LM_ESP] + 0x3cu) = SENTINEL; /* the return address (frustum_classify.h) */
         } else {
             G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
         }
@@ -936,7 +1169,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             printf("MISMATCH %08x recorded call %u: its recorded bytes of the image are not this image's\n", k->h->entry, k->h->call);
         } else {
             char name[64];
-            uint64_t n0[6], n1[6];
+            uint64_t n0[10], n1[10];
             run_rec(k, 0, pop, &a);
             live_native_counts(n0);
             run_rec(k, 1, pop, &b);
@@ -956,7 +1189,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         }
         unmap_pages();
     }
-    for (fi = 0; fi < 3; ++fi) {
+    for (fi = 0; fi < 5; ++fi) {
         printf("recorded 0x%s: %d cases, %d mismatches, %d handed to the lifted body, %d not mapped\n", names[fi], cases[fi],
                bad[fi], back[fi], unmapped[fi]);
         printf("RESULT lifted recorded %s cases=%d mismatches=%d handed_back=%d unmapped=%d image_differs=%d", names[fi],
@@ -966,7 +1199,10 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
            other, partial);
-    return bad[0] != 0 || bad[1] != 0 || bad[2] != 0 || unmapped[0] != 0 || unmapped[1] != 0 || unmapped[2] != 0;
+    for (fi = 0; fi < 5; ++fi) {
+        if (bad[fi] != 0 || unmapped[fi] != 0) return 1;
+    }
+    return 0;
 }
 
 typedef void (*maker)(start_state *s, int bench);
@@ -979,7 +1215,7 @@ static int differential(const char *name, maker make, int iterations, int *fallb
     *fallbacks = 0;
     for (i = 0; i < iterations; ++i) {
         start_state s;
-        uint64_t n0[6], n1[6], t0[6], t1[6];
+        uint64_t n0[10], n1[10], t0[6], t1[6];
         make(&s, 0);
         snapshot();
         run_case(&s, 0, &a);
@@ -1043,7 +1279,8 @@ int main(int argc, char **argv) {
         return 2;
     }
     f = fopen(argv[1], "rb");
-    if (f == NULL || fseek(f, (long)(TABLE_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(page, 1u, sizeof page, f) != sizeof page) {
+    if (f == NULL || fseek(f, (long)(TABLE_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(page, 1u, sizeof page, f) != sizeof page ||
+        fseek(f, (long)(SIGN_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_sign_page, 1u, sizeof g_sign_page, f) != sizeof g_sign_page) {
         fprintf(stderr, "test_native64: cannot read %s\n", argv[1]);
         return 2;
     }
@@ -1067,6 +1304,8 @@ int main(int argc, char **argv) {
     map_region(STACK_LO, STACK_SIZE, 0u);
     map_region(TABLE_PAGE, 4096u, 0u);
     memcpy(GP(TABLE_PAGE), page, sizeof page);
+    map_region(SIGN_PAGE, 4096u, 0u);
+    memcpy(GP(SIGN_PAGE), g_sign_page, sizeof g_sign_page);
     map_region(DEVICE_PAGE, 4096u, 0u);
     device_page();
     g_core = live_core_get();
@@ -1076,6 +1315,7 @@ int main(int argc, char **argv) {
     set_pages(DATA_LO, DATA_SIZE);
     set_pages(STACK_LO, STACK_SIZE);
     set_pages(TABLE_PAGE, 4096u);
+    set_pages(SIGN_PAGE, 4096u);
     set_pages(DEVICE_PAGE, 4096u);
     g_snap_data = malloc(DATA_SIZE);
     g_snap_stack = malloc(STACK_SIZE);
@@ -1088,7 +1328,7 @@ int main(int argc, char **argv) {
         printf("0x1018ce70 (radius 2-7 cells, empty array): lifted %.2f us, native %.2f us per call (%.1fx), %d native calls handed back\n",
                l2 * 1e6, n2 * 1e6, l2 / n2, f4);
         {
-            uint64_t c0[6], c1[6];
+            uint64_t c0[10], c1[10];
             int f5, f6;
             double l3 = bench_one(make_tiles, 0, 400, &f5), n3;
             live_native_counts(c0);
@@ -1099,6 +1339,30 @@ int main(int argc, char **argv) {
                    (unsigned long long)(c1[4] - c0[4]), (unsigned long long)(c1[5] - c0[5]));
             (void)f5;
             (void)f6;
+        }
+        {
+            uint64_t c0[10], c1[10];
+            int f7, f8;
+            double l4 = bench_one(make_blend, 0, 400, &f7), n4;
+            live_native_counts(c0);
+            n4 = bench_one(make_blend, 1, 400, &f8);
+            live_native_counts(c1);
+            printf("0x11357e10 (synthetic: 16 rows of 256 elements, from 0x11357e22 to the ret): lifted %.1f us, native %.1f us per "
+                   "call (%.1fx), %llu core runs, %llu declined\n", l4 * 1e6, n4 * 1e6, l4 / n4, (unsigned long long)(c1[6] - c0[6]),
+                   (unsigned long long)(c1[7] - c0[7]));
+            (void)f7;
+        }
+        {
+            uint64_t c0[10], c1[10];
+            int f9, f10;
+            double l5 = bench_one(make_frustum, 0, 2000, &f9), n5;
+            live_native_counts(c0);
+            n5 = bench_one(make_frustum, 1, 2000, &f10);
+            live_native_counts(c1);
+            printf("0x11448aa0 (synthetic: 6 frustums, each tested against its 6 planes, from 0x11448b61 to the ret): lifted %.2f us, "
+                   "native %.2f us per call (%.1fx), %llu core runs, %llu declined\n", l5 * 1e6, n5 * 1e6, l5 / n5,
+                   (unsigned long long)(c1[8] - c0[8]), (unsigned long long)(c1[9] - c0[9]));
+            (void)f9;
         }
         (void)f1;
         (void)f3;
@@ -1115,7 +1379,7 @@ int main(int argc, char **argv) {
     }
     g_changed = 0;
     {
-        uint64_t n0[6], n1[6];
+        uint64_t n0[10], n1[10];
         int fb3, bad3;
         live_native_counts(n0);
         bad3 = differential("0x1156d710", make_tiles, iterations, &fb3, 5);
@@ -1123,6 +1387,28 @@ int main(int argc, char **argv) {
         printf("0x1156d710: %d cases, %d mismatches, %d handed to the lifted body (declined at the resume point), %d wrote "
                "memory; the core ran %llu times\n", iterations, bad3, fb3, g_changed, (unsigned long long)(n1[4] - n0[4]));
         bad += bad3;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[10], n1[10];
+        int fb4, bad4;
+        live_native_counts(n0);
+        bad4 = differential("0x11357e10", make_blend, iterations, &fb4, -1);
+        live_native_counts(n1);
+        printf("0x11357e10: %d cases, %d mismatches, %d handed to the lifted body (declined at the resume point), %d wrote "
+               "memory; the core ran %llu times\n", iterations, bad4, fb4, g_changed, (unsigned long long)(n1[6] - n0[6]));
+        bad += bad4;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[10], n1[10];
+        int fb5, bad5;
+        live_native_counts(n0);
+        bad5 = differential("0x11448aa0", make_frustum, iterations, &fb5, -1);
+        live_native_counts(n1);
+        printf("0x11448aa0: %d cases, %d mismatches, %d handed to the lifted body (declined at the resume point), %d wrote "
+               "memory; the core ran %llu times\n", iterations, bad5, fb5, g_changed, (unsigned long long)(n1[8] - n0[8]));
+        bad += bad5;
     }
     return bad != 0;
 }

@@ -32,7 +32,9 @@
 #include <string.h>
 
 #include "dxt1_strip.h"
+#include "frustum_classify.h"
 #include "grid_cells.h"
+#include "layer_blend.h"
 #include "native_cases.h"
 #include "tile_feedback.h"
 
@@ -2199,6 +2201,450 @@ static void rec_tiles(const native_case_head *h, const char *head, tiles_stats *
     tiles_compare(h->entry, r, fl, head, st);
 }
 
+/* ==== 0x11357e10: rows of two layers blended into packed u16 pairs (layer_blend.h) ==========================
+ * A case starts at the resume point 0x11357e22 (after 0x101150a0) with ESP = S and runs the original from there
+ * (jump_guest); [S+0x28], its return address, is seg_stop, so its `ret 4` ends the run with ESP = S + 0x30. The core
+ * runs on the same memory under the case's MXCSR; its registers, flags and XMM registers are derived as live_native.c
+ * derives them, its MXCSR is the processor's after it ran, and its x87 state is the case's (the function does not
+ * touch the x87 unit: fp_setup then fp_capture with nothing between). Compared: every byte of the case's memory
+ * outside the dead frame [S - REC_MARGIN, S + 0x30), EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87
+ * state; a case the core declines must leave memory as it was. */
+#define BLEND_LO 0x11357e10u
+#define BLEND_HI 0x11357fb0u /* one past `ret 4` at 0x11357fad */
+
+static __declspec(naked) void fp_roundtrip(void) {
+    __asm {
+        pushad
+        call fp_setup
+        call fp_capture
+        popad
+        ret
+    }
+}
+
+static __declspec(noinline) int blend_core(const uint32_t r[8], native_blend_out *o) {
+    return native_blend_run(NULL, r, o);
+}
+
+static __declspec(noinline) int run_native_blend(const uint32_t r[8], native_blend_out *o, uint32_t mx_in, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = blend_core(r, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct blend_stats {
+    int cases, mismatches, compared, handed_back, no_rows, no_elements, own, moved, unmapped, image_differs, kinds[20];
+    unsigned long long rows, elements;
+} blend_stats;
+
+/* The case: memory in g_runs (snapshot taken), registers r at the resume point (ESP = S), flags fl, MXCSR mx (the
+ * recorded cases: g_fx_mode, whose fxrstor loads it). */
+static void blend_compare(const uint32_t r[8], uint32_t fl, uint32_t mx, const char *head, blend_stats *st) {
+    native_blend_out o;
+    cpu_state so, sn;
+    uint32_t S = r[4], i, mx_out = 0u;
+    int nat, ok, bad = 0;
+    memset(&o, 0, sizeof o);
+    nat = run_native_blend(r, &o, mx, &mx_out);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(NATIVE_BLEND_RESUME, r, fl);
+        save_state(&so);
+        runs_copy(1);
+        runs_copy(2);
+        fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+        save_state(&sn);
+        (void)run_native_blend(r, &o, mx, &mx_out);
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            st->no_rows += o.rows == 0u;
+            st->no_elements += o.rows != 0u && o.elements == 0u;
+            st->rows += o.rows;
+            st->elements += o.elements;
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = add_flags(o.fl_a, 0x1cu);
+            if (o.xmm_set) {
+                for (i = 0u; i < 5u; ++i) {
+                    memset(sn.xmm[i], 0, 16u);
+                    memcpy(sn.xmm[i], &o.xmm[i], 4u);
+                }
+            }
+            sn.mxcsr = mx_out;
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, S + 0x30u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, %u rows, %u elements; registers in", nat > 0 ? "ran" : nat == 0 ? "declined" : "raised", o.rows,
+            o.elements);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t b_float(void) { /* a scale: mostly ordinary, sometimes what cvttss2si turns into 0x80000000 or 0 */
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7f800000u, 0xff800000u, 0x4f000000u, 0xcf000001u,
+                                   0x00000001u, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x3f800000u, 0x43808000u};
+    uint32_t q = rn(10);
+    if (q == 0u) return odd[rn(sizeof odd / sizeof odd[0])];
+    if (q == 1u) return rnd();
+    return bitsf((float)(int)rn(600) * 0.5f - (rn(4) == 0u ? 100.0f : 0.0f) + frand());
+}
+
+static uint16_t b_word(void) {
+    static const uint16_t k[] = {0u, 1u, 0x7fffu, 0x8000u, 0xfffeu, 0xffffu};
+    return rn(4) == 0u ? k[rn(sizeof k / sizeof k[0])] : (uint16_t)rnd();
+}
+
+static uint32_t b_factor(void) {
+    static const uint32_t k[] = {0u, 1u, 0x80u, 0xffu, 0x100u, 0x101u, 0xffffffffu, 0x80000000u, 0x7fffffffu, 0x10000u};
+    uint32_t q = rn(8);
+    return q == 0u ? k[rn(sizeof k / sizeof k[0])] : q == 1u ? rnd() : rn(257);
+}
+
+/* Kinds: 0-7 ordinary; 8 no rows; 9 no elements; 10 the target over the frame, 11 over this, 12 over the
+ * parameters, 13 over the blend, 14 over a layer entry, 15 over the layer bytes, 16 over the rows argument (all
+ * declined); 17 ESI is not the frame's this (declined); 18 an MXCSR the core declines; 19 end below first (declined). */
+static void blend_case(int it, blend_stats *st) {
+    uint32_t kind = rn(20), S, self, rows_at, first, n, width, stride, target, data, params, table, nl, i, blend;
+    uint32_t ia, ib, shift[4], pairs[4], r[8], fl, mx, last;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    S = g_stack_top - 4u * rn(64);
+    g_thp = g_treg + 0x40u;
+    first = rn(4) == 0u ? rn(6) : rn(3);
+    n = kind == 8u ? 0u : 1u + rn(6);
+    width = kind == 9u ? 0u : rn(10) == 0u ? 0u : 1u + rn(24);
+    stride = rn(6) == 0u ? rn(width + 1u) : width + rn(3); /* stride < width: the rows overlap, written in order */
+    last = first + (n != 0u ? n - 1u : 0u);
+    self = t_take(0x10u, 4u);
+    rows_at = rn(3) == 0u ? S + 0x30u + 4u * rn(4) : t_take(8u, 4u); /* the caller's stack copy, or elsewhere */
+    target = t_take(0x14u, 4u);
+    data = t_take(4u * (stride * last + width) + 8u, 4u);
+    params = t_take(0x50u, 4u);
+    nl = 1u + rn(4);
+    table = t_take(0x48u * nl, 4u);
+    for (i = 0u; i < nl; ++i) {
+        uint32_t s = 0u, len;
+        while ((1u << s) < width && s < 8u) ++s;
+        s += rn(3) == 0u ? rn(2) : 0u;
+        if (rn(8) == 0u) s = rn(3);                  /* rows of the layer overlap */
+        shift[i] = s | (rn(4) == 0u ? rnd() & ~31u : 0u); /* shl takes the count's low 5 bits */
+        len = 2u * ((last << s) + width) + 4u;
+        pairs[i] = t_take(len, rn(3) == 0u ? 1u : 2u);
+        native_wr32(table + 0x48u * i + 0x10u, pairs[i]);
+        native_wr32(table + 0x48u * i + 0x18u, shift[i]);
+    }
+    ia = rn(nl);
+    ib = rn(3) == 0u ? ia : rn(nl);
+    blend = t_take(0x10u, 4u);
+    native_wr32(blend, ia);
+    native_wr32(blend + 4u, ib);
+    native_wr32(blend + 0xcu, b_factor());
+    native_wr16(params + 8u, b_word());
+    native_wr16(params + 0xau, b_word());
+    native_wr32(params + 0x30u, b_float());
+    native_wr32(params + 0x34u, b_float());
+    native_wr32(params + 0x48u, table);
+    if (n != 0u && width != 0u) {
+        uint32_t span = 4u * (stride * (n - 1u) + width), at = 0u;
+        if (kind == 10u) at = S - 4u + 4u * rn(13);
+        if (kind == 11u) at = self + 4u * rn(4);
+        if (kind == 12u) at = params + (rn(2) ? 8u : 0x30u + 4u * rn(2));
+        if (kind == 13u) at = blend + 4u * rn(4);
+        if (kind == 14u) at = table + 0x48u * ia + 0x10u + 4u * rn(3);
+        if (kind == 15u) at = pairs[ib] + 2u * ((first << (shift[ib] & 31u)) + rn(width)); /* a byte pair the loop reads */
+        if (kind == 16u) at = rows_at + 4u * rn(2);
+        if (at != 0u) { /* one target dword on what the loop reads */
+            data = at - 4u * stride * first - 4u * rn(span / 4u);
+        }
+    }
+    native_wr32(target + 4u, stride);
+    native_wr32(target + 0x10u, data);
+    native_wr32(self, target);
+    native_wr32(self + 4u, width);
+    native_wr32(self + 8u, params);
+    native_wr32(self + 0xcu, blend);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = S;
+    r[6] = self;
+    native_wr32(S + 0x24u, kind == 17u ? self + 4u : self);
+    native_wr32(S + 0x28u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + 0x2cu, rows_at);
+    native_wr32(rows_at, first);
+    native_wr32(rows_at + 4u, kind == 19u ? first - 1u - rn(3) : first + n);
+    fl = rnd() & FLAGS_MASK;
+    mx = kind == 18u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    fp_case_setup(0x027fu, rn(4));
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x11357e10 case %d: kind %u, rows %u from %u, %u elements a row, stride %u, layers %u/%u of %u, mxcsr %04x",
+            it, kind, n, first, width, stride, ia, ib, nl, mx);
+    blend_compare(r, fl, mx, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at the resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_blend(const native_case_head *h, const char *head, blend_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0 + 0x28u, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    blend_compare(r, fl, h->mxcsr, head, st);
+}
+
+/* ==== 0x11448aa0: a swept sphere classified against each frustum's six planes (frustum_classify.h) ===========
+ * A case starts at the resume point 0x11448b61 (after the virtual call) with ESP = F and runs the original from
+ * there; [F+0x3c], its return address, is seg_stop, so its `ret 0x14` ends the run with ESP = F + 0x54. The core runs
+ * on the same memory under the case's MXCSR; its registers, flags and XMM registers are derived as live_native.c
+ * derives them, its MXCSR is the processor's after it ran, and its x87 state is the case's. Compared: every byte of
+ * the case's memory outside the dead frame [F - REC_MARGIN, F + 0x54), EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7,
+ * MXCSR and the x87 state; a case the core declines must leave memory as it was. The xorps operand's page of the
+ * image (FRUSTUM_SIGN_PAGE) is mapped with the image's bytes. */
+#define FRUSTUM_LO 0x11448aa0u
+#define FRUSTUM_HI 0x11448d47u /* one past `jmp 0x11448cc2` at 0x11448d42 */
+#define FRUSTUM_SIGN_PAGE (NATIVE_FRUSTUM_SIGN & ~0xfffu)
+
+static __declspec(noinline) int frustum_core(const uint32_t r[8], native_frustum_out *o) {
+    return native_frustum_run(NULL, r, o);
+}
+
+static __declspec(noinline) int run_native_frustum(const uint32_t r[8], native_frustum_out *o, uint32_t mx_in, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = frustum_core(r, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct frustum_stats {
+    int cases, mismatches, compared, handed_back, no_frustums, own, moved, unmapped, image_differs, kinds[20];
+    unsigned long long frustums, tested, planes;
+} frustum_stats;
+
+static void frustum_compare(const uint32_t r[8], uint32_t fl, uint32_t mx, const char *head, frustum_stats *st) {
+    native_frustum_out o;
+    cpu_state so, sn;
+    uint32_t F = r[4], i, mx_out = 0u;
+    int nat, ok, bad = 0;
+    memset(&o, 0, sizeof o);
+    nat = run_native_frustum(r, &o, mx, &mx_out);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(NATIVE_FRUSTUM_RESUME, r, fl);
+        save_state(&so);
+        runs_copy(1);
+        runs_copy(2);
+        fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+        save_state(&sn);
+        (void)run_native_frustum(r, &o, mx, &mx_out);
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            st->no_frustums += o.frustums == 0u;
+            st->frustums += o.frustums;
+            st->tested += o.tested;
+            st->planes += o.planes;
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = add_flags(o.fl_a, 0x34u);
+            for (i = 0u; i < 8u; ++i) {
+                if (o.xmm_set & (1u << i)) memcpy(sn.xmm[i], o.xmm[i], 16u);
+            }
+            sn.mxcsr = mx_out;
+            bad |= rec_cmp("memory", 1, F - REC_MARGIN, F + 0x54u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, %u frustums, %u tested, %u planes; registers in", nat > 0 ? "ran" : nat == 0 ? "declined" : "raised",
+            o.frustums, o.tested, o.planes);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t f_odd(void) { /* a float that is NaN, infinite, denormal, zero or huge */
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                   0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    return odd[rn(sizeof odd / sizeof odd[0])];
+}
+static uint32_t f_val(float lo, float hi, int odd) { /* mostly in [lo, hi), sometimes odd */
+    if (odd && rn(12) == 0u) return f_odd();
+    return bitsf(lo + (hi - lo) * frand());
+}
+static uint32_t f_class(void) {
+    static const uint32_t k[] = {0u, 1u, 2u, 2u, 3u, 3u, 3u, 4u, 0xffffffffu, 0x80000000u, 7u};
+    return k[rn(sizeof k / sizeof k[0])];
+}
+
+/* Kinds: 0-7 ordinary; 8 no frustums; 9 more than 8 frustums (classes 6 and 7 land on arg3's dwords at +0x20); 10
+ * odd floats in many places; 11 arg5 with every bit and classes of 2 or 3; 12 arg3 in the caller's stack above the
+ * frame; 13 a result dword over the frame, 14 over this +0x38 or +0x88, 15 over arg5's dwords, 16 over the planes
+ * (all declined); 17 EDI is not the frame's arg3 (declined); 18 an MXCSR the core declines; 19 a sweep that crosses
+ * the planes (the sphere starts behind one plane). */
+static void frustum_case(int it, frustum_stats *st) {
+    uint32_t kind = rn(20), F, self, n, base, arg3, arg4, arg5, i, j, r[8], fl, mx, odd = kind == 10u;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    F = g_stack_top - 0x58u - 4u * rn(48);
+    g_thp = g_treg + 0x40u;
+    n = kind == 8u ? 0u : kind == 9u ? 9u + rn(12) : rn(9);
+    base = rn(4) == 0u ? rn(80) : rn(4) == 0u ? rnd() : rn(8);
+    self = t_take(0x780u + 0x60u * (n != 0u ? n : 1u), 4u);
+    native_wr32(self + 0x38u, base);
+    native_wr32(self + 0x88u, n);
+    for (i = 0u; i < 6u * n; ++i) { /* plane {a, b, c, d} */
+        const uint32_t q = self + 0x780u + 0x10u * i;
+        native_wr32(q, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 4u, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 8u, f_val(-1.0f, 1.0f, odd));
+        native_wr32(q + 0xcu, f_val(-8.0f, 8.0f, odd));
+    }
+    arg3 = kind == 12u ? F + 0x54u + 4u * rn(3) : t_take(0x28u + 4u * n, 4u);
+    if (kind == 12u && n > 6u) n = 6u, native_wr32(self + 0x88u, n);
+    arg4 = rn(2) ? rnd() : rnd() & ~4u;
+    arg5 = rn(3) == 0u ? 0u : t_take(0x28u + 4u * n, 4u);
+    if (kind == 11u && arg5 == 0u) arg5 = t_take(0x28u + 4u * n, 4u);
+    native_wr32(arg3, f_class());
+    native_wr32(arg3 + 0x20u, rnd());
+    native_wr32(arg3 + 0x24u, rnd());
+    for (i = 0u; i < n; ++i) native_wr32(arg3 + 8u + 4u * i, rnd());
+    if (arg5 != 0u) {
+        native_wr32(arg5 + 0x20u, kind == 11u ? 0xffffffffu : rn(3) == 0u ? 0u : rnd());
+        native_wr32(arg5 + 0x24u, kind == 11u ? 0xffffffffu : rnd());
+        for (i = 0u; i < n; ++i) native_wr32(arg5 + 8u + 4u * i, kind == 11u ? 2u + rn(2) : f_class());
+    }
+    if (n != 0u) { /* a result dword over something the loop reads */
+        uint32_t over = 0u, wat;
+        if (kind == 13u) over = F + 4u * rn(21);
+        if (kind == 14u) over = self + (rn(2) ? 0x38u : 0x88u);
+        if (kind == 15u && arg5 != 0u) over = arg5 + (rn(2) ? 0x20u + 4u * rn(2) : 8u + 4u * rn(n));
+        if (kind == 16u) over = self + 0x780u + 4u * rn(24u * n);
+        if (over != 0u) {
+            wat = rn(3); /* +0, +0x20 or a class */
+            arg3 = over - (wat == 0u ? 0u : wat == 1u ? 0x20u + 4u * rn(2) : 8u + 4u * rn(n));
+        }
+    }
+    /* the frame at the resume point */
+    native_wr32(F + 8u, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0xcu, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0x10u, f_val(-4.0f, 4.0f, odd));
+    native_wr32(F + 0x20u, f_val(0.0f, 3.0f, odd));
+    native_wr32(F + 0x28u, f_val(-6.0f, 6.0f, odd));
+    native_wr32(F + 0x2cu, f_val(-6.0f, 6.0f, odd));
+    native_wr32(F + 0x30u, f_val(-6.0f, 6.0f, odd));
+    if (kind == 19u && n != 0u) { /* behind plane 0 of frustum 0 by more than r, swept across it */
+        const uint32_t q = self + 0x780u;
+        native_wr32(q, bitsf(1.0f)), native_wr32(q + 4u, 0u), native_wr32(q + 8u, 0u), native_wr32(q + 0xcu, 0u);
+        native_wr32(F + 0x30u, bitsf(-5.0f)), native_wr32(F + 0x20u, bitsf(1.0f)), native_wr32(F + 8u, bitsf(rn(2) ? 8.0f : 1.0f));
+    }
+    native_wr32(F + 0x34u, self);
+    native_wr32(F + 0x3cu, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(F + 0x44u, f_val(0.0f, 2.0f, odd));
+    native_wr32(F + 0x48u, arg3);
+    native_wr32(F + 0x4cu, arg4);
+    native_wr32(F + 0x50u, arg5);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = F;
+    r[7] = kind == 17u ? arg3 + 4u : arg3;
+    fl = rnd() & FLAGS_MASK;
+    mx = kind == 18u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    fp_case_setup(0x027fu, rn(4));
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x11448aa0 case %d: kind %u, %u frustums from bit %u, arg3 %08x, arg4 %08x, arg5 %08x, F %08x, mxcsr %04x",
+            it, kind, n, base, arg3, arg4, arg5, F, mx);
+    (void)j;
+    frustum_compare(r, fl, mx, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at the resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_frustum(const native_case_head *h, const char *head, frustum_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0 + 0x3cu, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    frustum_compare(r, fl, h->mxcsr, head, st);
+}
+
 /* Delta 0 when every block is free here, else the first base address (from 0x80000000 up, then from 0x01000000)
  * that takes the lowest block of the case and leaves every block free. Returns 0 and sets *found when one fits. */
 static uint32_t pick_delta(const native_case_head *h, const native_case_range *const *rg, int *found) {
@@ -2223,6 +2669,8 @@ static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
     tiles_stats tst;
+    blend_stats bst;
+    frustum_stats fst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -2234,6 +2682,8 @@ static int run_cases(const char *path) {
     }
     memset(st, 0, sizeof st);
     memset(&tst, 0, sizeof tst);
+    memset(&bst, 0, sizeof bst);
+    memset(&fst, 0, sizeof fst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -2243,7 +2693,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles;
+        int tiles, blend, frus;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -2258,14 +2708,18 @@ static int run_cases(const char *path) {
             break;
         }
         tiles = native_tiles_entry(h.entry) >= 0;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles) {
+        blend = h.entry == NATIVE_BLEND_RESUME;
+        frus = h.entry == NATIVE_FRUSTUM_RESUME;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
+        bst.cases += blend;
+        fst.cases += frus;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -2283,6 +2737,8 @@ static int run_cases(const char *path) {
         if (!found || !map_blocks()) {
             ++s->unmapped;
             tst.unmapped += tiles;
+            bst.unmapped += blend;
+            fst.unmapped += frus;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -2293,13 +2749,20 @@ static int run_cases(const char *path) {
         if (tiles) {
             if (delta == 0u) ++tst.own; else ++tst.moved;
         }
+        if (blend) {
+            if (delta == 0u) ++bst.own; else ++bst.moved;
+        }
+        if (frus) {
+            if (delta == 0u) ++fst.own; else ++fst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
         }
         for (i = 0u; i < h.n_ranges; ++i) {
-            if (rg[i]->flags & NATIVE_RANGE_IMAGE) {
-                if (rg[i]->addr < TABLE_PAGE || (uint64_t)rg[i]->addr + rg[i]->len > TABLE_PAGE + 0x1000u ||
+            if (rg[i]->flags & NATIVE_RANGE_IMAGE) { /* the table's page, or the page of 0x11448aa0's xorps operand */
+                const uint32_t page = rg[i]->addr & ~0xfffu;
+                if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE) || (uint64_t)rg[i]->addr + rg[i]->len > page + 0x1000u ||
                     memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
                     image_ok = 0;
                 }
@@ -2335,10 +2798,18 @@ static int run_cases(const char *path) {
             ++s->mismatches;
             tst.image_differs += tiles;
             tst.mismatches += tiles;
+            bst.image_differs += blend;
+            bst.mismatches += blend;
+            fst.image_differs += frus;
+            fst.mismatches += frus;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
             rec_tiles(&h, head, &tst);
+        } else if (blend) {
+            rec_blend(&h, head, &bst);
+        } else if (frus) {
+            rec_frustum(&h, head, &fst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -2370,9 +2841,26 @@ static int run_cases(const char *path) {
            "texels=%llu pushes=%llu\n", tst.cases, tst.mismatches, tst.compared, tst.raised, tst.handed_back, tst.own, tst.moved, tst.unmapped,
            tst.image_differs, tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows,
            tst.texels, tst.pushes);
+    printf("recorded 0x11357e10: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", bst.cases, bst.mismatches, bst.compared, bst.handed_back, bst.own, bst.moved,
+           bst.unmapped);
+    printf("RESULT original recorded 11357e10 cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d no_rows=%d no_elements=%d rows=%llu elements=%llu\n", bst.cases, bst.mismatches, bst.compared,
+           bst.handed_back, bst.own, bst.moved, bst.unmapped, bst.image_differs, bst.no_rows, bst.no_elements, bst.rows,
+           bst.elements);
+    printf("recorded 0x11448aa0: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", fst.cases, fst.mismatches, fst.compared, fst.handed_back, fst.own, fst.moved,
+           fst.unmapped);
+    printf("RESULT original recorded 11448aa0 cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d no_frustums=%d frustums=%llu tested=%llu planes=%llu\n", fst.cases, fst.mismatches, fst.compared,
+           fst.handed_back, fst.own, fst.moved, fst.unmapped, fst.image_differs, fst.no_frustums, fst.frustums, fst.tested,
+           fst.planes);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
-           tst.mismatches == 0 && tst.unmapped == 0 ? 0 : 1;
+           tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
+                   fst.unmapped == 0
+               ? 0
+               : 1;
 }
 
 /* ==== main ============================================================================================= */
@@ -2382,6 +2870,13 @@ int main(int argc, char **argv) {
     static const uint8_t ret4[3] = {0xc2u, 0x04u, 0x00u}, retc[3] = {0xc2u, 0x0cu, 0x00u}, ret8[3] = {0xc2u, 0x08u, 0x00u};
     static const uint8_t tiles_head[8] = {0x83u, 0xecu, 0x10u, 0x53u, 0x8bu, 0x5cu, 0x24u, 0x18u}; /* sub esp, 0x10; push ebx; mov ebx, [esp+0x18] */
     static const uint8_t push_head[4] = {0x56u, 0x8bu, 0xf1u, 0x57u};                              /* push esi; mov esi, ecx; push edi */
+    static const uint8_t blend_head[7] = {0x83u, 0xecu, 0x1cu, 0x53u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x1c; push ebx; push esi; mov esi, ecx */
+    static const uint8_t blend_call[5] = {0xe8u, 0x7eu, 0xd2u, 0xdbu, 0xfeu};             /* 0x11357e1d call 0x101150a0 */
+    static const uint8_t frustum_head[6] = {0x83u, 0xecu, 0x34u, 0x83u, 0xb9u, 0x88u}; /* sub esp, 0x34; cmp dword [ecx+0x88], */
+    static const uint8_t frustum_call[3] = {0xffu, 0x50u, 0x58u};                     /* 0x11448b5e call [eax+0x58] */
+    static const uint8_t ret14[3] = {0xc2u, 0x14u, 0x00u};
+    blend_stats bst;
+    frustum_stats fst;
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
     dxt_stats ds;
     cells_stats cst;
@@ -2414,11 +2909,17 @@ int main(int argc, char **argv) {
     map_fixed(DEVICE_PAGE, DEVICE_PAGE + 0x1000u, "the page of 0x120f5ccc");
     map_fixed(FREE_ENTRY, ALLOC_ENTRY + 6u, "0x100fcc50/0x100fcc80 stubs");
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
+    map_fixed(BLEND_LO, BLEND_HI, "0x11357e10");
+    map_fixed(FRUSTUM_LO, FRUSTUM_HI, "0x11448aa0");
+    map_fixed(FRUSTUM_SIGN_PAGE, FRUSTUM_SIGN_PAGE + 0x1000u, "image page 0x11745000");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, TABLE_PAGE, 0x1000u);
     read_image(f, TILES_LO, TILES_HI - TILES_LO);
     read_image(f, PUSH_LO, PUSH_HI - PUSH_LO);
+    read_image(f, BLEND_LO, BLEND_HI - BLEND_LO);
+    read_image(f, FRUSTUM_LO, FRUSTUM_HI - FRUSTUM_LO);
+    read_image(f, FRUSTUM_SIGN_PAGE, 0x1000u);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -2429,6 +2930,12 @@ int main(int argc, char **argv) {
     expect_bytes(TILES_HI - 3u, ret8, 3u);
     expect_bytes(PUSH_LO, push_head, 4u);
     expect_bytes(PUSH_HI - 3u, ret4, 3u);
+    expect_bytes(BLEND_LO, blend_head, 7u);
+    expect_bytes(NATIVE_BLEND_RESUME - 5u, blend_call, 5u);
+    expect_bytes(BLEND_HI - 3u, ret4, 3u);
+    expect_bytes(FRUSTUM_LO, frustum_head, 6u);
+    expect_bytes(NATIVE_FRUSTUM_RESUME - 3u, frustum_call, 3u);
+    expect_bytes(0x11448d23u, ret14, 3u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -2487,6 +2994,14 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         tiles_case(it, &tst);
     }
+    memset(&bst, 0, sizeof bst);
+    for (it = 0; it < iters; ++it) {
+        blend_case(it, &bst);
+    }
+    memset(&fst, 0, sizeof fst);
+    for (it = 0; it < iters; ++it) {
+        frustum_case(it, &fst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -2508,6 +3023,15 @@ int main(int argc, char **argv) {
            "%d handed to the lifted body (declined at the resume point)\n", tst.cases, tst.mismatches, tst.compared, tst.raised,
            tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows, tst.texels,
            tst.pushes, tst.handed_back);
+    printf("0x11357e10: %d cases, %d mismatches, %d compared (%d with no rows, %d with rows of no elements; %llu rows, %llu "
+           "elements), %d handed to the lifted body (declined at the resume point; kinds 10-19 are cases it must decline: "
+           "%d/%d/%d/%d/%d/%d/%d/%d/%d/%d)\n", bst.cases, bst.mismatches, bst.compared, bst.no_rows, bst.no_elements, bst.rows,
+           bst.elements, bst.handed_back, bst.kinds[10], bst.kinds[11], bst.kinds[12], bst.kinds[13], bst.kinds[14],
+           bst.kinds[15], bst.kinds[16], bst.kinds[17], bst.kinds[18], bst.kinds[19]);
+    printf("0x11448aa0: %d cases, %d mismatches, %d compared (%d with no frustums; %llu frustums, %llu tested against %llu "
+           "planes), %d handed to the lifted body (declined at the resume point; kinds 13-18 are cases it must decline: "
+           "%d/%d/%d/%d/%d/%d)\n", fst.cases, fst.mismatches, fst.compared, fst.no_frustums, fst.frustums, fst.tested, fst.planes,
+           fst.handed_back, fst.kinds[13], fst.kinds[14], fst.kinds[15], fst.kinds[16], fst.kinds[17], fst.kinds[18]);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -2523,5 +3047,5 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
-    return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 ? 0 : 1;
+    return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 ? 0 : 1;
 }

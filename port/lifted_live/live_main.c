@@ -6087,20 +6087,27 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
 
 /* port/native/live_native.c: calls at each stand-in's entry while they are on, run natively and handed back; with
  * --native-capture, calls at each entry, records written and sampled calls not recorded; for 0x1156d710 (whose
- * entries are its resume points) where its runs ended, the texels read and the pushes made. */
-#define LIVE_NATIVE_N 3
-static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710"};
+ * entries are its resume points) where its runs ended, the texels read and the pushes made; for 0x11357e10 (whose
+ * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
+ * the frustums walked, those tested against planes and the planes tested. */
+#define LIVE_NATIVE_N 5
+static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0"};
 void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
 void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
 void live_native_tiles_stats(uint64_t out[6]);
+void live_native_blend_stats(uint64_t out[2]);
+void live_native_frustum_stats(uint64_t out[3]);
 int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
  * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
  * bench, means of 2 exclusive runs each); why faster frames give fewer ticks is not known (lane p-perf's guarded
- * mirrors show the same trade), so the battle's game time keeps the lifted body until it is. */
-static const uint32_t g_native_default_off[] = {0x1156d710u};
+ * mirrors show the same trade), so the battle's game time keeps the lifted body until it is. 0x11357e10 (lane
+ * q-native2, 2026-12-02) shows that trade too: on the same ticks, with the other defaults, 12.81 fps against 11.34 and
+ * 11.27 but 7.10 ticks/s against 7.80 and 7.84 (exclusive runs qn2_all_1 against qn2_noblend_1 and qn2_noblend_2, the
+ * pair's spread 0.5%), so it stays off by the same rule. */
+static const uint32_t g_native_default_off[] = {0x1156d710u, 0x11357e10u};
 static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
 static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
@@ -6220,10 +6227,12 @@ static void report(int stopped) {
                (long)g_display_ignored);
     }
     {
-        uint64_t n[2 * LIVE_NATIVE_N], t[6];
+        uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3];
         int k;
         live_native_counts(n);
         live_native_tiles_stats(t);
+        live_native_blend_stats(b);
+        live_native_frustum_stats(fr);
         printf("native stand-ins:             %s: ", g_native_on ? "on" : "off (--native 0)");
         for (k = 0; k < LIVE_NATIVE_N; ++k) {
             printf("%s%s ran %llu, handed back %llu", k != 0 ? "; " : "", g_native_names[k], (unsigned long long)n[2 * k],
@@ -6240,6 +6249,10 @@ static void report(int stopped) {
                "the checks refused, %llu at a count the checks refused; %llu texels read, %llu pushes made\n",
                (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
                (unsigned long long)t[4], (unsigned long long)t[5]);
+        printf("native 11357e10 runs:         %llu rows walked, %llu elements made\n", (unsigned long long)b[0],
+               (unsigned long long)b[1]);
+        printf("native 11448aa0 runs:         %llu frustums walked, %llu of them tested against %llu planes\n",
+               (unsigned long long)fr[0], (unsigned long long)fr[1], (unsigned long long)fr[2]);
         if (g_native_capture[0] != '\0') {
             uint64_t calls[LIVE_NATIVE_N], written[LIVE_NATIVE_N], skipped[LIVE_NATIVE_N];
             live_native_capture_counts(calls, written, skipped);
@@ -6411,7 +6424,7 @@ int main(int argc, char **argv) {
             g_native_on = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }
@@ -6487,7 +6500,7 @@ int main(int argc, char **argv) {
             "                        presented to this .bmp first (waiting at most 10 s for it)\n"
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
-            "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 is)\n"
+            "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             INP_STOP_USAGE
             INP_USAGE);
