@@ -1432,6 +1432,98 @@ its one run to the menu, because the stop note `run_original.blocked` stands.
 Two lifted runs, or one side alone, never count for the battle rung
 (`milestones.battle_check`).
 
+### Battle pace: frames versus ticks
+
+Why a faster frame can make the battle tick slower (lane q-pace, 2026-12-02).
+The scheduler, read from the image:
+
+- The main loop `0x100dbf80` measures each frame with `timeGetTime`
+  (`0x112e2bb0`, between `timeBeginPeriod(1)` and `timeEndPeriod(1)`), clamps
+  it to 300 ms (`0x100dc253`) and hands it, through the battle mode's vfn
+  `0x20` (`0x10215150`), to the tick provider. A replay's provider (vtable
+  `0x11753f70`, built by `0x101ce490`) adds it to its game clock T (`+0x60`)
+  at `0x10215780`, but T may lead the next tick's time N (`+0x68`) by at most
+  300 ms times the game speed (`0x1174025c`, clamp at `0x10215863`): time
+  beyond that is dropped.
+- The loop then asks the mode for ticks (`0x100dc7af`-`0x100dc9a7`). Its vfn 0
+  (`0x10206140`) first calls vfn `0x90` (`0x1020fa90`), which answers "no tick"
+  while the tick started on a worker is still running (`+0x64408` set and
+  `+0x640d8` still 1), and only then pops the provider (`0x10205fe0`: a tick
+  is due when T >= N, `0x1021d600`; the pop adds 100 ms to N).
+- A popped tick goes to vfn `0x94` (`0x1030f9e0`): it takes the worker's
+  result (or runs the model tick `0x101b0ac0` on the main thread when none was
+  started), writes the sync log, and then vfn `0x74` (`0x10307220`) starts the
+  next tick at once as a thread-pool job (`0x103073a0`, run by `0x1030fbd0`)
+  and spins at most 2 ms for it to start, never for it to end.
+
+So with the asynchronous tick a frame takes at most one tick, and a tick is
+taken at the first frame whose poll comes after the worker has finished it.
+The earliest the next tick can be taken is R = (the main thread's work from
+the pop to the dispatch) + W (the worker's model tick) after the pop; with
+frames of F ms the ticks come about every F x ceil(R / F) ms while the game
+clock is ahead of N, and they keep T's own pace (100 ms) whatever the frame's
+phase only when R + F <= 100 ms. Ticks per second therefore do not rise with
+frames per second: with R near 100 ms, F = 95 ms gives one frame per tick and
+F = 76 ms two (152 ms). When the ticks fall behind, the provider's cap drops
+the game time beyond 300 ms: the battle runs slower than real time rather
+than catching up.
+
+`live.exe --probe-trace <path>` writes every probe hit (time, thread, the
+eight registers) and every Present's time; `scripts/lift/pace_trace.py` has
+the probe list and reads the trace:
+
+    python scripts/lift/build_live.py --log-at "$(python scripts/lift/pace_trace.py probes)"
+    python scripts/lift/battle_ticks.py run <label> --exclusive --replay pydna_I.replay --ticks 388 --live-args "--probe-trace <path>"
+    python scripts/lift/pace_trace.py report <path> --ticks generated/lifted/battle_ticks/<label>/ticks --from-tick 280 --to-tick 387
+
+Traced Pydna replays (`pydna_I.replay`, 388 ticks, every one identical to
+`pydna_replay_ebbe18b_20261201_0152`), ticks 280-387, one exclusive hold per
+pair, no compiler running at any run's start or end. R is the pop to the
+worker's end; "busy" counts the ticks with a frame before them whose poll found
+the job still running. Runs marked "behind" had the game's window behind
+another one: their pace is not a measurement, their mechanism rows are.
+
+| run | build | ticks/s | tick to tick, ms (p10-p90) | Presents/s, ms | W, ms (p10-p90) | W on the CPU | R, ms (p10-p90) | busy |
+|---|---|---|---|---|---|---|---|---|
+| pace_def_1 | default | 7.83 | 101.8 (93.6-183.2) | 10.55, 94.9 | 84.4 (79.1-114.6) | | 94.4 (89.1-125.8) | 37 of 107 |
+| pace_on_1 | `--native-on 1156d710` | 6.30 | 152.5 (143.2-171.7) | 13.09, 76.6 | 95.1 (89.1-108.1) | | 105.1 (99.0-118.5) | 107 of 107 |
+| pace_def_2 (behind) | default | 6.43 | 187.6 (109.1-203.3) | 9.86, 104.3 | 99.6 (89.5-147.6) | | 109.6 (98.9-157.1) | 57 of 107 |
+| pace_on_2 | `--native-on 1156d710` | 6.45 | 150.1 (141.8-166.9) | 13.16, 75.8 | 95.0 (89.9-104.2) | | 105.3 (99.8-114.8) | 103 of 107 |
+| pace_deep_def (behind) | default | 8.65 | 98.0 (93.1-178.1) | 10.53, 96.0 | 82.4 (79.9-97.7) | 97.2% | 92.4 (89.6-108.5) | 23 of 107 |
+| pace_deep_on (behind) | `--native-on 1156d710` | 6.29 | 151.9 (143.8-168.8) | 13.13, 76.8 | 93.8 (89.7-102.5) | 96.5% | 103.9 (99.8-115.0) | 107 of 107 |
+
+In every trace: each worker's end was followed by a popped tick at the next
+poll and no poll reported the job running after it had ended (the rule above,
+checked hit by hit); the main thread never waited for the job (0 ms at
+`0x1030fa00`); the dispatch reached the worker in at most 0.4 ms; every frame's
+increment of T equalled its measured milliseconds, and those matched the
+Present-to-Present times (95.0 against 94.9 ms, 76.5 against 76.6 ms); no
+frame found T behind N. The main thread spends about 10 ms of R between the
+pop and the dispatch (the sync log written at `0x1030faac`, then `0x10307220`).
+The original (`records/runs/20261201_212129`, ticks 280-387): 10.16 ticks a
+second, median 100.0 ms (p10 66.7, p90 133.2), every gap a whole number of
+33.3 ms frames (66 of 107 three, 20 two, 19 four, 2 one): ticks on T's pace.
+
+So the trade is the engine's own design (at most one asynchronous tick per
+frame, polled without waiting) meeting a lifted model tick as long as a frame:
+no clock or thread of the runner distorts it. W is the worker running lifted
+code (96-97% of W is the thread's own processor time, `QueryThreadCycleTime`),
+98% of it in one call: `0x101b5d90`, which `0x101b35f0` (called at
+`0x101b0bee`) makes at `0x101b39e9` in phase 7 (`[ebx+0x14]` at `0x101b375c`,
+jump table `0x101b3ddc`). In the `--native-on` builds the same ticks take the
+worker about 10 ms longer (W 95.1 and 95.0 against 84.4 ms in the runs in
+front; processor time 89.9 against 80.2 ms in the deep pair); why is not
+established. A further run probed inside `0x101b5d90` (its counts are valid;
+it overlapped other lanes' compiles and its trace was cut at 2^20 hits, so it
+has no times): in each of the 112 phase-7 calls of `0x101b5d90` the
+thread-pool paths are taken (the flag byte `0x1193798d` set: `0x1012eac0` at
+`0x101b642b`, and `0x101b85e0` at `0x101b621e`, which reaches `0x1012e5a0`),
+and the worker itself walks `[ebx+0x288]` twice, calling vfn 8 (`0x101b6240`)
+and vfn 0xc (`0x101b63aa`) 5592 times each on average.
+The fix this implies is to bring R well under a frame by making the lifted
+code under `0x101b5d90` faster; making the poll wait for the job would change
+the engine's scheduling, not restore it.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by
