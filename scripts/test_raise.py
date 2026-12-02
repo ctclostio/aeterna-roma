@@ -10,7 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
 sys.path.insert(0, str(ROOT / "scripts" / "lift" / "raise"))
 
-import capstone  # noqa: E402
+try:
+    import capstone  # noqa: E402
+except ImportError:  # the CI Python jobs install no packages; the decoding tests need capstone
+    capstone = None
+NEEDS_CAPSTONE = unittest.skipIf(capstone is None, "capstone is not installed")
 
 import raiser  # noqa: E402
 from image import IMAGE_PATH  # noqa: E402
@@ -70,6 +74,7 @@ class Liveness(unittest.TestCase):
         self.assertEqual(b.live_in, {"cf"})
 
 
+@NEEDS_CAPSTONE
 class Successors(unittest.TestCase):
     def test_branches_calls_and_returns(self):
         import ops  # noqa: PLC0415
@@ -82,6 +87,7 @@ class Successors(unittest.TestCase):
         self.assertEqual(raiser.successors(ret, ops.Ins(ret), starts), [None])
 
 
+@NEEDS_CAPSTONE
 class FloatingPoint(unittest.TestCase):
     def test_what_counts_as_floating_point(self):
         self.assertTrue(raiser.is_fp(decode(bytes.fromhex("d9442404"))))  # fld dword [esp+4]
@@ -104,6 +110,7 @@ class FloatingPoint(unittest.TestCase):
         self.assertFalse(raiser.is_fp(mov, "c->r[0] = lift_r32(c, c->r[4] + 0x4u);"))
 
 
+@NEEDS_CAPSTONE
 class Alignment(unittest.TestCase):
     """16-byte operands follow the lifter's rule (ops/thunks.py UNALIGNED_OK): live_sse.h's packed forms check
     the alignment inside the helper, so the raised check has to come first."""
@@ -121,6 +128,7 @@ class Alignment(unittest.TestCase):
         self.assertEqual(self.accesses("660f2f00"), [("a", 8, False)])  # comisd xmm0, [eax]: 8 bytes (MEM_SIZE_FIX)
 
 
+@NEEDS_CAPSTONE
 class Contract(unittest.TestCase):
     def test_instruction_effects(self):
         import contract  # noqa: PLC0415
@@ -136,6 +144,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(reads, {"ecx"})
 
 
+@NEEDS_CAPSTONE
 class Mutations(unittest.TestCase):
     CODE = ("void raised_10001000(lift_ctx *c) {\n"
             "    if (!(RZ_OK(eax + 0x8u, 4u))) { RZ_SPILL_R(); c->eip = 0x10001000u; RZ_FALLBACK(); }\n"
@@ -162,6 +171,7 @@ class Mutations(unittest.TestCase):
         self.assertIsNone(check_raised.mutate("void raised_1(lift_ctx *c) {\n}\n", "cond"))
 
 
+@NEEDS_CAPSTONE
 @unittest.skipUnless(IMAGE_PATH.exists(), "no game image in this checkout")
 class RaiseARealFunction(unittest.TestCase):
     def test_start_up_leaf(self):
