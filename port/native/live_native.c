@@ -26,16 +26,23 @@
 #include <intrin.h>
 #include <stdlib.h>
 
+#include "cell_pairs.h"
 #include "dxt1_strip.h"
+#include "frustum_classify.h"
 #include "grid_cells.h"
+#include "layer_blend.h"
 #include "native_cases.h"
 #include "tile_feedback.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
 LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
+LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
+LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
+LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
 
-#define NATIVE_N 3u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710 */
+#define NATIVE_N 6u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                      0x11448aa0, 0x1038a6a0 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -64,7 +71,7 @@ int live_native_set(int on) {
 /* live.exe --native-skip ENTRY: that stand-in hands every call to its lifted function while the others run, so one
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
-    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u};
+    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] == entry) {
@@ -76,8 +83,10 @@ int live_native_skip(uint32_t entry) {
 }
 
 /* Calls at a stand-in's entry while the stand-ins are on: [2k] ran natively, [2k+1] handed to the lifted
- * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70) and 2 (0x1156d710, whose "entries" are its four
- * resume points, tile_feedback.h). live.exe prints them in its report. */
+ * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
+ * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
+ * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h) and 5 (0x1038a6a0, whose "entries" are its
+ * entry and the returns of its three calls, cell_pairs.h). live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -101,15 +110,31 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * CAP_TILES_EVERY) and its records have a budget of their own (CAP_TILES_BYTES), so that they cannot crowd out the
  * others'. The Pydna replay (388 ticks) makes 10241 calls at the resume points, and its records are about 12 MiB
  * each (the grids' cells), so a sample of the first 64 and every 8th filled the budget with the first 63 calls
- * (2026-12-01, native_admit_off): the first 4 and every 192nd spread about 57 over the whole battle.
+ * (2026-12-01, native_admit_off): the first 4 and every 192nd spread about 57 over the whole battle. 0x11357e10's
+ * records hold rows of its layers and its target (layer_blend.h); they are sampled as CAP_BLEND_FIRST and
+ * CAP_BLEND_EVERY say, with a budget of their own (CAP_BLEND_BYTES). 0x11448aa0's records (frustum_classify.h) are
+ * small (its frame, results and planes), but its calls are many: they are sampled as CAP_FRUSTUM_FIRST and
+ * CAP_FRUSTUM_EVERY say, so that the CAP_CASES records spread over more of the battle. 0x1038a6a0's records
+ * (cell_pairs.h) hold the rest of an object's walk; they are sampled as CAP_PAIRS_FIRST and CAP_PAIRS_EVERY say, with a
+ * budget of their own (CAP_PAIRS_BYTES).
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
 #define CAP_TILES_FIRST 4u
 #define CAP_TILES_EVERY 192u
+#define CAP_BLEND_FIRST 64u
+#define CAP_BLEND_EVERY 256u
+#define CAP_FRUSTUM_FIRST 256u
+#define CAP_FRUSTUM_EVERY 1024u
+#define CAP_PAIRS_FIRST 256u
+#define CAP_PAIRS_EVERY 1024u
+#define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
+#define CAP_PAIRS_RANGES 16384u
+#define CAP_PAIRS_PTRS 16384u
 #define CAP_CASES 16384u
 #define CAP_CASE_BYTES 0x1000000u      /* 16 MiB */
 #define CAP_TILES_BYTES 0x30000000ull  /* 768 MiB */
+#define CAP_BLEND_BYTES 0x10000000ull  /* 256 MiB */
 #define CAP_BYTES 0x80000000ull        /* 2 GiB */
 
 static HANDLE cap_file = INVALID_HANDLE_VALUE;
@@ -133,8 +158,8 @@ int live_native_capture_open(const char *path) {
     return 1;
 }
 
-/* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points): calls at the entry, records written,
- * sampled calls not recorded. */
+/* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
+ * resume points): calls at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -145,17 +170,27 @@ void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIV
 }
 
 typedef struct cap_case {
-    native_case_range rg[512];
-    native_case_ptr ptr[264]; /* 0x1156d710: six, and one for each grid of the table a texel can reach (255) */
-    uint32_t n, np;
+    native_case_range *rg; /* rg_own, or a larger array (0x1038a6a0) */
+    native_case_ptr *ptr;
+    uint32_t n, np, rg_cap, ptr_cap;
     int bad; /* a range unmapped, or too many */
+    native_case_range rg_own[512];
+    native_case_ptr ptr_own[264]; /* 0x1156d710: six, and one for each grid of the table a texel can reach (255) */
 } cap_case;
+
+static void cap_init(cap_case *k) {
+    memset(k, 0, sizeof *k);
+    k->rg = k->rg_own;
+    k->ptr = k->ptr_own;
+    k->rg_cap = sizeof k->rg_own / sizeof k->rg_own[0];
+    k->ptr_cap = sizeof k->ptr_own / sizeof k->ptr_own[0];
+}
 
 static void cap_range(cap_case *k, uint8_t *const *pt, uint32_t addr, uint64_t len, uint32_t flags) {
     if (len == 0u) {
         return;
     }
-    if (len > CAP_CASE_BYTES || !native_mapped(pt, addr, len) || k->n == sizeof k->rg / sizeof k->rg[0]) {
+    if (len > CAP_CASE_BYTES || !native_mapped(pt, addr, len) || k->n == k->rg_cap) {
         k->bad = 1;
         return;
     }
@@ -166,6 +201,10 @@ static void cap_range(cap_case *k, uint8_t *const *pt, uint32_t addr, uint64_t l
 }
 
 static void cap_ptr(cap_case *k, uint32_t kind, uint32_t where) {
+    if (k->np == k->ptr_cap) {
+        k->bad = 1;
+        return;
+    }
     k->ptr[k->np].kind = kind;
     k->ptr[k->np].where = where;
     ++k->np;
@@ -196,8 +235,34 @@ static void cap_merge(cap_case *k) {
 
 /* Whether call number `call` of stand-in idx is in the sample. */
 static int cap_wanted(unsigned idx, uint64_t call) {
-    uint64_t first = idx == 2u ? CAP_TILES_FIRST : CAP_FIRST, every = idx == 2u ? CAP_TILES_EVERY : CAP_EVERY;
+    uint64_t first = idx == 2u   ? CAP_TILES_FIRST
+                     : idx == 3u ? CAP_BLEND_FIRST
+                     : idx == 4u ? CAP_FRUSTUM_FIRST
+                     : idx == 5u ? CAP_PAIRS_FIRST
+                                 : CAP_FIRST;
+    uint64_t every = idx == 2u   ? CAP_TILES_EVERY
+                     : idx == 3u ? CAP_BLEND_EVERY
+                     : idx == 4u ? CAP_FRUSTUM_EVERY
+                     : idx == 5u ? CAP_PAIRS_EVERY
+                                 : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
+}
+
+static int cap_ptr_order(const void *a, const void *b) {
+    const native_case_ptr *x = a, *y = b;
+    return x->kind != y->kind ? (x->kind < y->kind ? -1 : 1) : x->where < y->where ? -1 : x->where > y->where ? 1 : 0;
+}
+
+/* Drops a pointer named twice (a harness moves each named dword once). */
+static void cap_ptr_unique(cap_case *k) {
+    uint32_t i, n = 0u;
+    qsort(k->ptr, k->np, sizeof k->ptr[0], cap_ptr_order);
+    for (i = 0u; i < k->np; ++i) {
+        if (n == 0u || k->ptr[n - 1u].kind != k->ptr[i].kind || k->ptr[n - 1u].where != k->ptr[i].where) {
+            k->ptr[n++] = k->ptr[i];
+        }
+    }
+    k->np = n;
 }
 
 static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
@@ -213,6 +278,8 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
         return;
     }
     cap_merge(k);
+    cap_ptr_unique(k);
+    size = sizeof h + (uint64_t)k->np * sizeof(native_case_ptr);
     for (i = 0u; i < k->n; ++i) {
         data += sizeof(native_case_range) + ((k->rg[i].len + 3u) & ~3ull);
     }
@@ -252,7 +319,9 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
     }
     AcquireSRWLockExclusive(&cap_lock);
     ok = cap_bytes + size + data <= CAP_BYTES && (uint64_t)cap_written[idx] < CAP_CASES &&
-         (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES);
+         (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
+         (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
+         (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
@@ -273,7 +342,7 @@ static void cap_1156a650(lift_ctx *c) {
     if (!cap_wanted(0u, call)) {
         return;
     }
-    memset(&k, 0, sizeof k);
+    cap_init(&k);
     cap_range(&k, c->pt, esp0 - 0xa8u, 0xb0u, 0u);
     cap_range(&k, c->pt, ctx, 0x14u, 0u);
     if (k.bad) {
@@ -292,7 +361,7 @@ static void cap_1156a650(lift_ctx *c) {
         for (r = 0u; r < 4u; ++r) {
             cap_range(&k, c->pt, p.pitch * (p.begin + 4u * s + r) + p.src, (uint64_t)16u * p.blocks, 0u);
         }
-        if (k.n > sizeof k.rg / sizeof k.rg[0] - 4u) {
+        if (k.n > k.rg_cap - 4u) {
             cap_merge(&k);
         }
     }
@@ -315,7 +384,7 @@ static void cap_1018ce70(lift_ctx *c) {
     if (!cap_wanted(1u, call)) {
         return;
     }
-    memset(&k, 0, sizeof k);
+    cap_init(&k);
     cap_range(&k, c->pt, esp0 - 0x48u, 0x58u, 0u);
     if (k.bad) {
         cap_write(c, 1u, call, &k);
@@ -358,7 +427,7 @@ static void cap_1156d710(lift_ctx *c) {
     if (!cap_wanted(2u, call)) {
         return;
     }
-    memset(&k, 0, sizeof k);
+    cap_init(&k);
     cap_range(&k, c->pt, S, 0x2cu, 0u);
     cap_range(&k, c->pt, esi, 0x14u, 0u);
     if (k.bad) {
@@ -390,7 +459,7 @@ static void cap_1156d710(lift_ctx *c) {
         }
         cap_range(&k, c->pt, cells, 2u * (last + 1u), 0u);
         cap_ptr(&k, NATIVE_PTR_MEM, e);
-        if (k.n > sizeof k.rg / sizeof k.rg[0] - 8u) {
+        if (k.n > k.rg_cap - 8u) {
             cap_merge(&k);
         }
     }
@@ -425,6 +494,321 @@ static void cap_1156d710(lift_ctx *c) {
         cap_ptr(&k, NATIVE_PTR_MEM, esi + 0x10u);
     }
     cap_write(c, 2u, call, &k);
+}
+
+/* 0x11357e10 at its resume point (layer_blend.h): the frame [S - 4, S + 0x30), this +0..0x10, the rows {first, end};
+ * when there are rows, the target +0..0x14; when a row has elements, the parameters' +8..0xc, +0x30..0x38 and
+ * +0x48..0x4c, the blend +0..0x10, the two layer entries' +0x10..0x1c, and the spans of the rows' layer bytes and
+ * target dwords. Pointers: ESP, ESI, the frame's this (S+0x24) and rows (S+0x2c), this+0 (target), +8 (parameters),
+ * +0xc (blend), target+0x10 (its data), parameters+0x48 (the table) and each layer entry's +0x10 (its bytes). */
+static void cap_11357e10(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[3]) - 1u;
+    uint32_t S = c->r[LM_ESP], self = c->r[LM_ESI], rows_at, first, n, width, target, stride, data, params, blend, table, la, lb;
+    uint32_t sa, sb, da, db, k;
+    uint64_t dlo = 0u, dhi = 0u, alo = 0u, ahi = 0u, blo = 0u, bhi = 0u;
+    cap_case kc;
+    if (!cap_wanted(3u, call)) {
+        return;
+    }
+    cap_init(&kc);
+    cap_range(&kc, c->pt, S - 4u, 0x34u, 0u);
+    cap_range(&kc, c->pt, self, 0x10u, 0u);
+    if (kc.bad) {
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESI);
+    cap_ptr(&kc, NATIVE_PTR_MEM, S + 0x24u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, S + 0x2cu);
+    rows_at = native_rd32(S + 0x2cu);
+    cap_range(&kc, c->pt, rows_at, 8u, 0u);
+    if (kc.bad) {
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    first = native_rd32(rows_at);
+    n = native_rd32(rows_at + 4u) - first;
+    width = native_rd32(self + 4u);
+    target = native_rd32(self);
+    if (n == 0u) {
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    cap_range(&kc, c->pt, target, 0x14u, 0u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, self);
+    if (kc.bad || width == 0u || n > NATIVE_BLEND_ROWS_MAX || width > NATIVE_BLEND_ROWS_MAX) {
+        kc.bad |= width != 0u; /* rows of elements past the limits: not recorded */
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    stride = native_rd32(target + 4u);
+    data = native_rd32(target + 0x10u);
+    params = native_rd32(self + 8u);
+    blend = native_rd32(self + 0xcu);
+    cap_ptr(&kc, NATIVE_PTR_MEM, target + 0x10u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, self + 8u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, self + 0xcu);
+    cap_range(&kc, c->pt, params + 8u, 4u, 0u);
+    cap_range(&kc, c->pt, params + 0x30u, 8u, 0u);
+    cap_range(&kc, c->pt, params + 0x48u, 4u, 0u);
+    cap_range(&kc, c->pt, blend, 0x10u, 0u);
+    if (kc.bad) {
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    table = native_rd32(params + 0x48u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, params + 0x48u);
+    la = table + native_rd32(blend) * 0x48u;
+    lb = table + native_rd32(blend + 4u) * 0x48u;
+    cap_range(&kc, c->pt, la + 0x10u, 0xcu, 0u);
+    cap_range(&kc, c->pt, lb + 0x10u, 0xcu, 0u);
+    if (kc.bad) {
+        cap_write(c, 3u, call, &kc);
+        return;
+    }
+    cap_ptr(&kc, NATIVE_PTR_MEM, la + 0x10u);
+    if (lb != la) {
+        cap_ptr(&kc, NATIVE_PTR_MEM, lb + 0x10u);
+    }
+    da = native_rd32(la + 0x10u);
+    sa = native_rd32(la + 0x18u) & 31u;
+    db = native_rd32(lb + 0x10u);
+    sb = native_rd32(lb + 0x18u) & 31u;
+    for (k = 0u; k < n; ++k) { /* the spans of the rows, as the core walks them */
+        uint32_t row = first + k, d = data + 4u * (stride * row), a = da + 2u * (row << sa), b = db + 2u * (row << sb);
+        if (k == 0u || d < dlo) dlo = d;
+        if (k == 0u || (uint64_t)d + 4ull * width > dhi) dhi = (uint64_t)d + 4ull * width;
+        if (k == 0u || a < alo) alo = a;
+        if (k == 0u || (uint64_t)a + 2ull * width > ahi) ahi = (uint64_t)a + 2ull * width;
+        if (k == 0u || b < blo) blo = b;
+        if (k == 0u || (uint64_t)b + 2ull * width > bhi) bhi = (uint64_t)b + 2ull * width;
+    }
+    cap_range(&kc, c->pt, (uint32_t)dlo, dhi - dlo, 0u);
+    cap_range(&kc, c->pt, (uint32_t)alo, ahi - alo, 0u);
+    cap_range(&kc, c->pt, (uint32_t)blo, bhi - blo, 0u);
+    cap_write(c, 3u, call, &kc);
+}
+
+/* 0x11448aa0 at its resume point (frustum_classify.h): the frame [F, F + 0x54), this +0x38 and +0x88; when there
+ * are frustums, arg3's +0..4, +0x20..0x28 and +8..8 + 4n, arg5's +0x20..0x28 and +8..8 + 4n when arg5 is not 0, the
+ * planes of every frustum (this + 0x780, 0x60 bytes each) and the xorps operand (an image range). Pointers: ESP,
+ * EDI (arg3, kept from the entry), the frame's this (F+0x34), arg3 (F+0x48) and arg5 (F+0x50). */
+static void cap_11448aa0(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[4]) - 1u;
+    uint32_t F = c->r[LM_ESP], self, n, arg3, arg5;
+    cap_case kc;
+    if (!cap_wanted(4u, call)) {
+        return;
+    }
+    cap_init(&kc);
+    cap_range(&kc, c->pt, F, 0x54u, 0u);
+    if (kc.bad) {
+        cap_write(c, 4u, call, &kc);
+        return;
+    }
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_EDI);
+    cap_ptr(&kc, NATIVE_PTR_MEM, F + 0x34u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, F + 0x48u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, F + 0x50u);
+    self = native_rd32(F + 0x34u);
+    arg3 = native_rd32(F + 0x48u);
+    arg5 = native_rd32(F + 0x50u);
+    cap_range(&kc, c->pt, self + 0x38u, 4u, 0u);
+    cap_range(&kc, c->pt, self + 0x88u, 4u, 0u);
+    if (kc.bad) {
+        cap_write(c, 4u, call, &kc);
+        return;
+    }
+    n = native_rd32(self + 0x88u);
+    if (n == 0u || n > NATIVE_FRUSTUM_MAX) {
+        kc.bad |= n != 0u; /* more frustums than the core takes: not recorded */
+        cap_write(c, 4u, call, &kc);
+        return;
+    }
+    cap_range(&kc, c->pt, arg3, 4u, 0u);
+    cap_range(&kc, c->pt, arg3 + 0x20u, 8u, 0u);
+    cap_range(&kc, c->pt, arg3 + 8u, 4ull * n, 0u);
+    if (arg5 != 0u) {
+        cap_range(&kc, c->pt, arg5 + 0x20u, 8u, 0u);
+        cap_range(&kc, c->pt, arg5 + 8u, 4ull * n, 0u);
+    }
+    cap_range(&kc, c->pt, self + 0x780u, 0x60ull * n, 0u);
+    cap_range(&kc, c->pt, NATIVE_FRUSTUM_SIGN, 16u, NATIVE_RANGE_IMAGE);
+    cap_write(c, 4u, call, &kc);
+}
+
+/* 0x1038a6a0 at its entry or a resume point (cell_pairs.h): the frame ([ESP, ESP + 8) at the entry, else [ESP,
+ * S + 0x44)), this +0..0xd0, its cells (0x1c bytes each) and each cell's entry slot; then the rest of its walk from
+ * where the call is: each entry +0..0x18 and, when it is not its cell, its other object +0..0x80; the bit set and
+ * vector [arg, arg + 0x2010) and the vector's data [data, data + 2 * capacity); for this and each other object, the
+ * object 0x1038a450 reads (at +0x64 and +0x2c: +0..0x18, and its 256 floats at [+0x14]) and its id's float pair
+ * (0x120351f0 + 8 * the u16 at +0x68 / +0x30: FIXED); for an entry of kind 8, its object's first dword and the vtable
+ * slot +0x48 it calls (VCALL); 0x11bd17f8..0x11bd1800 and 0x11bd2484..0x11bd248c (FIXED) and the image's constants
+ * the code reads (IMAGE). Pointers: ESP, ECX (entry) or EDI and ESI (resume points), the frame's arg, cell and entry,
+ * this +0xc8 and +0x64, each cell's +0x18 and its slot, each entry's +8, +0xc (kind 8) and +0x14, each other's +0x2c,
+ * each such object's +0x14, a kind-8 object's +0 and the vector's data. A walk of more than CAP_PAIRS_WALK entries is
+ * not recorded. */
+#define CAP_PAIRS_WALK 4096u
+
+static void cap_pairs_obj(cap_case *k, uint8_t *const *pt, uint32_t at) {
+    uint32_t obj = native_rd32(at), tab;
+    if (obj == 0u) {
+        return;
+    }
+    cap_ptr(k, NATIVE_PTR_MEM, at);
+    cap_range(k, pt, obj, 0x18u, 0u);
+    if (k->bad) {
+        return;
+    }
+    tab = native_rd32(obj + 0x14u);
+    if (tab != 0u) {
+        cap_range(k, pt, tab, 0x400u, 0u);
+        cap_ptr(k, NATIVE_PTR_MEM, obj + 0x14u);
+    }
+}
+
+static void cap_1038a6a0(lift_ctx *c) {
+    static const uint32_t image[8][2] = {{0x1173e2b4u, 0x20u}, {NATIVE_PAIRS_ABS, 16u}, {NATIVE_PAIRS_SIGN, 16u},
+                                         {0x1176b2e8u, 4u},    {0x1176b35cu, 4u},       {0x117506a0u, 4u},
+                                         {0x117506e8u, 4u},    {0x1175076cu, 4u}};
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[5]) - 1u;
+    uint8_t *const *pt = c->pt;
+    uint32_t eip = c->eip, esp = c->r[LM_ESP], S, self, arg, cells = 0u, count, i = 0u, cell = 0u, e = 0u, walked = 0u, vcap, data;
+    cap_case *k;
+    if (!cap_wanted(5u, call)) {
+        return;
+    }
+    k = malloc(sizeof *k);
+    if (k == NULL) {
+        _InterlockedIncrement64(&cap_skipped[5]);
+        return;
+    }
+    cap_init(k);
+    k->rg = malloc(CAP_PAIRS_RANGES * sizeof *k->rg);
+    k->ptr = malloc(CAP_PAIRS_PTRS * sizeof *k->ptr);
+    k->rg_cap = CAP_PAIRS_RANGES;
+    k->ptr_cap = CAP_PAIRS_PTRS;
+    if (k->rg == NULL || k->ptr == NULL) {
+        _InterlockedIncrement64(&cap_skipped[5]);
+        goto done;
+    }
+    cap_ptr(k, NATIVE_PTR_REG, LM_ESP);
+    if (eip == NATIVE_PAIRS_ENTRY) {
+        S = esp - 0x3cu;
+        self = c->r[LM_ECX];
+        cap_range(k, pt, esp, 8u, 0u);
+        cap_ptr(k, NATIVE_PTR_REG, LM_ECX);
+        i = 0u;
+    } else {
+        S = eip == NATIVE_PAIRS_RESUME_PAIR ? esp + 0x28u : esp;
+        self = c->r[LM_EDI];
+        cap_range(k, pt, esp, (uint64_t)S + 0x44u - esp, 0u);
+        cap_range(k, pt, c->r[LM_ESI], 0x80u, 0u);
+        cap_ptr(k, NATIVE_PTR_REG, LM_EDI);
+        cap_ptr(k, NATIVE_PTR_REG, LM_ESI);
+        if (!k->bad) {
+            cell = native_rd32(S + 0x30u);
+            e = native_rd32(S + 0x34u);
+            i = native_rd32(S + 0x1cu) + 1u;
+            cap_ptr(k, NATIVE_PTR_MEM, S + 0x30u);
+            cap_ptr(k, NATIVE_PTR_MEM, S + 0x34u);
+        }
+    }
+    if (k->bad) {
+        cap_write(c, 5u, call, k);
+        goto done;
+    }
+    cap_ptr(k, NATIVE_PTR_MEM, S + 0x40u);
+    arg = native_rd32(S + 0x40u);
+    cap_range(k, pt, self, 0xd0u, 0u);
+    cap_range(k, pt, arg, 0x2010u, 0u);
+    if (k->bad) {
+        cap_write(c, 5u, call, k);
+        goto done;
+    }
+    vcap = native_rd32(arg + 0x2004u);
+    data = native_rd32(arg + 0x200cu);
+    if (data != 0u && vcap != 0u) {
+        cap_range(k, pt, data, 2ull * vcap, 0u);
+        cap_ptr(k, NATIVE_PTR_MEM, arg + 0x200cu);
+    }
+    cells = native_rd32(self + 0xc8u);
+    count = native_rd32(self + 0xccu);
+    if (count > 0x10000u) {
+        k->bad = 1;
+    } else if (count != 0u) {
+        cap_range(k, pt, cells, 0x1cull * count, 0u);
+        cap_ptr(k, NATIVE_PTR_MEM, self + 0xc8u);
+    }
+    cap_pairs_obj(k, pt, self + 0x64u);
+    cap_range(k, pt, NATIVE_PAIRS_TABLE + 8u * native_pairs_rd16(self + 0x68u), 8u, NATIVE_RANGE_FIXED);
+    cap_range(k, pt, 0x11bd17f8u, 8u, NATIVE_RANGE_FIXED);
+    cap_range(k, pt, 0x11bd2484u, 8u, NATIVE_RANGE_FIXED);
+    for (vcap = 0u; vcap < 8u; ++vcap) {
+        cap_range(k, pt, image[vcap][0], image[vcap][1], NATIVE_RANGE_IMAGE);
+    }
+    while (!k->bad) {
+        uint32_t o;
+        if (e == 0u) { /* the next cell's list */
+            uint32_t slot;
+            if (i >= count) {
+                break;
+            }
+            cell = cells + 0x1cu * i;
+            ++i;
+            slot = native_rd32(cell + 0x18u);
+            cap_ptr(k, NATIVE_PTR_MEM, cell + 0x18u);
+            cap_range(k, pt, slot, 4u, 0u);
+            if (k->bad) {
+                break;
+            }
+            cap_ptr(k, NATIVE_PTR_MEM, slot);
+            e = native_rd32(slot);
+            continue;
+        }
+        if (++walked > CAP_PAIRS_WALK) {
+            k->bad = 1;
+            break;
+        }
+        cap_range(k, pt, e, 0x18u, 0u);
+        if (k->bad) {
+            break;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, e + 0x14u);
+        if (e != cell) {
+            o = native_rd32(e + 8u);
+            cap_ptr(k, NATIVE_PTR_MEM, e + 8u);
+            cap_range(k, pt, o, 0x80u, 0u);
+            if (k->bad) {
+                break;
+            }
+            cap_pairs_obj(k, pt, o + 0x2cu);
+            cap_range(k, pt, NATIVE_PAIRS_TABLE + 8u * native_pairs_rd16(o + 0x30u), 8u, NATIVE_RANGE_FIXED);
+            if (native_rd32(e) == 8u) {
+                const uint32_t obj = native_rd32(e + 0xcu);
+                cap_ptr(k, NATIVE_PTR_MEM, e + 0xcu);
+                cap_range(k, pt, obj, 4u, 0u);
+                if (!k->bad) {
+                    cap_ptr(k, NATIVE_PTR_MEM, obj);
+                    cap_range(k, pt, native_rd32(obj) + 0x48u, 4u, NATIVE_RANGE_VCALL);
+                }
+            }
+        }
+        if (k->n > k->rg_cap - 16u) {
+            cap_merge(k);
+            if (k->n > k->rg_cap - 16u) {
+                k->bad = 1;
+            }
+        }
+        e = native_rd32(e + 0x14u);
+    }
+    cap_write(c, 5u, call, k);
+done:
+    if (k->rg != k->rg_own) free(k->rg);
+    if (k->ptr != k->ptr_own) free(k->ptr);
+    free(k);
 }
 
 /* ---- x87 -------------------------------------------------------------------------------------------------
@@ -571,4 +955,165 @@ void live_native_1156d710(lift_ctx *c) {
     }
     c->eip = o.eip;
     atomic_1156d710(c);
+}
+
+/* ---- 0x11357e10: rows of two layers blended into packed u16 pairs (layer_blend.h) ---------------------------
+ * The stand-in runs only at the resume point after 0x101150a0 (the CRT's _controlfp_s, which the lifted function
+ * calls from its entry); there it runs every row to the `ret 4`. Everywhere else, the entry included, and when the
+ * core declines, it hands over to the lifted function at the same address. [0] rows walked, [1] elements made. */
+static volatile __int64 blend_stats[2];
+
+void live_native_blend_stats(uint64_t out[2]) {
+    out[0] = (uint64_t)blend_stats[0];
+    out[1] = (uint64_t)blend_stats[1];
+}
+
+void live_native_11357e10(lift_ctx *c) {
+    native_blend_out o;
+    uint32_t i;
+    if (c->eip == NATIVE_BLEND_RESUME && cap_file != INVALID_HANDLE_VALUE) {
+        cap_11357e10(c);
+    }
+    if (c->eip != NATIVE_BLEND_RESUME || !native_on_k(3u)) {
+        atomic_11357e10(c);
+    }
+    if (!native_blend_run(c->pt, c->r, &o)) {
+        native_count(7u);
+        atomic_11357e10(c);
+    }
+    native_count(6u);
+    _InterlockedExchangeAdd64(&blend_stats[0], (__int64)o.rows);
+    _InterlockedExchangeAdd64(&blend_stats[1], (__int64)o.elements);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+    }
+    if (o.xmm_set) {
+        for (i = 0u; i < 5u; ++i) {
+            memset(c->xmm[i], 0, 16u);
+            memcpy(c->xmm[i], &o.xmm[i], 4u);
+        }
+    }
+    (void)lift_add32(c, o.fl_a, 0x1cu); /* 0x11357faa add esp, 0x1c: the flags at ret */
+    c->eip = o.eip;                     /* 0x11357fad ret 4 */
+    lift_leave(c);
+}
+
+/* ---- 0x11448aa0: a swept sphere classified against each frustum's six planes (frustum_classify.h) -----------
+ * The stand-in runs only at the resume point after the virtual call 0x11448b5e (whose callee the lifted function
+ * reaches through the dispatcher); there it runs every frustum to the `ret 0x14`. Everywhere else, the entry
+ * included, and when the core declines, it hands over to the lifted function at the same address. [0] frustums
+ * walked, [1] of them tested against planes, [2] planes tested. */
+static volatile __int64 frustum_stats[3];
+
+void live_native_frustum_stats(uint64_t out[3]) {
+    out[0] = (uint64_t)frustum_stats[0];
+    out[1] = (uint64_t)frustum_stats[1];
+    out[2] = (uint64_t)frustum_stats[2];
+}
+
+void live_native_11448aa0(lift_ctx *c) {
+    native_frustum_out o;
+    uint32_t i;
+    if (c->eip == NATIVE_FRUSTUM_RESUME && cap_file != INVALID_HANDLE_VALUE) {
+        cap_11448aa0(c);
+    }
+    if (c->eip != NATIVE_FRUSTUM_RESUME || !native_on_k(4u)) {
+        atomic_11448aa0(c);
+    }
+    if (!native_frustum_run(c->pt, c->r, &o)) {
+        native_count(9u);
+        atomic_11448aa0(c);
+    }
+    native_count(8u);
+    _InterlockedExchangeAdd64(&frustum_stats[0], (__int64)o.frustums);
+    _InterlockedExchangeAdd64(&frustum_stats[1], (__int64)o.tested);
+    _InterlockedExchangeAdd64(&frustum_stats[2], (__int64)o.planes);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+        if (o.xmm_set & (1u << i)) {
+            memcpy(c->xmm[i], o.xmm[i], 16u);
+        }
+    }
+    (void)lift_add32(c, o.fl_a, 0x34u); /* 0x11448d20 add esp, 0x34: the flags at ret */
+    c->eip = o.eip;                     /* 0x11448d23 ret 0x14 */
+    lift_leave(c);
+}
+
+/* ---- 0x1038a6a0: an object's grid cells walked, each other object met once (cell_pairs.h) ----------------------
+ * The stand-in runs from the entry and from the returns of the function's three calls (0x1038a784, 0x1038a91b,
+ * 0x1038ad8a); everywhere else, and when the core declines, it hands over to the lifted function at the same address.
+ * The core hands the function back at its calls (0x101a2d50 with no room, 0x1038a450, the virtual call of a kind-8
+ * entry) and before a read of an unmapped byte, with the state the original has there. [0] ran to the `ret 4`, handed
+ * back [1] at the call of 0x1038a450, [2] at an append with no room, [3] at a kind-8 entry, [4] elsewhere; [5] entries
+ * walked, [6] ids appended here, [7] runs from the return of 0x1038a450. */
+static volatile __int64 pairs_stats[8];
+
+void live_native_pairs_stats(uint64_t out[8]) {
+    unsigned k;
+    for (k = 0u; k < 8u; ++k) {
+        out[k] = (uint64_t)pairs_stats[k];
+    }
+}
+
+void live_native_1038a6a0(lift_ctx *c) {
+    native_pairs_out o;
+    const uint32_t eip = c->eip;
+    uint32_t i;
+    const int start = eip == NATIVE_PAIRS_ENTRY || eip == NATIVE_PAIRS_RESUME_PUSH || eip == NATIVE_PAIRS_RESUME_PAIR ||
+                      eip == NATIVE_PAIRS_RESUME_KIND8;
+    if (start && cap_file != INVALID_HANDLE_VALUE) {
+        cap_1038a6a0(c);
+    }
+    if (!start || !native_on_k(5u)) {
+        atomic_1038a6a0(c);
+    }
+    if (!native_pairs_run(c->pt, eip, c->r, (const uint8_t(*)[16])c->xmm, &o)) {
+        native_count(11u);
+        atomic_1038a6a0(c);
+    }
+    native_count(10u);
+    i = o.done                                ? 0u
+        : o.eip == NATIVE_PAIRS_AT_PAIR       ? 1u
+        : o.eip == NATIVE_PAIRS_AT_PUSH       ? 2u
+        : o.eip == NATIVE_PAIRS_AT_KIND8      ? 3u
+                                              : 4u;
+    _InterlockedIncrement64(&pairs_stats[i]);
+    _InterlockedExchangeAdd64(&pairs_stats[5], (__int64)o.entries);
+    _InterlockedExchangeAdd64(&pairs_stats[6], (__int64)o.appended);
+    _InterlockedExchangeAdd64(&pairs_stats[7], (__int64)o.pairs);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+    }
+    memcpy(c->xmm, o.xmm, sizeof o.xmm);
+    switch (o.fl_kind) {
+    case NATIVE_PAIRS_FL_ADD:
+        (void)lift_add32(c, o.fl_a, o.fl_b); /* 0x1038adbc add esp, 0x34: the flags at ret */
+        break;
+    case NATIVE_PAIRS_FL_SUB:
+        (void)lift_sub32(c, o.fl_a, o.fl_b); /* cmp */
+        break;
+    case NATIVE_PAIRS_FL_LOGIC:
+        (void)lift_logic32(c, o.fl_a); /* test eax, eax */
+        break;
+    case NATIVE_PAIRS_FL_BTS:
+        (void)lift_logic32(c, o.fl_a); /* 0x1038a75c and edx, 0x1f */
+        lift_bt_flags(c, 0u);          /* 0x1038a762 bts ecx, edx: the bit was clear */
+        break;
+    default: /* comiss: bits 15..8 SF:ZF:0:AF:0:PF:1:CF, bit 0 OF */
+        c->cf = (uint8_t)((o.fl_a >> 8) & 1u);
+        c->pf = (uint8_t)((o.fl_a >> 10) & 1u);
+        c->af = (uint8_t)((o.fl_a >> 12) & 1u);
+        c->zf = (uint8_t)((o.fl_a >> 14) & 1u);
+        c->sf = (uint8_t)((o.fl_a >> 15) & 1u);
+        c->of = (uint8_t)(o.fl_a & 1u);
+        break;
+    }
+    c->eip = o.eip;
+    if (o.done) {
+        lift_leave(c); /* 0x1038adbf ret 4 */
+    }
+    if (o.called) { /* as lift_leave keeps it at the original's last call of 0x101a2d50, for a fault of the rest */
+        ((_JUMP_BUFFER *)c->jb)->MxCsr = o.mx_call;
+    }
+    atomic_1038a6a0(c);
 }
