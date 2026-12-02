@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-02T08:24:21",
+  "written": "2026-12-02T09:56:27",
   "tool": "scripts/lift/verify_native.py admit",
   "rules": "A stand-in is admitted when all of these hold for the sources it is built from:\n  (a) ledger    the lifted function it hands calls to is verified and is what the build compiles: its inventory\n                ledger row (port/lifted/ledger_part*.tsv) and its hot row (live_hot_ledger.tsv, form exact) say\n                verified, the build's lifting is the inventory row's (core/functions.tsv's lift_sha256) and the\n                hot form lifted now is the hot row's (live_verify.live_form);\n  (b) original  port/native/test_native32.c: the function's original bytes against the native core, on randomised\n                calls and on the calls recorded from the replay run of (d) (live.exe --native-capture);\n  (c) lifted    port/native/test_native64.c: the stand-in against the lifted function under the live runner's\n                protocol (return registers, flags, XMM, MXCSR, x87 state, every guest byte written), on the same\n                two sets of calls;\n  (d) replay    the Pydna replay's 388 ticks are identical with the stand-ins off and on: two battle_ticks.py runs\n                of this checkout's build, the first with --native 0 --native-capture (the recorded calls), the\n                second with the stand-ins on, and every tick and the conditions of both the same.",
   "functions": [
@@ -51,16 +51,16 @@
         "recorded": {
           "cases": 10205,
           "mismatches": 0,
-          "compared": 10200,
-          "handed_back": 5,
-          "own": 3018,
-          "moved": 7187,
+          "compared": 10201,
+          "handed_back": 4,
+          "own": 5595,
+          "moved": 4610,
           "unmapped": 0,
           "image_differs": 0,
           "with_blocks": 0,
           "blocks": 0,
-          "grows": 5,
-          "appends": 3092488
+          "grows": 4,
+          "appends": 3119198
         }
       },
       "lifted": {
@@ -72,7 +72,7 @@
         "recorded": {
           "cases": 10205,
           "mismatches": 0,
-          "handed_back": 5,
+          "handed_back": 4,
           "unmapped": 0,
           "image_differs": 0
         }
@@ -139,8 +139,8 @@
           "compared": 6884,
           "raised": 0,
           "handed_back": 0,
-          "own": 0,
-          "moved": 6884,
+          "own": 307,
+          "moved": 6577,
           "unmapped": 0,
           "image_differs": 0,
           "from_entry": 641,
@@ -231,18 +231,18 @@
           "handed_back": 9279
         },
         "recorded": {
-          "cases": 123,
+          "cases": 126,
           "mismatches": 0,
-          "compared": 123,
+          "compared": 126,
           "handed_back": 0,
-          "own": 0,
-          "moved": 123,
+          "own": 33,
+          "moved": 93,
           "unmapped": 0,
           "image_differs": 0,
           "no_rows": 0,
           "no_elements": 0,
-          "rows": 473,
-          "elements": 109312
+          "rows": 482,
+          "elements": 111104
         }
       },
       "lifted": {
@@ -252,7 +252,7 @@
           "handed_back": 10341
         },
         "recorded": {
-          "cases": 123,
+          "cases": 126,
           "mismatches": 0,
           "handed_back": 0,
           "unmapped": 0,
@@ -261,12 +261,12 @@
       },
       "replay": {
         "on": {
-          "ran": 27144,
+          "ran": 27956,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 15312,
-          "recorded": 123,
+          "calls": 16008,
+          "recorded": 126,
           "not_recorded": 0
         }
       }
@@ -317,18 +317,18 @@
           "handed_back": 4635
         },
         "recorded": {
-          "cases": 2611,
+          "cases": 2719,
           "mismatches": 0,
-          "compared": 2611,
+          "compared": 2719,
           "handed_back": 0,
-          "own": 317,
-          "moved": 2294,
+          "own": 872,
+          "moved": 1847,
           "unmapped": 0,
           "image_differs": 0,
           "no_frustums": 0,
-          "frustums": 10444,
-          "tested": 3366,
-          "planes": 5395
+          "frustums": 10876,
+          "tested": 3483,
+          "planes": 5821
         }
       },
       "lifted": {
@@ -338,7 +338,7 @@
           "handed_back": 5947
         },
         "recorded": {
-          "cases": 2611,
+          "cases": 2719,
           "mismatches": 0,
           "handed_back": 0,
           "unmapped": 0,
@@ -347,12 +347,12 @@
       },
       "replay": {
         "on": {
-          "ran": 4288127,
+          "ran": 4416862,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 2412212,
-          "recorded": 2611,
+          "calls": 2522564,
+          "recorded": 2719,
           "not_recorded": 0
         }
       }
@@ -407,8 +407,8 @@
           "mismatches": 0,
           "compared": 1047,
           "handed_back": 0,
-          "own": 161,
-          "moved": 886,
+          "own": 338,
+          "moved": 709,
           "unmapped": 0,
           "image_differs": 0,
           "with_blocks": 1047,
@@ -489,25 +489,25 @@
           "handed_back": 2521
         },
         "recorded": {
-          "cases": 59,
+          "cases": 62,
           "mismatches": 0,
-          "compared": 59,
+          "compared": 62,
           "raised": 0,
           "handed_back": 0,
-          "own": 59,
+          "own": 62,
           "moved": 0,
           "unmapped": 0,
           "image_differs": 0,
           "at_mapped_a": 0,
           "at_pushed_a": 0,
           "at_mapped_b": 2,
-          "at_pushed_b": 57,
-          "done": 55,
+          "at_pushed_b": 60,
+          "done": 58,
           "push": 4,
           "count": 0,
           "grows": 4,
-          "texels": 18028565,
-          "pushes": 2336
+          "texels": 19033744,
+          "pushes": 2465
         }
       },
       "lifted": {
@@ -517,22 +517,22 @@
           "handed_back": 3256
         },
         "recorded": {
-          "cases": 59,
+          "cases": 62,
           "mismatches": 0,
           "handed_back": 0,
           "unmapped": 0,
           "image_differs": 0,
-          "core_runs": 85
+          "core_runs": 88
         }
       },
       "replay": {
         "on": {
-          "ran": 240,
+          "ran": 247,
           "handed_back": 0
         },
         "recorded": {
-          "calls": 10660,
-          "recorded": 59,
+          "calls": 11213,
+          "recorded": 62,
           "not_recorded": 0
         }
       }
@@ -541,8 +541,8 @@
   "trials": {
     "randomised_per_function": 20000,
     "recorded_calls": {
-      "sha256": "7dcda0244505fa0e9c8d08a61cdcd8ac1a19f5bb3b7fe7a16366e3d42f466dd0",
-      "bytes": 1275884816
+      "sha256": "b33791a82a65fc792ae64817c4557e0781bee99a67b9af27fd72f703bf19438f",
+      "bytes": 1313992960
     }
   },
   "replay": {
@@ -565,18 +565,18 @@
       }
     },
     "conditions_same": true,
-    "written": "2026-12-02T08:21:21",
+    "written": "2026-12-02T09:52:50",
     "sides": {
       "off": {
         "verdict": "reached tick 387",
         "clean": true,
-        "seconds": 218.1,
+        "seconds": 208.7,
         "tick_logs": 388,
         "desync": false,
-        "live_exe_sha256": "972264e567cc06fbccecf73ecce68f80df6d38f9dd6b77561fa05de910b64181",
-        "lifted_dll_sha256": "ad7137a3c0e3b4c802b861c90c5049463224faa672ff0da553c70c007697e880",
-        "source_commit": "5748d6a58312dd63fb2e1ac364f272d7b0be5052",
-        "source_changed": true,
+        "live_exe_sha256": "6fe9963b7e987b47f2148ecdefa2f4f2affbd56ef3a81822599f51120358f86b",
+        "lifted_dll_sha256": "5d79e67892ef3a497fe426e71fa87ee92e578f4667bba294e6088e998c07ae9b",
+        "source_commit": "bd03cb32ea90f64584f3f82d28b17d6d83fb9398",
+        "source_changed": false,
         "native": {
           "mode": "off",
           "1156a650": {
@@ -616,18 +616,18 @@
             "not_recorded": 0
           },
           "1156d710": {
-            "calls": 10660,
-            "recorded": 59,
+            "calls": 11213,
+            "recorded": 62,
             "not_recorded": 0
           },
           "11357e10": {
-            "calls": 15312,
-            "recorded": 123,
+            "calls": 16008,
+            "recorded": 126,
             "not_recorded": 0
           },
           "11448aa0": {
-            "calls": 2412212,
-            "recorded": 2611,
+            "calls": 2522564,
+            "recorded": 2719,
             "not_recorded": 0
           },
           "1038a6a0": {
@@ -640,13 +640,13 @@
       "on": {
         "verdict": "reached tick 387",
         "clean": true,
-        "seconds": 183.6,
+        "seconds": 182.5,
         "tick_logs": 388,
         "desync": false,
-        "live_exe_sha256": "972264e567cc06fbccecf73ecce68f80df6d38f9dd6b77561fa05de910b64181",
-        "lifted_dll_sha256": "ad7137a3c0e3b4c802b861c90c5049463224faa672ff0da553c70c007697e880",
-        "source_commit": "5748d6a58312dd63fb2e1ac364f272d7b0be5052",
-        "source_changed": true,
+        "live_exe_sha256": "6fe9963b7e987b47f2148ecdefa2f4f2affbd56ef3a81822599f51120358f86b",
+        "lifted_dll_sha256": "5d79e67892ef3a497fe426e71fa87ee92e578f4667bba294e6088e998c07ae9b",
+        "source_commit": "bd03cb32ea90f64584f3f82d28b17d6d83fb9398",
+        "source_changed": false,
         "native": {
           "mode": "on",
           "1156a650": {
@@ -658,15 +658,15 @@
             "handed_back": 41
           },
           "1156d710": {
-            "ran": 240,
+            "ran": 247,
             "handed_back": 0
           },
           "11357e10": {
-            "ran": 27144,
+            "ran": 27956,
             "handed_back": 0
           },
           "11448aa0": {
-            "ran": 4288127,
+            "ran": 4416862,
             "handed_back": 0
           },
           "1038a6a0": {
