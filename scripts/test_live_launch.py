@@ -2075,6 +2075,14 @@ class RunOutputsTest(unittest.TestCase):
         for name in sorted(names):
             self.assertIn(f"port/lifted_live/{name}", self.build_live.run_archive.RECORDS)
 
+    def test_the_measured_effects_are_a_record(self):
+        """verify_native.py measure writes port/native/measured.json between one stand-in's runs and the next's: a record,
+        so the next measure's runs are not of a changed checkout."""
+        import verify_native
+        path = verify_native.MEASURED.relative_to(ROOT).as_posix()
+        self.assertEqual(path, "port/native/measured.json")
+        self.assertIn(path, self.build_live.run_archive.RECORDS)
+
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"
         with mock.patch.object(self.build_live, "STATUS", recorded):
