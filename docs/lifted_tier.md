@@ -1560,6 +1560,101 @@ The fix this implies is to bring R well under a frame by making the lifted
 code under `0x101b5d90` faster; making the poll wait for the job would change
 the engine's scheduling, not restore it.
 
+#### Where R and F go (stage pace-fixes)
+
+`--probe-trace` now also writes the processor of each hit
+(`GetCurrentProcessorNumberEx`, a `cpu` column, group << 8 | number) and two
+header lines from `GetSystemCpuSetInformation`: each logical processor's
+efficiency class and core. `pace_trace.py report` then splits the worker's
+model ticks by the class of the processor they started and ended on and
+counts those that started on the main thread's processor or its SMT sibling.
+
+The slow model ticks are the game's own work, not where Windows ran them. In
+five traced replays (pace_def_1, pace_def_2, pace_on_1, pace_on_2, prof_def)
+the worker's model-tick times of ticks 280-387 correlate from run to run
+(Pearson r 0.60 to 0.95), and the ticks more than 30 ms above a run's median
+include, in every run, ticks 288, 299, 310, 321, 332, 343, 354, 365, 376 and
+387: every 11th tick (exactly those in the two `--native-on` runs; 3 more in
+pace_def_1 and prof_def, 14 more in pace_def_2, whose window was behind). In
+the profiled run (prof_def,
+`profile_live.py` with the trace) those ten ticks took 168 ms at the median
+against 110 ms, and the extra processor time is in battle code that the other
+ticks do not reach at all: `0x1036f010` 9.1 ms a tick, `0x1037c370` 4.5,
+`0x1038e440` 4.0, `0x103c8fd0` 3.0, `0x1038e5f0` 2.3 (names in the inventory:
+deployment-position evaluation, route-claim release, nav-poly and predicted-path
+work). Every model tick of prof_def started on a performance core (class 1);
+49 of 112 ended on an efficiency core; of the 25 over 130 ms, 23 started and
+ended on performance cores. The earlier guess that the slow cluster was efficiency-core
+placement is therefore not borne out.
+
+In prof_def's window (ticks 280-387, the same base as the table above) the
+worker's model-tick spans hold, of their processor time: lifted code 82.5%
+(its own instructions 68.0%, helpers 14.5%), the runner's dispatch loop 14.4%
+(`run` 11.4%, `find_fn` 3.0%), time before a wait 2.8%. Render work that a
+pool worker could take from the queue while it waits inside the tick is small
+there (`0x11357e10`, the main thread's largest function, 1.5%). Against the
+hot lists: 56.0% is in functions on this
+base's hot list, 10.2% in functions lane p-perf added (937), 16.3% in neither.
+The main thread ran 59% of the window (54.5 ms of processor time a 92 ms
+frame); in the runs in front, `GetWriteWatch` in the Direct3D bridge's
+`Unmap` took 11.4 ms a frame (pace_def_1: 1927.7 ms over 169 frames) and
+10.2 ms with `--native-on 1156d710`. A run whose window is occluded is
+another workload, not just a slower one: pace_def_2 and prof_def had 335 of
+363 and 394 of 422 Presents answered `DXGI_STATUS_OCCLUDED`, and in their
+`--import-times` windows the game made 65 and 55 `Map`/`Unmap` pairs a frame
+against 883 in pace_def_1 (0 occluded), so `GetWriteWatch` took 0.1 ms a
+frame there. The behind but unoccluded deep runs made 760 a frame.
+
+The rule predicts the guarded regions' result. `whatif.py` (a scratch tool:
+it replays a trace's polls with other R or frame times under the rule) gives,
+for pace_def_1 with every frame 10% shorter and R as traced, 6.16 ticks a
+second; lane p-perf measured 6.08-6.14 with the guarded regions, which cut
+frames by about that much (commit 9c3eb71). With R 20% shorter as well it
+gives 9.13 (frames 10% shorter) and 9.79 (20% shorter).
+
+Lane p-perf's hot list of 937 and its leave by return (merged from lane
+p-integ at f3feff5) made R that much shorter: W 69-70 ms, R 77-78 ms. On that
+base the guarded regions keep the ticks and raise the frames, so they are
+back (9c3eb71 reverted; `d3d11_bridge.c`, "Guarded regions"). Eight traced
+Pydna replays, one exclusive hold for all, interleaved (A = the merged base,
+live.exe `1984f633`; B = the same with 9c3eb71 reverted, live.exe `67eae01b`;
+the same lifted.dll `6f61caa9` with the pace probes; `--import-times 150`;
+every run 388 of 388 ticks identical to `pydna_replay_ebbe18b_20261201_0152`,
+0 Presents occluded, no compiler at any run's start or end). Ticks 280-387;
+Presents a second and tick-to-tick times from the trace over the same ticks;
+`GetWriteWatch` from the `--import-times` window:
+
+| run | build | stand-ins | ticks/s | tick to tick, ms (p10-p90) | Presents/s, ms | frames a tick (p90) | W, ms (p10-p90) | R, ms | busy | `GetWriteWatch`, ms a frame |
+|---|---|---|---|---|---|---|---|---|---|---|
+| m_A_def_1 | A | default | 10.036 | 92.5 (88.1-102.8) | 10.89, 91.6 | 1 (1) | 69.8 (67.0-73.6) | 78.2 | 9 of 107 | 10.13 |
+| m_B_def_1 | B | default | 10.041 | 86.2 (79.6-152.8) | 12.12, 81.6 | 1 (2) | 69.9 (67.4-89.6) | 78.5 | 22 of 107 | 1.12 |
+| m_B_on_1 | B | `--native-on 1156d710` | 7.581 | 125.2 (119.4-146.7) | 15.82, 63.4 | 2 (2) | 81.2 (77.2-88.4) | 90.1 | 107 of 107 | 0.94 |
+| m_A_on_1 | A | `--native-on 1156d710` | 7.213 | 139.0 (84.9-159.6) | 13.90, 72.0 | 2 (2) | 79.8 (68.8-89.0) | 88.3 | 90 of 107 | 9.80 |
+| m_B_def_2 | B | default | 10.245 | 83.9 (79.1-152.9) | 12.27, 81.8 | 1 (2) | 68.9 (66.0-73.7) | 77.3 | 11 of 107 | 1.09 |
+| m_A_def_2 | A | default | 10.145 | 91.9 (87.1-100.6) | 11.01, 91.0 | 1 (1) | 69.3 (66.5-74.6) | 78.0 | 9 of 107 | 10.14 |
+| m_A_on_2 | A | `--native-on 1156d710` | 7.147 | 138.0 (86.5-158.5) | 14.04, 71.2 | 2 (2) | 82.4 (70.4-92.1) | 90.9 | 94 of 107 | 9.66 |
+| m_B_on_2 | B | `--native-on 1156d710` | 7.779 | 124.3 (116.0-141.0) | 16.16, 61.9 | 2 (2) | 80.0 (75.3-88.6) | 88.8 | 106 of 107 | 0.91 |
+
+m_B_def_1's window lost the foreground (not occlusion) for 8 Presents around
+the tick window's start; the others stayed in front. With the stand-ins at
+their defaults B gives 10.04-10.25 ticks a second against A's 10.04-10.15
+and 12.1-12.3 Presents a second against 10.9-11.0: R (77-78 ms) is now
+shorter than B's frames (82 ms), so a tick still takes one frame, except
+the ticks whose R is longer (busy 11 and 22 of 107 against 9; the 10 ticks
+of every 11th still take 136 ms of W at the median in m_A_def_1's trace), and
+the game clock's lead makes those up. `whatif.py` on m_A_def_2's trace with
+frames 10% shorter gave 9.41: the rule's direction, but the measured runs did
+better than it.
+
+`--native-on 1156d710` is the same trade as before on this base: frames 28-32%
+faster (13.9-16.2 Presents a second), ticks 25-30% slower (7.15-7.78), because
+with it the worker's model tick takes 10-13 ms longer (W 80-82 ms against
+69-70, and its processor time as much longer, on performance cores too), so
+R (88-91 ms) is longer than the frames (62-72 ms) and a tick takes two. Why
+the main thread's stand-in makes the worker's tick slower is not established.
+For both to rise with it, R would have to come under about 62 ms, i.e. W
+under about 53 ms.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by
