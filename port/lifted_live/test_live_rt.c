@@ -30,6 +30,13 @@
  *        pending, the process ending, links off, or less host stack left than the room; then a chain of linked
  *        calls on a 1 MB thread stack stops linking with about the room left, and gs:[0x1478] is
  *        GetCurrentThreadStackLimits' low limit on the main thread and on that thread.
+ * string lift_stos and lift_movs (whole-page blocks between lift_rt.c's iterations) against lift_rt.c's own, as
+ *        live_rt.c compiles them (lift_stos_trial, lift_movs_trial), from the same registers, DF, step count, step
+ *        budget and limit and the same random bytes on three guest pages (each on a host page of its own, the pages
+ *        either side unmapped): sizes 1, 2 and 4, no prefix, REP and REPNE, counts from 0 to past the pages, addresses
+ *        near the page boundaries and on the unmapped pages, sources overlapping the destination either side, a
+ *        source segment base. Compared: EAX..EDI, the step count, how the helper ended (returned, or a fault or the
+ *        step limit with its kind, address and status) and the pages.
  * leafs  each live_ops.INLINE_LEAFS snippet against the lifted callee entered through the call (return address
  *        pushed) and left through its ret, on the same registers, flags and memory: EAX..EDI, the flags image, the
  *        data pages and the stack at and above the final ESP, and that the callee returned to the pushed address.
@@ -860,6 +867,146 @@ static void test_link(lift_ctx *c) {
            (unsigned long long)(g_failed - failed), g_link_depth, (unsigned long long)g_link_left, g_link_room);
 }
 
+/* ---- string ----------------------------------------------------------------------------------------------------- */
+
+/* lift_rt.c's helpers as live_rt.c compiles them, beside its own lift_stos and lift_movs. */
+void lift_stos_trial(lift_ctx *c, uint32_t size, uint32_t rep);
+void lift_movs_trial(lift_ctx *c, uint32_t size, uint32_t rep, uint32_t seg_base);
+
+#define STR_PAGE 0x20050u /* STR_PAGES guest pages, each on a host page of its own; the pages either side unmapped */
+#define STR_PAGES 3u
+
+typedef struct str_state {
+    uint32_t r[8], tkind, ta, tb, status;
+    uint64_t steps;
+    int stopped; /* the helper ended through c->jb: a fault or the step limit */
+    uint8_t mem[STR_PAGES][LM_PAGE];
+} str_state;
+
+typedef struct str_case {
+    uint32_t r[8], df, size, rep, seg;
+    uint64_t steps, budget, limit;
+} str_case;
+
+static str_state g_str_in, g_str_trial, g_str_live;
+
+static void str_run(lift_ctx *c, const str_case *k, int movs, int live, str_state *out) {
+    uint32_t p;
+    for (p = 0u; p < STR_PAGES; ++p) {
+        memcpy(c->pt[STR_PAGE + p], g_str_in.mem[p], LM_PAGE);
+    }
+    memcpy(c->r, k->r, sizeof c->r);
+    c->df = (uint8_t)k->df;
+    c->steps = k->steps;
+    c->budget = k->budget;
+    c->limit = k->limit;
+    c->tkind = 0u;
+    c->ta = c->tb = 0u;
+    c->status = LM_S_OK;
+    c->eip = 0x10003000u;
+    live_fp_enter(c);
+    out->stopped = 0;
+    if (setjmp(c->jb) == 0) {
+        if (movs) {
+            (live ? lift_movs : lift_movs_trial)(c, k->size, k->rep, k->seg);
+        } else {
+            (live ? lift_stos : lift_stos_trial)(c, k->size, k->rep);
+        }
+    } else {
+        out->stopped = 1;
+    }
+    memcpy(out->r, c->r, sizeof out->r);
+    out->steps = c->steps;
+    out->tkind = c->tkind;
+    out->ta = c->ta;
+    out->tb = c->tb;
+    out->status = c->status;
+    for (p = 0u; p < STR_PAGES; ++p) {
+        memcpy(out->mem[p], c->pt[STR_PAGE + p], LM_PAGE);
+    }
+}
+
+/* A guest address: mostly in the string pages, often within 16 bytes of a page boundary, sometimes on an unmapped
+ * page either side. */
+static uint32_t str_addr(void) {
+    uint32_t r = rnd(), lo = STR_PAGE << 12;
+    switch (r & 7u) {
+    case 0u: return lo - 64u + (rnd() & 127u);
+    case 1u: return lo + STR_PAGES * LM_PAGE - 64u + (rnd() & 127u);
+    case 2u:
+    case 3u: return lo + (1u + rnd() % (STR_PAGES - 1u)) * LM_PAGE - 16u + (rnd() & 31u);
+    default: return lo + rnd() % (STR_PAGES * LM_PAGE);
+    }
+}
+
+static uint32_t str_count(uint32_t size) {
+    uint32_t r = rnd();
+    switch (r & 7u) {
+    case 0u: return (r >> 3) & 3u;
+    case 1u:
+    case 2u: return 1u + ((r >> 3) & 15u);
+    case 3u:
+    case 4u: return 1u + (r >> 3) % 600u;
+    case 5u: return 0xffffffffu - ((r >> 3) & 7u);
+    default: return 1u + (r >> 3) % ((STR_PAGES * LM_PAGE + 256u) / size);
+    }
+}
+
+/* lift_stos and lift_movs against lift_rt.c's lift_stos and lift_movs from the same registers, flags, step count, step
+ * budget and memory: the registers, the step count, how the helper ended (returned, or a fault or the step limit
+ * with its kind, address and status) and the string pages. */
+static void test_string(lift_ctx *c, uint32_t cases) {
+    static const uint32_t k_sizes[3] = {1u, 2u, 4u};
+    uint64_t failed = g_failed, before = g_cases;
+    uint32_t i, p;
+    map_pages(c, STR_PAGE, STR_PAGES, 0);
+    for (i = 0u; i < 2u * cases; ++i) {
+        int movs = (int)(i & 1u);
+        str_case k;
+        uint32_t r = rnd(), src;
+        for (p = 0u; p < STR_PAGES; ++p) {
+            fill_page(c, STR_PAGE + p);
+            memcpy(g_str_in.mem[p], c->pt[STR_PAGE + p], LM_PAGE);
+        }
+        for (p = 0u; p < 8u; ++p) {
+            k.r[p] = operand();
+        }
+        k.size = k_sizes[r % 3u];
+        k.rep = (r >> 2) % 8u == 0u ? LIFT_REP_NONE : (r >> 2) % 8u == 1u ? LIFT_REP_NE : LIFT_REP_E;
+        k.df = (r >> 5) % 10u == 0u;
+        k.seg = (r >> 9) % 4u == 0u ? rnd() : 0u;
+        k.r[LM_ECX] = str_count(k.size);
+        k.r[LM_EDI] = str_addr();
+        /* the source: elsewhere in the pages, or close before or after the destination (an overlapping copy) */
+        src = (r >> 11) % 3u == 0u ? str_addr() : k.r[LM_EDI] + ((r >> 13) % 2u ? rnd() % 64u : 0u - rnd() % 64u);
+        k.r[LM_ESI] = src - k.seg;
+        k.steps = rnd();
+        k.budget = (r >> 14) % 2u ? ~0ull : k.steps + rnd() % 700u;
+        k.limit = (r >> 15) % 4u == 0u && k.budget != ~0ull ? k.budget + rnd() % 64u : k.budget;
+        str_run(c, &k, movs, 0, &g_str_trial);
+        str_run(c, &k, movs, 1, &g_str_live);
+        ++g_cases;
+        if (memcmp(g_str_trial.r, g_str_live.r, sizeof g_str_trial.r) != 0 || g_str_trial.steps != g_str_live.steps
+            || g_str_trial.stopped != g_str_live.stopped || g_str_trial.tkind != g_str_live.tkind
+            || g_str_trial.ta != g_str_live.ta || g_str_trial.tb != g_str_live.tb || g_str_trial.status != g_str_live.status) {
+            fail("string %s size %u rep %u df %u ecx %08x edi %08x src %08x budget %s+%llu: lift_rt.c ecx %08x "
+                 "edi %08x esi %08x steps +%llu %s kind %u at %08x; live ecx %08x edi %08x esi %08x steps +%llu %s kind %u at %08x",
+                 movs ? "movs" : "stos", k.size, k.rep, k.df, k.r[LM_ECX], k.r[LM_EDI], src,
+                 k.budget == ~0ull ? "none " : "", (unsigned long long)(k.budget == ~0ull ? 0u : k.budget - k.steps),
+                 g_str_trial.r[LM_ECX], g_str_trial.r[LM_EDI], g_str_trial.r[LM_ESI],
+                 (unsigned long long)(g_str_trial.steps - k.steps), g_str_trial.stopped ? "stopped" : "returned",
+                 g_str_trial.tkind, g_str_trial.tb, g_str_live.r[LM_ECX], g_str_live.r[LM_EDI], g_str_live.r[LM_ESI],
+                 (unsigned long long)(g_str_live.steps - k.steps), g_str_live.stopped ? "stopped" : "returned",
+                 g_str_live.tkind, g_str_live.tb);
+        } else if (memcmp(g_str_trial.mem, g_str_live.mem, sizeof g_str_trial.mem) != 0) {
+            fail("string %s size %u rep %u df %u ecx %08x edi %08x src %08x: the pages differ", movs ? "movs" : "stos",
+                 k.size, k.rep, k.df, k.r[LM_ECX], k.r[LM_EDI], src);
+        }
+    }
+    printf("string  lift_stos, lift_movs: %llu cases, %llu mismatches\n", (unsigned long long)(g_cases - before),
+           (unsigned long long)(g_failed - failed));
+}
+
 /* ---- leafs ------------------------------------------------------------------------------------------------------ */
 
 #ifdef LIVE_RT_LEAFS
@@ -1010,6 +1157,7 @@ int main(int argc, char **argv) {
     test_stub(c);
     test_fault(c);
     test_link(c);
+    test_string(c, cases);
 #ifdef LIVE_RT_LEAFS
     test_leafs(c, cases);
 #else

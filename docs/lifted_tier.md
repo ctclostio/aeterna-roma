@@ -1001,12 +1001,12 @@ than that into `lifted.dll`:
 
 | Code | Functions | What differs from the verified C |
 | --- | ---: | --- |
-| inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
+| inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`), and runs REP STOS and REP MOVS with DF clear (`lift_stos`, `lift_movs`) as `lift_rt.c`'s loop with whole-page blocks between its iterations |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 1026 (1013 inventory, 33 of them in `atomic.tsv` and 3 the native stand-ins' fallbacks; 13 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`, and 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 1,315 (1,300 inventory, 42 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 15 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); and 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv` | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)` |
-| native stand-ins (`live_ops.NATIVE`) | 3 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650` and `1018ce70` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` is admitted but off unless live.exe is given `--native-on 1156d710` (`live_main.c` `g_native_default_off`, `b03b7c2`) |
+| native stand-ins (`live_ops.NATIVE`) | 6 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `11448aa0` and `1038a6a0` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` and `11357e10` are admitted but off unless live.exe is given `--native-on <entry>` (`live_main.c` `g_native_default_off`, `b03b7c2`, `013248e`) |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -1128,6 +1128,43 @@ lifted cycles there and 5.8% of all threads'):
   extra functions changed (`104e4e10` and `1114a300`, `same` before, now `hot`); `live_extra_trials.tsv` is
   unchanged.
 
+Results of 2026-12-02 in lane q-startup, on the 757 rows before the third round, with its 293 start-up rows (`hot_list.py --profile
+port/lifted_live/startup_windows/start_to_first_frame.tsv --share 0.00005 --extra`: the cold functions with at least
+0.005% of the main thread's or all threads' lifted cycles from `live.exe`'s start to the game's TIME TO FIRST FRAME line
+in lane q-startup's profiled menu run P; 291 inventory and 2 extra functions, holding 4.8% of the main thread's lifted
+cycles there, where every cold form together ran 4.22 s of the main thread's 109.4 s):
+
+- `hot`, all 1,050 in 42 batches (5 min 42 s, 16 workers): all verified in their `/O2` form, none mismatching: 16,373
+  comparable first trials, all matching; 187,538 of 227,774 instructions reached, 622 functions in full; 936 exact,
+  114 without their atomic forms. All 1,050 reach what their `/Od` row reaches. The new rows: 4,589 trials, 55,880 of
+  67,768 instructions, 190 in full, 248 exact and 45 without atomic forms. Four earlier rows came out with other trial
+  counts, all still verified: `0x101145e0`, `0x1158e490` and `0x115f28a0` 15 (16), `0x113f6170` 11 (16); `0x1158e490`
+  now reaches 150 instructions, what its `/Od` row reaches (165 in the run above).
+- `ledger`: in `live_extra_ledger.tsv` only the `live_form` of the 2 extra functions changed (`10e85b80` same, `10eae990`
+  atomic, both now `hot`).
+- Measured (lane q-startup, 2026-12-02, exclusive menu runs to the game's TIME TO FIRST FRAME line, interleaved with
+  the build before, each on a fresh profile holding only `gfx_fullscreen false;`, `--dpi-aware 0`, client area
+  2560x1440, the display mode the same at the start and the end, no `cl.exe` or `link.exe` on the machine during
+  them): 108.98 s and 109.11 s against 110.43 s and 110.98 s for the build before (a third run of it, 112.35 s, had a
+  compile in its first 13 s and is left out); 1.7 s less. The Pydna replay is 388 of 388 ticks identical with it.
+
+Results of 2026-12-02 on the integration of phase 4 (`lane/q-integ`), with both: the 180 third-round rows and the
+start-up rows chosen again by the same command (`hot_list.py --profile
+port/lifted_live/startup_windows/start_to_first_frame.tsv --share 0.00005 --extra --section "# start-up profile
+additions" --write`) on the 937-row list: 289 rows (287 inventory, 2 extra, 67,546 instructions), the lane's 293 less
+4 the third round had listed (`0x100f33b0`, `0x100f60b0`, `0x10244270`, `0x116a587a`):
+
+- `hot`, all 1,226 in 50 batches (7 min 8 s, 16 workers), and again after lane q-native2's merge put three more
+  stand-ins' fallbacks in `live_ops.NATIVE` (9 min 2 s; their hot forms came out as before): all verified in their
+  `/O2` form, none mismatching: 19,176 comparable first trials in the second run, all matching (19,173 in the first);
+  211,052 of 254,639 instructions reached, 764 functions in full; 1,107 exact, 119 without their atomic forms. 1,225
+  reach what their `/Od` row reaches (not `0x1158e490`, 165 against 150). The 289 start-up rows: 4,525 trials, 55,659
+  of 67,546 instructions, 187 in full, 245 exact and 44 without atomic forms. Of the 937 rows before, four came out
+  with other counts of comparable trials, all still verified: `0x101145e0` 16 (15 in the third round's run),
+  `0x1138afe0` 15 (14), `0x113f6170` 16 (13), `0x1153b5a0` 15 (16); `0x10e02cf0` reaches 622 instructions (590).
+- `ledger`: `live_extra_ledger.tsv` came out as the merge of both sides (the live form of the third round's 2 extra
+  functions and of the start-up rows' 2 is `hot`).
+
 ### What a profiled run executes
 
 `live_verify.py coverage` weighs every function by the processor time a
@@ -1166,14 +1203,33 @@ run whose total the file does not keep, so it gives no share.
 
 Not covered by either ledger: the atomic forms themselves (`live_lock_*` in
 `live_rt.c` and the four `INLINE_LEAFS` snippets of `live_ops.py`),
-`live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn` and the two
-page-validity rules, and the runner's dispatch between functions.
+`live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn`, the two
+page-validity rules, `lift_stos` and `lift_movs`, and the runner's dispatch between functions.
 `scripts/lift/check_live_rt.py` (gate step live-rt) holds all but the dispatch
 to what they stand in for, outside the ledgers: `live_lock_*` against the
 host's LOCK instructions, `lift_leave`, `lift_stub_insn`, `live_access_fault`
-and `live_env_access_fault`, and each `INLINE_LEAFS` snippet against its lifted
+and `live_env_access_fault`, `lift_stos` and `lift_movs` against `lift_rt.c`'s own
+(registers, step count, how they end and the pages, across page boundaries, unmapped pages, overlapping copies and
+the step budget), and each `INLINE_LEAFS` snippet against its lifted
 callee (not under `--quick`); mutants of `live_rt.c` must each be caught. The
 dispatch stays uncovered.
+
+`lift_stos` and `lift_movs` (REP STOS, REP MOVS) are `lift_rt.c`'s loop, one iteration and one step at a time, in
+the live build too, except with DF clear and a REP prefix: after each iteration the iterations that follow wholly on
+the page it wrote (and for MOVS the page it read) run as one block, the host's REP STOS or `memmove`, with ECX, EDI,
+ESI and the step count moved as that many iterations move them. A block stops one iteration short of the last and
+short of the step budget, and an iteration onto another page runs alone, so an unmapped page or a guest protection
+fault comes where the loop's comes, with its registers (guest protection is the same across a page). A MOVS block
+whose destination starts inside its source after its start is not taken (the loop would read bytes it had just
+written). In lane q-startup's profiled menu run P, before this, `lift_stos` was the busiest runtime helper: 2.25 s of
+the main thread's 109.4 s to the first frame, 97% of `memset` (`0x116be510`), whose large-block path is REP STOSB
+(`0x116be54c`); `lift_movs` 0.39 s. Measured with the blocks (on top of the 293 start-up rows, same runs and
+conditions as theirs above): 105.85 s and 105.71 s to the TIME TO FIRST FRAME line against 108.98 s and 109.11 s
+without them, 3.3 s less, most of it in "Finished VFS load_release" (1.9 s less) and after the last section to the
+first frame (1.0 s less). A later pair, in the same conditions: 110.98 s for the build before both, 108.57 s with
+both, 2.4 s less; in that run with the blocks `building_levels_table` took 13.66 s, 1.4 s more than in the other two
+(12.19 s, 12.28 s), and the rest of the database 1.2 s more, with no compile on the machine: the three runs
+with both changes spread over 105.71-108.57 s. The Pydna replay is 388 of 388 ticks identical with them.
 
 Until 2026-12-01 the live build had forms of its own for the VEX-encoded
 instructions (`live_v*`, AVX2 intrinsics on a YMM image) and for FNSTENV and

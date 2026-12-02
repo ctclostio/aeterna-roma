@@ -728,6 +728,26 @@ MEMORY_LOG = "\n".join([
     "host process:                 3895.5 MiB committed, at most 3958.6 MiB; working set at most 1750.9 MiB",
 ]) + "\n"
 
+# Lines of a menu run of lane q-mem's live.exe (2026-12-02, e5aed053..., its last_run.txt sha256 a5499626...): the
+# first probe's [memory] and [host memory] lines, the menu's, and the report's from "host process:" on.
+HOST_LOG = "\n".join([
+    "[memory] probe 11056dba: guest 1140.4 MiB reserved, 1139.3 MiB committed; 2955.4 MiB of 4095.8 MiB free, the "
+    "largest free run 1436.9 MiB; runner heap 2.8 MiB carved of 240.0 MiB (5.0 MiB at most), 2.4 MiB held; Direct3D "
+    "shadows 1.0 MiB; file views 27483, 1208.4 MiB copied, 2125 ms in MapViewOfFile(Ex) under g_lock",
+    "[host memory] probe 11056dba: above 4 GiB 396.2 MiB private, 26.5 MiB mapped, 1529.1 MiB of images committed "
+    "(the walk 6 ms); below 4 GiB, outside the guest's pages, 0 KiB in 0 regions",
+    "[memory] menu (the game's TIME TO FIRST FRAME line): guest 1144.4 MiB reserved, 1143.2 MiB committed; 2951.5 "
+    "MiB of 4095.8 MiB free, the largest free run 1436.9 MiB; runner heap 32.4 MiB carved of 240.0 MiB (32.4 MiB at "
+    "most), 31.8 MiB held; Direct3D shadows 29.4 MiB; file views 27890, 1282.8 MiB copied, 2167 ms in "
+    "MapViewOfFile(Ex) under g_lock",
+    "[host memory] menu (the game's TIME TO FIRST FRAME line): above 4 GiB 1154.8 MiB private, 26.5 MiB mapped, "
+    "1529.1 MiB of images committed (the walk 7 ms); below 4 GiB, outside the guest's pages, 0 KiB in 0 regions",
+    "host process:                 2316.2 MiB committed, at most 2353.4 MiB; working set at most 1144.8 MiB",
+    "host memory above 4 GiB:      1124.1 MiB private, 26.5 MiB mapped, 1529.1 MiB of images committed at the end",
+    "host memory below 4 GiB:      0 KiB in 0 regions of the guest's range not free before it was reserved, 8 KiB in "
+    "2 in the hole 7ffe0000-80000000: 7ffe0000-7ffe1000 private, 7ffe3000-7ffe4000 private",
+]) + "\n"
+
 
 class MemoryStatusTest(unittest.TestCase):
     """build_live.py's status.json "memory": the report's memory figures and the [memory] lines by where they were
@@ -748,7 +768,8 @@ class MemoryStatusTest(unittest.TestCase):
             "runner_heap_carved_mib": 92.1, "runner_heap_carved_peak_mib": 94.0, "runner_heap_held_peak_mib": 92.9,
             "runner_heap_parked_mib": 0.2, "runner_heap_free_pages_mib": 0.2, "d3d_mirrors_peak_mib": 87.5,
             "d3d_maps_peak_mib": 18.0, "file_views": 41009, "file_view_copy_ms": 1682, "file_view_shim_ms": 1815,
-            "host_committed_peak_mib": 3958.6})
+            "host_committed_peak_mib": 3958.6, "host_private_above_4g_mib": None, "host_mapped_above_4g_mib": None,
+            "host_image_above_4g_mib": None, "host_below_4g_kib": None, "host_below_4g_regions": None})
 
     def test_the_memory_lines_by_place(self):
         at = self.build_live.memory_status(MEMORY_LOG)["at"]
@@ -758,6 +779,20 @@ class MemoryStatusTest(unittest.TestCase):
             "heap_carved_mib": 91.0, "heap_carved_peak_mib": 92.8, "heap_held_mib": 89.9, "d3d_shadows_mib": 86.5,
             "file_views": 40930, "file_views_copied_mib": 2793.1, "file_view_ms": 1800})
         self.assertEqual((at["menu"]["heap_carved_mib"], at["101857d0"]["free_mib"]), (32.4, 2786.7))
+
+    def test_the_host_figures(self):
+        """The [host memory] line after a [memory] line, and the report's two host lines (HOST_LOG)."""
+        memory = self.build_live.memory_status(HOST_LOG)
+        self.assertEqual({key: memory[key] for key in memory if key.startswith("host_")}, {
+            "host_committed_peak_mib": 2353.4, "host_private_above_4g_mib": 1124.1, "host_mapped_above_4g_mib": 26.5,
+            "host_image_above_4g_mib": 1529.1, "host_below_4g_kib": 0, "host_below_4g_regions": 0})
+        self.assertEqual(memory["at"]["menu"], {
+            "reserved_mib": 1144.4, "committed_mib": 1143.2, "free_mib": 2951.5, "largest_free_mib": 1436.9,
+            "heap_carved_mib": 32.4, "heap_carved_peak_mib": 32.4, "heap_held_mib": 31.8, "d3d_shadows_mib": 29.4,
+            "file_views": 27890, "file_views_copied_mib": 1282.8, "file_view_ms": 2167, "host_private_mib": 1154.8,
+            "host_mapped_mib": 26.5, "host_image_mib": 1529.1, "host_walk_ms": 7, "host_below_kib": 0,
+            "host_below_regions": 0})
+        self.assertEqual(memory["at"]["11056dba"]["host_private_mib"], 396.2)
 
     def test_a_log_without_them(self):
         memory = self.build_live.memory_status("REACHED: DLL entry returned 1\n")
@@ -773,6 +808,57 @@ class MemoryStatusTest(unittest.TestCase):
         self.assertEqual(status["memory"], self.build_live.memory_status(MEMORY_LOG))
         self.assertEqual(status["reached"], ["guest address 101857d0, first at 306.390 s, thread 6128",
                                              "guest address 1018583f, first at 307.447 s, thread 6128"])
+
+
+# Four lines of live.exe --alloc-sites from lane q-mem's Pydna replay (2026-12-02, e5aed053...; the file's sha256
+# 1463abb1...): its lines 1, 2, 78 and 87. 0xffee0000's allocation is the one the F line releases.
+ALLOC_SITES = "\n".join([
+    "A 13 28244 00010000 00000000 10000 3000 4 10123fbb 1012573c 11afa700 119f3ec0 1212561c 100fccb7 1173d2cd 1173d2cc "
+    "116a1938 100ef2e5 1173d2cd 1173d2cc",
+    "A 14 28244 fff50000 00000000 90000 103000 4 10123ed8 119f3ec0 11afa8c0 1012573c 11afa700 1172facc 119f3ec0 100fccb7 "
+    "1172facc 116838d1 116dc910 116838f5",
+    "A 1075 28244 ffee0000 00000000 70000 103000 4 10123ed8 119f3ec0 1012573c 11afa700 119f3ec0 100fccb7 100d12bb 112a96ed "
+    "119f3ec0 12032a40 119f3ec0 11af408e",
+    "F 1309 28244 ffee0000 0 8000",
+]) + "\n"
+
+
+class AllocSitesTest(unittest.TestCase):
+    """alloc_sites.py: the --alloc-sites lines read back, and the address space held by site (a site here: the call's
+    own return address; the callers need the image and capstone)."""
+
+    def setUp(self):
+        try:
+            import alloc_sites
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"alloc_sites does not import: {error}")
+        self.alloc_sites = alloc_sites
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        self.path = out / "sites.txt"
+        self.path.write_text(ALLOC_SITES, encoding="ascii")
+
+    def test_parse(self):
+        events = self.alloc_sites.parse(self.path)
+        self.assertEqual([e[0] for e in events], ["A", "A", "A", "F"])
+        self.assertEqual(events[1][:6], ("A", 14, 0xFFF50000, 0, 0x90000, 0x103000))
+        self.assertEqual(events[1][6][:3], (0x10123ED8, 0x119F3EC0, 0x11AFA8C0))
+        self.assertEqual(events[3], ("F", 1309, 0xFFEE0000, 0, 0x8000))
+
+    def test_blocks_are_vm_alloc_locked_s(self):
+        """Whole 64 KiB blocks, from the address's own block (live_main.c, vm_alloc_locked)."""
+        self.assertEqual((self.alloc_sites.blocks(0, 0x90000), self.alloc_sites.blocks(0, 0x10001),
+                          self.alloc_sites.blocks(0x1234F000, 0x2000)), (0x90000, 0x20000, 0x20000))
+
+    def test_profile(self):
+        events = self.alloc_sites.parse(self.path)
+        p = self.alloc_sites.profile(events, lambda rets: rets[:1], at=1100)
+        self.assertEqual((p["calls"], p["allocations"], p["peak"], p["peak_ms"], p["end"], p["held_at"]),
+                         ({"A": 3, "F": 1}, 3, 0x110000, 1075, 0xA0000, 0x110000))
+        direct = p["sites"][(0x10123ED8,)]
+        self.assertEqual((direct["allocations"], direct["bytes_made"], direct["held"], direct["most"], direct["held_at"]),
+                         (2, 0x100000, 0x90000, 0x100000, 0x100000))
+        self.assertEqual(p["sites"][(0x10123FBB,)]["held"], 0x10000)
 
 
 class LockWaitOptionTest(unittest.TestCase):
@@ -1988,6 +2074,14 @@ class RunOutputsTest(unittest.TestCase):
         self.assertIn("verify_first_thread.json", names)
         for name in sorted(names):
             self.assertIn(f"port/lifted_live/{name}", self.build_live.run_archive.RECORDS)
+
+    def test_the_measured_effects_are_a_record(self):
+        """verify_native.py measure writes port/native/measured.json between one stand-in's runs and the next's: a record,
+        so the next measure's runs are not of a changed checkout."""
+        import verify_native
+        path = verify_native.MEASURED.relative_to(ROOT).as_posix()
+        self.assertEqual(path, "port/native/measured.json")
+        self.assertIn(path, self.build_live.run_archive.RECORDS)
 
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"

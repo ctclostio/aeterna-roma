@@ -22,9 +22,9 @@
       "verified_functions_fully_covered": 11436
     },
     "live_form": {
-      "same": 11667,
-      "atomic": 147,
-      "hot": 13,
+      "same": 11666,
+      "atomic": 146,
+      "hot": 15,
       "-": 0
     },
     "functions_by_seeds": {
@@ -39,34 +39,34 @@
   },
   "hot": {
     "list": "port/lifted_live/hot_functions.tsv",
-    "list_sha256": "cf46264e508796230f93503be5c676d9d244df1d4374d0f6f0e956d947338689",
-    "functions": 1026,
+    "list_sha256": "6ed3f5d15ebc4ff76a362c28a387e401d4ff16f723441403c832d046dd81c6b7",
+    "functions": 1315,
     "status_counts": {
-      "verified": 1026,
+      "verified": 1315,
       "mismatch": 0,
       "unsupported": 0,
       "uncomparable": 0,
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 16058,
-      "matched": 16058
+      "comparable": 20583,
+      "matched": 20583
     },
     "instructions": {
-      "total": 197605,
-      "covered_in_verified": 164141,
-      "verified_functions_fully_covered": 642
+      "total": 265151,
+      "covered_in_verified": 219797,
+      "verified_functions_fully_covered": 829
     },
     "form": {
-      "exact": 951,
-      "no-atomic": 75,
+      "exact": 1196,
+      "no-atomic": 119,
       "-": 0
     },
     "functions_by_seeds": {
-      "16": 1025,
+      "16": 1314,
       "64": 1
     },
-    "reach_what_their_od_row_reaches": 1025,
+    "reach_what_their_od_row_reaches": 1313,
     "sources": {
       "port/lifted_live/fast_inc/lift_rt.h": "260bbdf5402e3175648216bfed1cc99f4f8cf1c2a3203a990951bfc770d5778f",
       "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
@@ -91,15 +91,15 @@
   "files": {
     "live_extra_ledger.tsv": {
       "rows": 11827,
-      "sha256": "63c0d74864cfb889f335a9eee4911b03f4ff0a8ab26d9c91c691f65a02eac131"
+      "sha256": "f8433b25a5468fb5789b760b6e98b7094dd8ff396e7be12837e6825ffd5e00d1"
     },
     "live_extra_trials.tsv": {
       "rows": 3225,
       "sha256": "c6638c89d2da636313895cb7b40b32942351f9ca8b52e0218e34358dcf16b73a"
     },
     "live_hot_ledger.tsv": {
-      "rows": 1026,
-      "sha256": "1cc7bb652e6153420e8d85764fe281137021ed0d3350daf43ce6c7e2590b9d1a"
+      "rows": 1315,
+      "sha256": "092a08114b7710e326498e7c319da296581d99219410b5058ee52a35ca843212"
     }
   }
 }
