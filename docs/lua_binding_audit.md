@@ -443,8 +443,9 @@ cdecl (the callers clean up with `add esp`). The adapters cover:
 
 ## 9. Open items
 
-* **TODO:** the exact upstream release (5.1 or 5.1.1); the stock `LUAI_MAXCSTACK` and `MINSTRTABSIZE` of that release.
-* **TODO:** C or C++ compilation of the Lua sources; float libm bit-exactness on x64.
+* Done (section 11): the release is 5.1; its stock `LUAI_MAXCSTACK` is 2048 (the image's), `MINSTRTABSIZE` 32
+  and `LUA_IDSIZE` 60 (the image's are `0x800` and 255); the sources were compiled as C.
+* **TODO:** float libm, `sprintf` and `strtod` bit-exactness of the host's CRT on x64 (section 12, step 6 avoids it).
 * **TODO:** whether `ui\coreutils.luac` is loaded, and a scan of the other 29 packs for `\x1bLuaQ` chunks.
 * **TODO:** the 129 `lua_pushcclosure` vector sites and the 4 run-time `luaL_register` tables.
 * **TODO:** threads that may call Lua; the MSVC x64 `longjmp` unwinding semantics across native frames.
@@ -537,3 +538,115 @@ and prints as `%.14g` of it; `16777217` reads as `16777216`; `%` floors; `lua_to
 
 Consequence of the header: a native Lua cannot load the image's precompiled chunks (`ui\coreutils.luac`, section 5)
 without converting their 4-byte `size_t` fields; whether the engine loads any is still open.
+
+## 12. Does a native binding pay? The plan for it (2026-12-02)
+
+**Where it can pay.** Lua is at least about 5% of the main thread only in the campaign (section 10): 13.95% of the
+end turn (306.6 s; 15.83% of its AI turns) and 11.66% of the 11.7 s from the first frame to Rome's turn 1. Start-up
+is 0.24% to 1.89%, the battle's conflict phase 0.00% to 0.02%. So the binding can pay only for campaign turns, and
+the Pydna battle replay hardly runs it.
+
+The end turn's 13.95% of the main thread, from `campaign_end_turn_profile.tsv`:
+
+| Split | Shares of the main thread |
+|---|---|
+| by source file | lapi 4.93%, ltable 2.89%, lvm 2.87%, ldo 1.03%, lstring 0.88%, lgc 0.43%, lmem 0.29%, ltm 0.28%, lobject 0.26%, lauxlib 0.05%, lfunc 0.02%, lbaselib 0.01% |
+| by tier | `/Od` inventory 12.75%; `/O2` hot 1.19% (6 of the 532 functions are in `hot_functions.tsv`: luaS_newlstr, luaH_set, mainposition, newkey, llex, luaX_save) |
+| helpers and transfers | 26.5% of the Lua cycles |
+| the guest allocator `0x10102c60` Lua allocates through | 0.19% (not counted in the 13.95%) |
+
+The gain is at most 13.95% of the end turn's main thread, less what the native Lua itself takes and what the boundary
+costs: each engine call at the 70 entries still leaves through the dispatch loop, and each guest C function becomes a
+`guest_call`. How fast native Lua does the same work is **not established**; only the binding can measure it.
+
+**A cheaper step, behaviour-identical.** 12.75 of the 13.95 points run `/Od`. Adding the busiest Lua functions of
+section 10 that are not hot yet (luaV_execute, luaV_gettable, index2adr, luaH_getstr, lua_pushstring, luaH_get,
+lua_getfield, luaD_precall) to `hot_functions.tsv` keeps the lifted Lua, so the replay and the campaign stay
+identical by construction. Its gain is not established. The hot list belongs to whoever owns the `/O2` build.
+
+**What a native Lua cannot keep identical.** Its objects have other sizes (64-bit pointers) and other addresses:
+
+1. Tables keyed by pointers (light userdata, tables, functions) hash differently, so `next` and `pairs` visit them in
+   another order. The engine calls `lua_next` at 2 sites (`0x1090b75b`, `0x1090b92f`); the scripts' own `pairs` loops
+   are not enumerated.
+2. The collector's thresholds count native sizes, so `__gc` metamethods and weak-table clearing run at other times.
+3. The guest allocator gets other sizes, so the engine heap differs from the original's after Lua's first allocation.
+
+Whether any of this changes a campaign's outcome under `constant_random_seed` is **not established**. The AI turns
+run 15.83% Lua, so an order difference there could change AI decisions. This decides whether the binding is usable
+at all; step 7 measures it.
+
+**Plan.** Each step lands with its test. The switch stays off by default until step 7 passes.
+
+1. **Link and switch.** `build_live.py` builds `lua51img.lib` (`build_lua.py`) and links it and a new shim module,
+   `port/lifted_live/lua_bind.c`, into `live.exe` (native code, above 4 GiB). `--lua-native 0|1`, default 0. With 1,
+   `live.exe` copies `g_core`'s function table (lifted.dll's, `const`) and points the 70 entries at adapters. With 0
+   nothing changes, and `run()` is untouched. Every lifted call to an entry leaves through the dispatch loop (for
+   example `c->eip = 0x10f44b80u; goto leave` for the call at `0x101c61cf`, `batch_f013.c`). No lifted form calls a
+   Lua entry's function directly (checked in `generated/lifted/live/core` on 2026-12-02), so the table is the one
+   place to intercept.
+2. **Adapters,** generated from section 3's table (entry, name, tags) and `lua.h`'s prototypes, not written by hand
+   one by one. An adapter reads the cdecl arguments at guest ESP+4, calls the native function, sets EAX, and pops the
+   return address into eip. By tag:
+   * **state:** L is native but below 4 GiB (step 3), so it passes as 32 bits.
+   * **ptr-ret, static:** a returned pointer at or above 4 GiB is replaced by an interned low copy. This covers the
+     native static strings: lua_typename, lua_getinfo's what, namewhat and the source `=[C]`, lua_getupvalue's
+     `""` and lua_getlocal's `(*temporary)`.
+   * **size_t, integer:** results are truncated, arguments zero-extended, and 32 bits are written through `len*`.
+   * **float-arg:** lua_pushnumber reads the 4 bytes at ESP+8 as a float.
+   * **x87-ret:** lua_tonumber's float is loaded into ST(0) by an executable `fld dword [rcx]; ret` thunk
+     (`d3d11_bridge.c`'s `b11_live_fld`).
+   * **varargs:** luaL_error and lua_pushfstring walk the format. 5.1's `luaO_pushvfstring` takes `%s %c %d %f %p %%`;
+     `%f` reads a double. They copy the guest's 4-byte arguments (8 for `%f`) into a native `va_list` and call
+     lua_pushvfstring. luaL_error then does what upstream's does: luaL_where, lua_concat, lua_error.
+   * **debug:** the guest's 0x128-byte `lua_Debug` (`short_src` at 0x24, `i_ci` at 0x124, an `int` in 5.1) is
+     copied into a native one and back.
+   * **reg-table:** luaL_register reads the guest's 8-byte rows and sets each name to a trampoline closure (step 4).
+   * **pseudo-indices:** inside a guest C function, `lua_upvalueindex(k)` (-10002-k) becomes -10002-(k+1).
+3. **Allocation** (section 7, option A). `lua_newstate(0x10102c60, NULL)` (`0x112ada49`) becomes native
+   `lua_newstate` with an allocator that guest_calls `0x10102c60` with (ud, ptr, osize, nsize), each fitting 32
+   bits. Every object then sits below 4 GiB, so each pointer the guest holds (L, threads, userdata, strings) fits.
+   TODO: what alignment `0x10102c60` returns; native objects need 8.
+4. **Guest C functions.** `lua_pushcclosure(L, f, n)` with a guest `f` pushes `lightuserdata(f)` below the n
+   upvalues, then the native trampoline closure with n+1 upvalues. The trampoline guest_calls `f` with L.
+   * `lua_tocfunction` returns upvalue 1 of a trampoline. For a native function (the standard libraries), the return
+     value is TODO: check all 16 sites before choosing. The two shown in section 3 compare with `0x112be4c0`.
+   * `lua_getupvalue` and lua_getinfo's `nups` shift by one for a trampoline.
+   * `print`: `lbaselib.c` is compiled with a forced include that sends each piece to the hook at `[0x11fb5b30]`
+     through `guest_call`, with the image's own `"\t"` (`0x117e3634`) and `"\n"` (`0x1173f1f4`). When the hook is
+     NULL, the piece goes to the image's `fputs` (`0x1168ef8f`) on `acrt_iob_func(1)` (`0x11699f33`), as
+     `0x116cfb21`-`0x116cfb48` do. The setter `0x10f460d0` stays lifted.
+5. **Errors.** Before `guest_call`, each trampoline records a boundary: the host stack pointer, `g_level`'s depth,
+   the guest registers and `fs:[0]`. `luaimg_throw` then:
+   1. finds the outermost boundary the jump skips (host stack pointer below the target `jmp_buf`'s Rsp);
+   2. restores the guest state and the level depth from it;
+   3. sets the `jmp_buf`'s Frame to 0, as `run()`'s own `c->jb` has, so no unwind runs through lifted.dll and `run()`
+      frames;
+   4. longjmps.
+
+   Panic goes to `stop()`. TEST_LIVE tests (section 8, step 4): a guest C function calling luaL_error under
+   lua_pcall; an error crossing two nested pcalls; an erroring coroutine run by `lua_resume` (`0x112dc18f`).
+6. **The image's CRT.** The `luaimg` hooks call the image's own functions:
+   * number to text: `crt_sprintf` `0x10126cd0`, `"%.14g"` into a low buffer.
+   * text to number: `strtod` `0x1169f033`, from a low copy with a low `endptr`; the double comes back in ST(0).
+   * pow: `0x1169b981`, with the floats in guest xmm0 and xmm1 and the result in xmm0 (`0x10f4ca5d`-`0x10f4ca6a`).
+
+   The math functions, `string.format`'s `sprintf`, and io's and os's file and clock functions go the same way, through
+   one forced include per library naming the image's CRT entries. TODO: enumerate them from the image's lmathlib,
+   lstrlib, liolib and loslib, as for `sinf` `0x1169b6ce`. Through the guest CRT, files go through the runner's import
+   shims, path mapping and `write_allowed`, as they do now. Host `fopen` would bypass them and could write into the
+   game install. `luaL_loadfile` reads through the same path. The image's `.luac` chunks have a 4-byte `size_t`
+   (section 11), so a native Lua cannot load them unconverted; whether the engine loads any is still open.
+7. **Proof.**
+   1. Each adapter against the native API, in a TEST_LIVE test with guest memory.
+   2. A trace. `--lua-trace PATH` writes each call at the 70 entries: the entry, the caller's return address, the scalar
+      arguments and the results (numbers as bits, strings as bytes, pointers as first-seen ids). The traces of a
+      lifted run and a native run with the same input are compared up to their first difference, for start-up to the
+      menu and for section 10's campaign recipe to Rome's turn 2. This replaces `verify_native.py`'s per-call capture:
+      a Lua call's input is the whole Lua heap, which a capture does not hold.
+   3. `battle_ticks.py` compare of the Pydna replay's 388 ticks with `--lua-native 1`, and `gate.py --quick`.
+   4. Only then the measurement: interleaved exclusive A/B pairs of section 10's window, `--lua-native 0` against
+      1, on one build.
+8. **Admission.** Native code enters only through `verify_native.py`. Its checks are per entry and per captured call,
+   and do not fit a whole-library replacement whose state is the Lua heap. Admission needs a rule the owner approves:
+   for example step 7's trace identity plus the replay.
