@@ -323,6 +323,12 @@ static int g_page_prot = 1; /* --page-protections: image sections and read-only 
 static int g_guest_faults;  /* --guest-faults: see guest_fault */
 static uint64_t g_vm_reserved, g_vm_committed; /* pages */
 static uint64_t g_vm_reserved_peak, g_vm_committed_peak; /* pages: the most at any time (mem_line, report) */
+/* What the host had in the guest's user range [VM_LO, g_vm_hi) before reserve_guest_space took the rest: its regions
+ * that were not free there (never the guest's) and their bytes, those of [HOLE_LO, HOLE_HI) apart; nothing of the
+ * host's can land in the range later. report_memory lists them. */
+static uint32_t g_host_low_n, g_host_low_hole_n;
+static uint64_t g_host_low_bytes, g_host_low_hole_bytes;
+static char g_host_low_list[384];
 static void vm_protect(uint32_t lo, uint32_t hi, uint32_t p);
 
 static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
@@ -1117,6 +1123,40 @@ SHIM(HeapReAlloc) {
     }
     return q;
 }
+/* --alloc-sites PATH: the guest's VirtualAlloc and VirtualFree calls that succeed, one line each, for an allocation-site
+ * profile (docs/m6_first_type.md):
+ *   A <ms> <thread> <result> <address> <bytes> <type> <protection> <return addresses...>
+ *   F <ms> <thread> <address> <bytes> <type>
+ * (hex but ms and thread), ms from the DLL entry call. The return addresses are the call's own, then up to
+ * ALLOC_SITE_RETS - 1 more dwords of the guest stack above it that point into the image, within ALLOC_SITE_SCAN bytes
+ * of committed stack: candidates, since a dword there need not be a return address (a reader keeps those that follow
+ * a call instruction). The runner's own allocations (file views, thread stacks, the heap) are not guest calls. */
+#define ALLOC_SITE_RETS 12u
+#define ALLOC_SITE_SCAN 4096u
+static FILE *g_alloc_sites;
+static void alloc_site_line(const uint32_t *a, int freed, uint32_t result) {
+    LARGE_INTEGER now, freq;
+    uint32_t sp = (uint32_t)(uintptr_t)(a - 1), end = sp + ALLOC_SITE_SCAN, n = 0u;
+    char rets[ALLOC_SITE_RETS * 9u + 1u];
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    rets[0] = '\0';
+    for (; !freed && sp < end && n < ALLOC_SITE_RETS && g_pstate[sp >> 12] == PG_COMMITTED; sp += 4u) {
+        const uint32_t v = rd32(sp);
+        if (n == 0u || (v >= LM_IMAGE_BASE && v < LM_IMAGE_BASE + g_image_size)) {
+            snprintf(rets + 9u * n, 10u, " %08x", v);
+            ++n;
+        }
+    }
+    if (freed) {
+        fprintf(g_alloc_sites, "F %llu %lu %08x %x %x\n", (unsigned long long)((now.QuadPart - g_started.QuadPart) * 1000 / freq.QuadPart),
+                GetCurrentThreadId(), a[0], a[1], a[2]);
+    } else {
+        fprintf(g_alloc_sites, "A %llu %lu %08x %08x %x %x %x%s\n",
+                (unsigned long long)((now.QuadPart - g_started.QuadPart) * 1000 / freq.QuadPart), GetCurrentThreadId(), result,
+                a[0], a[1], a[2], a[3], rets);
+    }
+}
 /* Virtual memory. Committed pages get the protection asked for (see vm_protect). */
 static uint32_t virtual_alloc(const uint32_t *a);
 SHIM(VirtualAlloc) {
@@ -1130,6 +1170,9 @@ SHIM(VirtualAlloc) {
         EnterCriticalSection(&g_lock);
         vm_protect(p, (a[0] != 0u ? a[0] : p) + a[1], a[3]);
         LeaveCriticalSection(&g_lock);
+    }
+    if (p != 0u && g_alloc_sites != NULL) {
+        alloc_site_line(a, 0, p);
     }
     return p;
 }
@@ -1165,6 +1208,8 @@ SHIM(VirtualFree) {
     uint32_t ok = (uint32_t)vm_free(a[0], a[1], a[2]);
     if (!ok) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_ADDRESS);
+    } else if (g_alloc_sites != NULL) {
+        alloc_site_line(a, 1, 0u);
     }
     return ok;
 }
@@ -5490,6 +5535,22 @@ static void reserve_guest_space(void) {
             hi = end;
         }
         if (mbi.State != MEM_FREE) {
+            const uint64_t ulo = lo > VM_LO ? lo : VM_LO, uhi = hi < g_vm_hi ? hi : g_vm_hi;
+            if (ulo < uhi) {
+                size_t k = strlen(g_host_low_list);
+                if (ulo >= HOLE_LO && uhi <= HOLE_HI) {
+                    ++g_host_low_hole_n;
+                    g_host_low_hole_bytes += uhi - ulo;
+                } else {
+                    ++g_host_low_n;
+                    g_host_low_bytes += uhi - ulo;
+                }
+                if (k + 48u < sizeof g_host_low_list) {
+                    snprintf(g_host_low_list + k, sizeof g_host_low_list - k, "%s%08llx-%08llx %s", k != 0u ? ", " : "",
+                             (unsigned long long)ulo, (unsigned long long)uhi,
+                             mbi.Type == MEM_IMAGE ? "image" : mbi.Type == MEM_MAPPED ? "mapped" : "private");
+                }
+            }
             for (pn = lo >> 12; pn < hi >> 12; ++pn) {
                 g_pstate[pn] = PG_RESERVED;
                 g_pbase[pn] = (uint32_t)(lo >> 12);
@@ -5868,7 +5929,8 @@ static uint32_t g_probe_n;
  * (input_log). The guest's pages of its user range [VM_LO, g_vm_hi) reserved and committed now; the part of that range
  * still free and its largest free run (the largest block a VirtualAlloc can still get); the runner's process heap
  * (live_heap.c): what is carved from both ends of [HEAP_LO, HEAP_HI) now and at most, and the bytes the guest holds
- * in it; and the Direct3D bridge's shadow blocks in that heap. Read without g_lock or
+ * in it; and the Direct3D bridge's shadow blocks in that heap. A "[host memory]" line follows it (host_line): what the
+ * host has committed above 4 GiB, and below it outside the guest's pages. Read without g_lock or
  * g_heap_lock (a page or block another thread takes meanwhile may or may not be in it) and without floating point (on
  * a guest thread MXCSR is the guest's): MiB with one decimal, rounded. */
 static const char *mib(char *buf, uint64_t bytes) {
@@ -5885,6 +5947,34 @@ static void vm_free_pages(uint32_t *free_pages, uint32_t *largest) {
         *free_pages += run != 0u;
         *largest = run > *largest ? run : *largest;
     }
+}
+/* The host's memory above 4 GiB, outside the guest's range: the bytes of its committed regions there, private, mapped
+ * (sections and file views) and images, from a walk of VirtualQuery; and the ticks the walk took. */
+static void host_high(uint64_t out[3], uint64_t *ticks) {
+    MEMORY_BASIC_INFORMATION mbi;
+    LARGE_INTEGER t0, t1;
+    uint64_t a = 1ull << 32;
+    out[0] = out[1] = out[2] = 0u;
+    QueryPerformanceCounter(&t0);
+    while (VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
+        if (mbi.State == MEM_COMMIT) {
+            out[mbi.Type == MEM_PRIVATE ? 0 : mbi.Type == MEM_MAPPED ? 1 : 2] += mbi.RegionSize;
+        }
+        a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    }
+    QueryPerformanceCounter(&t1);
+    *ticks = (uint64_t)(t1.QuadPart - t0.QuadPart);
+}
+static void host_line(const char *where) {
+    char b[3][24];
+    uint64_t high[3], ticks;
+    LARGE_INTEGER freq;
+    host_high(high, &ticks);
+    QueryPerformanceFrequency(&freq);
+    printf("[host memory] %s: above 4 GiB %s MiB private, %s MiB mapped, %s MiB of images committed (the walk %llu ms); "
+           "below 4 GiB, outside the guest's pages, %llu KiB in %u regions\n", where, mib(b[0], high[0]), mib(b[1], high[1]),
+           mib(b[2], high[2]), (unsigned long long)(ticks * 1000u / (uint64_t)freq.QuadPart),
+           (unsigned long long)(g_host_low_bytes >> 10), g_host_low_n);
 }
 static void mem_line(const char *where) {
     char b[11][24];
@@ -5903,6 +5993,7 @@ static void mem_line(const char *where) {
            mib(b[10], g_heap_carved_peak), mib(b[7], g_heap_live), mib(b[8], sh.mirror_bytes + sh.map_bytes),
            (unsigned long long)g_view_n, mib(b[9], g_view_copied),
            (unsigned long long)(g_view_shim_ticks * 1000u / (uint64_t)freq.QuadPart));
+    host_line(where);
 }
 
 static void probe_first_hit(lift_ctx *c, uint32_t i) {
@@ -6007,6 +6098,9 @@ static void report_memory(void) {
     d3d11_bridge_shadows_t sh;
     PROCESS_MEMORY_COUNTERS_EX pmc;
     vm_free_pages(&free_pages, &largest);
+    if (g_alloc_sites != NULL) {
+        fflush(g_alloc_sites);
+    }
     printf("guest virtual memory peak:    %llu MiB reserved, %llu MiB committed (the most at any time)\n",
            (unsigned long long)(g_vm_reserved_peak >> 8), (unsigned long long)(g_vm_committed_peak >> 8));
     printf("guest address space free:     %s MiB of %s MiB (%08x-%08x), the largest free run %s MiB\n",
@@ -6044,6 +6138,16 @@ static void report_memory(void) {
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc)) {
         printf("host process:                 %s MiB committed, at most %s MiB; working set at most %s MiB\n",
                mib(b[0], pmc.PrivateUsage), mib(b[1], pmc.PeakPagefileUsage), mib(b[2], pmc.PeakWorkingSetSize));
+    }
+    {
+        uint64_t high[3], ticks;
+        host_high(high, &ticks);
+        printf("host memory above 4 GiB:      %s MiB private, %s MiB mapped, %s MiB of images committed at the end\n",
+               mib(b[0], high[0]), mib(b[1], high[1]), mib(b[2], high[2]));
+        printf("host memory below 4 GiB:      %llu KiB in %u regions of the guest's range not free before it was "
+               "reserved, %llu KiB in %u in the hole %08x-%08x: %s\n", (unsigned long long)(g_host_low_bytes >> 10),
+               g_host_low_n, (unsigned long long)(g_host_low_hole_bytes >> 10), g_host_low_hole_n, HOLE_LO, HOLE_HI,
+               g_host_low_list[0] != '\0' ? g_host_low_list : "none");
     }
     for (i = 0u, n = 0u; i < g_nimp; ++i) {
         n += g_imp[i].looked_up;
@@ -6454,6 +6558,8 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--native-capture") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_native_capture, g_native_capture, NULL); /* before the game directory */
+        } else if (strcmp(argv[i], "--alloc-sites") == 0) {
+            if ((g_alloc_sites = fopen(argv[i + 1], "w")) == NULL) die("--alloc-sites: cannot create the file");
         } else if (strcmp(argv[i], "--cov-out") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
@@ -6524,6 +6630,7 @@ int main(int argc, char **argv) {
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 is)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
+            "  --alloc-sites <path>   write the guest's VirtualAlloc and VirtualFree calls, with return addresses\n"
             INP_STOP_USAGE
             INP_USAGE);
     }
