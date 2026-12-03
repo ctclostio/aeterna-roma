@@ -420,6 +420,39 @@ class ImageTests(unittest.TestCase):
         for addr in (0x106C3C80, 0x117930E0, 0x106C3D11, 0x106C3CFE, 0x106C3CE5, 0x106C3CF6):
             self.assertIn(f"0x{addr:08x}", rows["106c3d21"])
 
+    def test_the_battle_setup_probe_is_what_probes_tsv_says(self) -> None:
+        """111cc53f: 0x111e3e40 makes the panel it names MPBattleSetup with the vtables 0x11884570 (at +0) and 0x11884664
+        (at +0x44), whose second slots are its set-up 0x111cba10 and its component handler 0x111cc510. The set-up keeps
+        the panel's button_ready at +0x10c and adds the panel's +0x44 to that component's list; the probe is the
+        instruction after the handler's test of the clicked component against it ([edi+0xc8] from +0x44)."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        make = at(0x111E3E40)
+        self.assertEqual([make[a] for a in (0x111E3E4B, 0x111E3F02, 0x111E3F09)],
+                         [("push", "0x1188490c"), ("mov", "dword ptr [ebp], 0x11884570"),
+                          ("mov", "dword ptr [ebp + 0x44], 0x11884664")])
+        self.assertEqual(text(0x1188490C), b"MPBattleSetup")
+        self.assertEqual((dword(0x11884570 + 4), dword(0x11884664 + 4)), (0x111CBA10, 0x111CC510))
+        setup = at(0x111CBA10)
+        self.assertEqual([setup[a] for a in (0x111CBAA6, 0x111CBABC, 0x111CBAC4, 0x111CBD2F, 0x111CBD42, 0x111CBD57)],
+                         [("push", "0x11886658"), ("call", "0x11020900"), ("mov", "dword ptr [edi + 0x10c], eax"),
+                          ("lea", "ebp, [edi + 0x44]"), ("mov", "eax, dword ptr [edi + 0x10c]"), ("call", "0x10ccc5a0")])
+        self.assertEqual(text(0x11886658), b"button_ready")
+        handler = meta.build_meta(functions[0x111CC510]).insns
+        by = {ins.address: (ins.mnemonic, ins.op_str) for ins in handler}
+        self.assertEqual([by[a] for a in (0x111CC51C, 0x111CC531, 0x111CC533, 0x111CC539, 0x111CC5CA)],
+                         [("mov", "edi, ecx"), ("mov", "eax, dword ptr [esi]"), ("cmp", "eax, dword ptr [edi + 0xc8]"),
+                          ("jne", "0x111cc5df"), ("call", "dword ptr [edx + 0x24]")])
+        k = next(i for i, ins in enumerate(handler) if ins.address == 0x111CC539)
+        self.assertEqual(handler[k + 1].address, 0x111CC53F)
+        for addr in (0x111CC510, 0x11884664, 0x111E3E40, 0x1188490C, 0x111CBA10, 0x11886658, 0x111CBAC4, 0x111CBD57,
+                     0x111CC533):
+            self.assertIn(f"0x{addr:08x}", rows["111cc53f"])
+
 
 if __name__ == "__main__":
     unittest.main()
