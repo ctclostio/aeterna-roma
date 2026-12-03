@@ -167,14 +167,25 @@ class LiveLedgerTests(unittest.TestCase):
             with self.subTest(name):
                 self.check_window_profile(LIVE / name)
 
-    def check_window_profile(self, path: Path) -> None:
+    def test_frame_windows_are_well_formed(self) -> None:
+        """port/lifted_live/frame_windows/fr_p_1.tsv, fr_p_2.tsv and fr_p_3.tsv (lane q-frame's profiled Pydna replays,
+        ticks 280-387; hot_list.py chose the main-thread battle-frame section of hot_functions.tsv from their sum): each
+        as the windows above, and at least 1,000 look rounds together, since no one window of ticks 280-387 holds that
+        many."""
+        rounds = 0
+        for name in ("fr_p_1.tsv", "fr_p_2.tsv", "fr_p_3.tsv"):
+            with self.subTest(name):
+                rounds += self.check_window_profile(LIVE / "frame_windows" / name, min_rounds=1)
+        self.assertGreaterEqual(rounds, 1000)
+
+    def check_window_profile(self, path: Path, min_rounds: int = 1000) -> int:
         lines = path.read_text(encoding="ascii").splitlines()
         head = "\n".join(line for line in lines if line.startswith("#"))
         self.assertRegex(head, r"(?m)^# run: live_profile\.exe started live\.exe at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
         self.assertRegex(head, r"(?m)^# build: live\.exe sha256 [0-9a-f]{64} .*, lifted\.dll sha256 [0-9a-f]{64} ")
         self.assertNotIn("WRITTEN AFTER THE RUN STARTED", head)
         window = re.search(r"(?m)^# window: .*; (\d+) looks at threads in (\d+) look rounds", head)
-        self.assertGreaterEqual(int(window.group(2)), 1000)
+        self.assertGreaterEqual(int(window.group(2)), min_rounds)
         tables: dict[str, list[list[str]]] = {}
         for line in lines:
             if not line.startswith("#"):
@@ -192,6 +203,7 @@ class LiveLedgerTests(unittest.TestCase):
                                              if cat.startswith(("lifted code", "runtime helpers", "helpers",
                                                                 "transfers: lift_leave", "transfers: linked"))))
         self.assertEqual(len({r[0] for r in tables["function"]}), len(functions))
+        return int(window.group(2))
 
 
 if __name__ == "__main__":

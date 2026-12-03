@@ -1,6 +1,6 @@
 """The battle phase's rows of port/lifted_live/hot_functions.tsv, chosen from a window profile.
 
-    python scripts/lift/hot_list.py [--profile port/lifted_live/battle_profile.tsv | --worker TABLE] [--share 0.001]
+    python scripts/lift/hot_list.py [--profile port/lifted_live/battle_profile.tsv ... | --worker TABLE] [--share 0.001]
                                     [--extra] [--section TEXT] [--write]
 
 The profile is a window's tables as profile_live.py --report --write-window writes them; its function rows give
@@ -14,7 +14,8 @@ rows, the main thread's busiest first, and the shares they hold. --write puts th
 section headed --section (default SECTION): it replaces that section, from its heading to the next "# ... additions"
 heading, or is appended. Columns of those rows: entry, n_insn (the ledger row's insn_total, which is
 core/functions.tsv's n_insn), the main thread's cycles and all threads' cycles in the profile's window.
-build_live.py reads only the entry.
+build_live.py reads only the entry. --profile may be given more than once: the windows' function rows are summed by
+entry (each window's cycles, as its own run counted them), and the section's note names every file.
 
 --worker TABLE reads a worker_profile.py table instead (port/lifted_live/worker_profile.tsv: the battle's model ticks
 on the pool thread that ran each, the worker): its function rows give the worker's processor time a model tick in each
@@ -70,6 +71,24 @@ def function_rows(profile: Path) -> list[dict]:
     return rows
 
 
+def summed_rows(profiles: list[Path]) -> list[dict]:
+    """The function rows of several windows summed by entry; a function's form (source and tier) is the first window's
+    that sampled it, and one that ran in another form in a later window is an error (the windows' builds differ)."""
+    out: dict[int, dict] = {}
+    for profile in profiles:
+        for r in function_rows(profile):
+            have = out.get(r["entry"])
+            if have is None:
+                out[r["entry"]] = dict(r)
+            elif (have["source"], have["tier"]) != (r["source"], r["tier"]):
+                raise ValueError(f"{r['entry']:08x}: {have['source']} ({have['tier']}) in one window, {r['source']} "
+                                 f"({r['tier']}) in {profile}")
+            else:
+                have["all"] += r["all"]
+                have["main"] += r["main"]
+    return list(out.values())
+
+
 WORKER_COLD = "lifted code, cold (/Od)"
 
 
@@ -111,21 +130,23 @@ def choose(rows: list[dict], hot: set[int], status: dict[int, str], share: float
             [r for r in over if status.get(r["entry"]) != "verified"])
 
 
-def section(chosen: list[dict], n_insn: dict[int, str], profile: Path, share: float, title: str = SECTION,
+def section(chosen: list[dict], n_insn: dict[int, str], profile: Path | list[Path], share: float, title: str = SECTION,
             extra: bool = False, worker: bool = False) -> list[str]:
-    where = profile.relative_to(ROOT).as_posix() if profile.is_relative_to(ROOT) else profile
+    files = profile if isinstance(profile, list) else [profile]
+    where = " ".join(str(p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else p) for p in files)
     if worker:
         note = (f"# from {where} by scripts/lift/hot_list.py --worker --share {share:g}{' --extra' if extra else ''}: "
                 "entry, n_insn, the worker's processor microseconds a model tick in it (own and helpers), twice")
     else:
         note = (f"# from {where} by scripts/lift/hot_list.py --share {share:g}{' --extra' if extra else ''}: entry, "
-                "n_insn, the main thread's cycles, all threads' cycles in its window")
+                f"n_insn, the main thread's cycles, all threads' cycles in {'its window' if len(files) == 1 else 'the windows, summed'}")
     return [title, note] + [f"0x{r['entry']:08x}\t{n_insn[r['entry']]}\t{r['main']}\t{r['all']}" for r in chosen]
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--profile", type=Path, default=PROFILE)
+    ap.add_argument("--profile", type=Path, action="append", help=f"a window profile (default "
+                    f"{PROFILE.relative_to(ROOT).as_posix()}); more than one: their function rows summed")
     ap.add_argument("--worker", type=Path, help="choose from a worker_profile.py table (the worker's model ticks) "
                     "instead of a window profile")
     ap.add_argument("--share", type=float, default=0.001, help="of the main thread's or all threads' lifted cycles")
@@ -136,9 +157,13 @@ def main(argv: list[str] | None = None) -> int:
     if not is_heading(args.section):
         print(f"--section {args.section!r}: a heading is a line '# ... additions'")
         return 2
-    profile = (args.worker or args.profile).resolve()
+    if args.worker and args.profile:
+        print("--worker or --profile, not both")
+        return 2
+    profiles = [p.resolve() for p in (args.profile or [PROFILE])]
+    profile = args.worker.resolve() if args.worker else profiles if len(profiles) > 1 else profiles[0]
     kept, at = without_section(HOT.read_text(encoding="ascii").splitlines(), args.section)
-    rows = worker_rows(profile) if args.worker else function_rows(profile)
+    rows = worker_rows(profile) if args.worker else summed_rows(profiles)
     if not rows:
         print(f"no function rows in {profile}")
         return 2

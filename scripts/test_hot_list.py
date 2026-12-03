@@ -71,6 +71,27 @@ class SectionTests(unittest.TestCase):
         self.assertEqual(lines[1], "# from w.tsv by scripts/lift/hot_list.py --worker --share 0: entry, n_insn, the worker's "
                                    "processor microseconds a model tick in it (own and helpers), twice")
 
+    def test_windows_summed(self) -> None:
+        # Two made-up window profiles' function rows (entry, all, helpers, share, main, helpers, source, tier, module):
+        # summed by entry; the note names both files; a function in two forms is an error.
+        def window(*rows: str) -> str:
+            return "\n".join(["# made up", *(f"function\t{r}" for r in rows)]) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, c = (Path(tmp) / f"{n}.tsv" for n in "abc")
+            a.write_text(window("10\t100\t0\t0.1\t60\t0\tbatch_f000.c\tinventory, /Od\tm",
+                                "20\t50\t0\t0.1\t0\t0\tlive_hot_1.c\thot, /O2\tm"), encoding="utf-8", newline="\n")
+            b.write_text(window("10\t30\t0\t0.1\t20\t0\tbatch_f000.c\tinventory, /Od\tm",
+                                "30\t7\t0\t0.1\t7\t0\tbatch_f001.c\tinventory, /Od\tm"), encoding="utf-8", newline="\n")
+            c.write_text(window("10\t1\t0\t0.1\t1\t0\tlive_hot_2.c\thot, /O2\tm"), encoding="utf-8", newline="\n")
+            rows = hot_list.summed_rows([a, b])
+            self.assertEqual(sorted((r["entry"], r["all"], r["main"]) for r in rows),
+                             [(0x10, 130, 80), (0x20, 50, 0), (0x30, 7, 7)])
+            with self.assertRaises(ValueError):
+                hot_list.summed_rows([a, c])
+        lines = hot_list.section(rows[:1], {0x10: "5"}, [ROOT / "a.tsv", ROOT / "b.tsv"], 0.0002, extra=True)
+        self.assertEqual(lines[1], "# from a.tsv b.tsv by scripts/lift/hot_list.py --share 0.0002 --extra: entry, n_insn, "
+                                   "the main thread's cycles, all threads' cycles in the windows, summed")
+
     def test_committed_list_parses_as_build_live_reads_it(self) -> None:
         lines = hot_list.HOT.read_text(encoding="ascii").splitlines()
         self.assertEqual(hot_list.listed(lines), {int(line.split()[0], 16) for line in lines

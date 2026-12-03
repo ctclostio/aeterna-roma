@@ -1,0 +1,637 @@
+# where the processor time of a window of a profiled live run went: scripts/lift/profile_live.py --report with the window first given and --write-window window.tsv
+# run: live_profile.exe started live.exe at 2026-12-02 16:29:12 (samples.tsv's first line), ended 174.0 s later (its last line)
+# build: live.exe sha256 0b5a1461387dce2abaa99c32bb78711653c2a163c320ac62b963e54b748b91b2 (1131520 bytes), lifted.dll sha256 dc55ca4d31d712de78f612d93e97aaab01e96c257f5ec91e5af0bb5e59a96021 (1316537856 bytes): the run's copy in generated/lifted/live_profile/run
+# run: live.exe's arguments (ticks/ticks_provenance.json, written 2026-12-02T16:32:08): --image X:\Sandbox\aeterna-q-frame\generated\lifted\live_profile\run\image.bin --game-dir X:\Sandbox\aeterna-q-frame\Total War Rome II --profile X:\Sandbox\aeterna-q-frame\generated\lifted\live_profile\profile --native 0 --native 1 --probe-trace X:/Sandbox/aeterna-q-frame/generated/lifted/q_frame/runs/fr_p_1/trace.tsv --probe-trace-last 4194304 --import-times-at 102060de:280 --import-sites 1 --stop-file X:\Sandbox\aeterna-q-frame\generated\lifted\live_profile\stop_at_last_tick
+# run: native stand-ins off (--native 0); preferences at start none; under live_profile.exe (pid 25460), a private build of X:\Sandbox\aeterna-q-frame; verdict: live.exe ended
+# window: ticks 280-387 (their tick logs' times): 160742 ms to 171165 ms of samples.tsv (10.423 s); 11518 looks at threads in 464 look rounds (a round every 16 ms at the median, 22.5 ms on average, 32 ms at the 90th percentile), 464 of the looks at the main thread
+# clock: the time-stamp counter's 3.187200 GHz (samples.tsv's last line): the cycles of a second
+# note: lane q-frame fr_p_1
+# kinds: G lifted code, its own instructions (an atomic form a native stand-in's wrapper ran counts as its own), H helpers and transfers it called, R live.exe (the runner, import shims and bridges), M other modules, W used before a wait the look found the thread blocked in (where is not seen)
+# processors: processor seconds a second of the window; for one thread, the share of the window it ran
+# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W
+# columns of category: threads (all, or main: the main thread), category, cycles, share of those threads' processor time, processors
+# columns of item (the 25 busiest of all threads, then of the main thread): threads, item, category, cycles, share, processors
+# columns of function (every lifted function sampled, busiest first): entry, cycles of all threads with the helpers and transfers it was found in, of them in helpers, share of all threads' processor time, the main thread's cycles, of them in helpers, source of the form that ran, its tier, module (work/module_map)
+# imports: live.exe's --import-times report in last_run.txt, over its own window ("from frame 117, 12.617 s, 156 frames, 12.36 fps"), not the one above
+# imports: the Direct3D 11 bridge's copies in that window: Map fills 2826 (394966784 bytes), Unmap whole 46688 (1713809712 bytes), Unmap written pages 73575 (985812864 bytes)
+# columns of import: name, calls, milliseconds in the shim on the main thread, on the other threads, microseconds a call (a shim's time includes guest code it calls back)
+thread	22408	main thread	28244032583	0.8502	19143678188	2490686434	4161044687	0	2448623274
+thread	17804	guest thread 1169b4e1	17897936464	0.5388	9942910659	2087246286	561991761	0	5305787758
+thread	25172	guest thread 11649160	11328526704	0.3410	3893594545	228035586	107492408	0	7099404165
+thread	24392	guest thread 1169b4e1	10551063853	0.3176	4255172119	659682554	321571163	0	5314638017
+thread	664	guest thread 1169b4e1	9131093452	0.2749	4059616224	596949977	91604260	0	4382922991
+thread	5348	guest thread 1169b4e1	8774275601	0.2641	3795788340	754919662	323151595	0	3900416004
+thread	28504	guest thread 1169b4e1	8660987721	0.2607	3801627960	650606936	335115596	0	3873637229
+thread	4700	guest thread 1169b4e1	8230026290	0.2477	3775814217	623991637	226994721	0	3603225715
+thread	29692	guest thread 1169b4e1	8131590991	0.2448	3491265114	747272783	349429066	0	3543624028
+thread	27736	guest thread 1169b4e1	7888361671	0.2375	3993869366	852426266	230497868	0	2811568171
+thread	27160	guest thread 1169b4e1	7831862212	0.2358	3664650007	378637596	193897724	0	3594676885
+thread	15392	guest thread 1169b4e1	7822434533	0.2355	3476332441	771328886	137212138	0	3437561068
+thread	24828	guest thread 1169b4e1	7787232761	0.2344	3806124818	733887699	120520231	0	3126700013
+thread	2624	guest thread 1169b4e1	7763799374	0.2337	3813789553	515161342	208018356	0	3226830123
+thread	29356	guest thread 1169b4e1	7707226658	0.2320	4179336236	481067758	308402481	0	2738420183
+thread	24292	guest thread 1169b4e1	7690542694	0.2315	3991281194	747879590	153280687	0	2798101223
+thread	5708	guest thread 1169b4e1	7665106307	0.2307	3636812555	643337040	223948267	0	3161008445
+thread	25692	guest thread 1169b4e1	7653912012	0.2304	4034988724	501890989	196773347	0	2920258952
+thread	27860	guest thread 1169b4e1	7637870533	0.2299	4107402424	432092171	175754127	0	2922621811
+thread	27584	guest thread 1169b4e1	7632733071	0.2298	3870703274	846188654	112646105	0	2803195038
+thread	27016	guest thread 1169b4e1	7617367212	0.2293	3610362029	637296734	216796314	0	3152912135
+thread	31960	guest thread 1169b4e1	7591372563	0.2285	3829923120	544661147	252204192	0	2964584104
+thread	28476	guest thread 1169b4e1	7578154104	0.2281	3868412496	467140592	218811125	0	3023789891
+thread	30420	guest thread 1169b4e1	7495994502	0.2256	3791433663	413356131	292499043	0	2998705665
+thread	31520	guest thread 1169b4e1	7470954283	0.2249	3930485045	612470636	47643738	0	2880354864
+thread	24360	(no [thread] line)	460416946	0.0139	0	0	0	14902410	445514536
+thread	12368	guest thread 1167c9e0	30956602	0.0009	0	0	0	0	30956602
+thread	25432	(no [thread] line)	27604197	0.0008	0	0	0	0	27604197
+thread	26356	(no [thread] line)	14999633	0.0005	0	0	0	0	14999633
+thread	29504	(no [thread] line)	13552400	0.0004	0	0	0	0	13552400
+thread	20616	(no [thread] line)	11024789	0.0003	0	0	0	0	11024789
+thread	31828	(no [thread] line)	10690771	0.0003	0	0	0	0	10690771
+thread	29144	(no [thread] line)	3875069	0.0001	0	0	0	0	3875069
+thread	28732	(no [thread] line)	1477179	0.0000	0	0	0	0	1477179
+thread	14372	guest thread 11637800	317743	0.0000	0	0	0	0	317743
+thread	20688	guest thread 1169b4e1	242213	0.0000	0	0	0	0	242213
+category	all	lifted code, hot list (/O2)	112753461209	0.4811	3.3941
+category	all	used before a wait it was found blocked in (where is not seen)	88593822884	0.3780	2.6669
+category	all	runtime helpers in lifted.dll	11679318866	0.0498	0.3516
+category	all	transfers: linked calls (live_link_call, live_link_icall)	6692713721	0.0286	0.2015
+category	all	transfers: dispatch loop (run, find_fn, guest_call)	6625466115	0.0283	0.1994
+category	all	lifted code, cold (/Od)	4713499316	0.0201	0.1419
+category	all	Direct3D 11 bridge	1467882866	0.0063	0.0442
+category	all	import shims	1245269774	0.0053	0.0375
+category	all	lifted code, native stand-ins (port/native/)	298413786	0.0013	0.0090
+category	all	runner, other	228682245	0.0010	0.0069
+category	all	transfers: lift_leave and its longjmp	46182499	0.0002	0.0014
+category	all	other modules (no live.exe or lifted frame: driver and system threads)	14902410	0.0001	0.0004
+category	main	lifted code, hot list (/O2)	17156361934	0.6074	0.5164
+category	main	used before a wait it was found blocked in (where is not seen)	2448623274	0.0867	0.0737
+category	main	transfers: dispatch loop (run, find_fn, guest_call)	2166561819	0.0767	0.0652
+category	main	lifted code, cold (/Od)	1987316254	0.0704	0.0598
+category	main	runtime helpers in lifted.dll	1749321392	0.0619	0.0527
+category	main	Direct3D 11 bridge	1467882866	0.0520	0.0442
+category	main	transfers: linked calls (live_link_call, live_link_icall)	741365042	0.0262	0.0223
+category	main	import shims	526600002	0.0186	0.0159
+item	all	NtWaitForMultipleObjects <- sh_WaitForSingleObject	used before a wait it was found blocked in (where is not seen)	86760919312	0.3702	2.6117
+item	all	lifted 11357e10 (live_hot_129.c)	lifted code, hot list (/O2)	29206401740	0.1246	0.8792
+item	all	lifted 113e1550 (live_hot_137.c)	lifted code, hot list (/O2)	20178970353	0.0861	0.6074
+item	all	lifted 11448aa0 (live_hot_144.c)	lifted code, hot list (/O2)	9236601339	0.0394	0.2780
+item	all	lifted 10465900 (live_hot_49.c)	lifted code, hot list (/O2)	6859383320	0.0293	0.2065
+item	all	run	transfers: dispatch loop (run, find_fn, guest_call)	6266474518	0.0267	0.1886
+item	all	lifted 1156d710 (live_hot_170.c)	lifted code, hot list (/O2)	3952203081	0.0169	0.1190
+item	all	live_link_icall (live_rt.obj)	transfers: linked calls (live_link_call, live_link_icall)	3787736802	0.0162	0.1140
+item	all	live_link_call (live_rt.obj)	transfers: linked calls (live_link_call, live_link_icall)	2904976919	0.0124	0.0874
+item	all	lifted 116c3ac0 (live_hot_193.c)	lifted code, hot list (/O2)	2625266055	0.0112	0.0790
+item	all	lifted 114b3860 (live_hot_158.c)	lifted code, hot list (/O2)	2344751751	0.0100	0.0706
+item	all	lifted 1043de30 (live_hot_45.c)	lifted code, hot list (/O2)	1814062105	0.0077	0.0546
+item	all	lifted 11540f30 (live_hot_168.c)	lifted code, hot list (/O2)	1606860210	0.0069	0.0484
+item	all	ls_0f5bc0_x (batch.obj)+7e	runtime helpers in lifted.dll	1426854628	0.0061	0.0430
+item	all	lifted 1138ecf0 (live_hot_135.c)	lifted code, hot list (/O2)	1419477971	0.0061	0.0427
+item	all	lifted 113e1af0 (live_hot_137.c)	lifted code, hot list (/O2)	1384654271	0.0059	0.0417
+item	all	lifted 103886c0 (live_hot_30.c)	lifted code, hot list (/O2)	1149557912	0.0049	0.0346
+item	all	lifted 113f8520 (live_hot_138.c)	lifted code, hot list (/O2)	1147529987	0.0049	0.0345
+item	all	lifted 104ab350 (live_hot_54.c)	lifted code, hot list (/O2)	850508547	0.0036	0.0256
+item	all	NtWaitForAlertByThreadId <- cs_enter	used before a wait it was found blocked in (where is not seen)	836158182	0.0036	0.0252
+item	all	lifted 115b3dc0 (live_hot_178.c)	lifted code, hot list (/O2)	816552139	0.0035	0.0246
+item	all	lifted 103ec120 (live_hot_40.c)	lifted code, hot list (/O2)	809539418	0.0035	0.0244
+item	all	lifted 116bd8d0 (live_hot_193.c)	lifted code, hot list (/O2)	744560014	0.0032	0.0224
+item	all	lift_r32 (live_rt.obj)	runtime helpers in lifted.dll	725357092	0.0031	0.0218
+item	all	native_pairs_run (live_native.obj)	runtime helpers in lifted.dll	651633463	0.0028	0.0196
+item	main	lifted 11357e10 (live_hot_129.c)	lifted code, hot list (/O2)	3976636949	0.1408	0.1197
+item	main	lifted 1156d710 (live_hot_170.c)	lifted code, hot list (/O2)	3952203081	0.1399	0.1190
+item	main	NtWaitForMultipleObjects <- sh_WaitForSingleObject	used before a wait it was found blocked in (where is not seen)	2378034424	0.0842	0.0716
+item	main	run	transfers: dispatch loop (run, find_fn, guest_call)	2091914676	0.0741	0.0630
+item	main	lifted 116bd8d0 (live_hot_193.c)	lifted code, hot list (/O2)	744560014	0.0264	0.0224
+item	main	lifted 104e5ec0 (live_hot_58.c)	lifted code, hot list (/O2)	622623780	0.0220	0.0187
+item	main	b11_guard_list	Direct3D 11 bridge	614533972	0.0218	0.0185
+item	main	lifted 113e1550 (live_hot_137.c)	lifted code, hot list (/O2)	511330340	0.0181	0.0154
+item	main	m_ID3D11DeviceContext_Map	Direct3D 11 bridge	488936118	0.0173	0.0147
+item	main	live_link_icall (live_rt.obj)	transfers: linked calls (live_link_call, live_link_icall)	485794484	0.0172	0.0146
+item	main	lifted 114c90b0 (live_hot_160.c)	lifted code, hot list (/O2)	346267586	0.0123	0.0104
+item	main	lifted 11448aa0 (live_hot_144.c)	lifted code, hot list (/O2)	314364694	0.0111	0.0095
+item	main	lifted 1147c6a0 (live_hot_151.c)	lifted code, hot list (/O2)	286412168	0.0101	0.0086
+item	main	m_ID3D11DeviceContext_Unmap	Direct3D 11 bridge	275167532	0.0097	0.0083
+item	main	lifted 1043de30 (live_hot_45.c)	lifted code, hot list (/O2)	266326766	0.0094	0.0080
+item	main	lifted 113f8520 (live_hot_138.c)	lifted code, hot list (/O2)	265740649	0.0094	0.0080
+item	main	live_link_call (live_rt.obj)	transfers: linked calls (live_link_call, live_link_icall)	255570558	0.0090	0.0077
+item	main	lifted 114b3860 (live_hot_158.c)	lifted code, hot list (/O2)	253107723	0.0090	0.0076
+item	main	lift_r32 (live_rt.obj)	runtime helpers in lifted.dll	235883626	0.0084	0.0071
+item	main	lifted 114f88a0 (live_hot_165.c)	lifted code, hot list (/O2)	211903010	0.0075	0.0064
+item	main	lifted 11416540 (live_hot_141.c)	lifted code, hot list (/O2)	194365237	0.0069	0.0059
+item	main	lifted 1159f510 (live_hot_177.c)	lifted code, hot list (/O2)	191407412	0.0068	0.0058
+item	main	lifted 11463170 (live_hot_149.c)	lifted code, hot list (/O2)	188111374	0.0067	0.0057
+item	main	sh_CreateSemaphoreA	import shims	187967369	0.0067	0.0057
+item	main	lifted 11481d90 (live_hot_153.c)	lifted code, hot list (/O2)	185758730	0.0066	0.0056
+function	11357e10	33731944611	4525542871	0.1439	4171731113	195094164	live_hot_129.c	hot, /O2	core
+function	113e1550	21702085434	1523115081	0.0926	597586492	86256152	live_hot_137.c	hot, /O2	U: superseded placeholder names
+function	11448aa0	9907571002	420162644	0.0423	388714567	74349873	live_hot_144.c	hot, /O2	render
+function	10465900	7381533416	522150096	0.0315	158464924	39497112	live_hot_49.c	hot, /O2	anim
+function	1156d710	3998149107	45946026	0.0171	3998149107	45946026	live_hot_170.c	hot, /O2	render
+function	114b3860	2916919938	572168187	0.0124	347072605	93964882	live_hot_158.c	hot, /O2	U: superseded placeholder names
+function	116c3ac0	2625266055	0	0.0112	0	0	live_hot_193.c	hot, /O2	audio
+function	113f8520	2318733677	1171203690	0.0099	355092979	89352330	live_hot_138.c	hot, /O2	render
+function	1043de30	2301447472	487385367	0.0098	313238146	46911380	live_hot_45.c	hot, /O2	battle
+function	1138ecf0	2084243166	664765195	0.0089	261923545	125939731	live_hot_135.c	hot, /O2	render
+function	11540f30	1791009849	184149639	0.0076	0	0	live_hot_168.c	hot, /O2	U: superseded placeholder names
+function	103886c0	1504043145	354485233	0.0064	0	0	live_hot_30.c	hot, /O2	battle
+function	113e1af0	1384654271	0	0.0059	0	0	live_hot_137.c	hot, /O2	render
+function	104ab350	953397979	102889432	0.0041	140007394	0	live_hot_54.c	hot, /O2	battle
+function	115b3dc0	941047834	124495695	0.0040	43601678	0	live_hot_178.c	hot, /O2	render
+function	116bd8d0	863090922	118530908	0.0037	863090922	118530908	live_hot_193.c	hot, /O2	MSVC CRT/UCRT runtime
+function	103ec120	857319243	47779825	0.0037	0	0	live_hot_40.c	hot, /O2	anim
+function	1038a6a0	746936549	651633463	0.0032	0	0	live_native.c	native stand-ins (port/native/)	core
+function	1026c890	729610743	80217743	0.0031	0	0	live_hot_18.c	hot, /O2	battle
+function	11385f50	718499583	164539717	0.0031	0	0	live_hot_135.c	hot, /O2	core-math
+function	103d1790	662513244	53467978	0.0028	0	0	live_hot_36.c	hot, /O2	anim
+function	104e5ec0	622623780	0	0.0027	622623780	0	live_hot_58.c	hot, /O2	audio
+function	110b7170	599353025	0	0.0026	170811480	0	live_hot_111.c	hot, /O2	U: subsystem 'unknown'
+function	1048ccf0	569365198	159567036	0.0024	0	0	live_hot_52.c	hot, /O2	battle
+function	104758c0	532452741	177194654	0.0023	0	0	live_hot_50.c	hot, /O2	core
+function	1137fcb0	519757335	0	0.0022	110940421	0	live_hot_134.c	hot, /O2	U: superseded placeholder names
+function	103c0230	517323394	79908292	0.0022	0	0	live_hot_35.c	hot, /O2	terrain
+function	11435430	480337297	95788156	0.0020	0	0	live_hot_142.c	hot, /O2	render
+function	104894c0	410107296	199046318	0.0017	0	0	live_hot_51.c	hot, /O2	anim
+function	10d99350	387938853	0	0.0017	0	0	live_hot_76.c	hot, /O2	battle
+function	11428630	387628146	0	0.0017	44655312	0	live_hot_141.c	hot, /O2	render
+function	103cce10	378563008	141861340	0.0016	0	0	live_hot_36.c	hot, /O2	anim
+function	1135bdc0	377394984	75372234	0.0016	0	0	live_hot_130.c	hot, /O2	terrain
+function	11571d50	376141533	108743947	0.0016	0	0	live_hot_171.c	hot, /O2	render
+function	10407790	374223301	8054504	0.0016	0	0	live_hot_45.c	hot, /O2	battle
+function	10ca7850	365785059	186092757	0.0016	0	0	batch_f115.c	inventory, /Od	audio
+function	114c90b0	346267586	0	0.0015	346267586	0	live_hot_160.c	hot, /O2	(not in the module map)
+function	114f0090	336720554	41586843	0.0014	0	0	live_hot_164.c	hot, /O2	render
+function	115a4320	330859364	0	0.0014	0	0	live_hot_177.c	hot, /O2	render
+function	103eb8b0	324116319	78769258	0.0014	0	0	batch_f032.c	inventory, /Od	U: shape-only small stubs
+function	10d9a080	317811472	0	0.0014	0	0	live_hot_76.c	hot, /O2	core
+function	115b3420	293485089	0	0.0013	0	0	live_hot_178.c	hot, /O2	core
+function	103d5060	290234675	45688513	0.0012	0	0	live_hot_37.c	hot, /O2	anim
+function	102947b0	286560716	21784419	0.0012	67702098	21784419	batch_f021.c	inventory, /Od	battle
+function	1147c6a0	286412168	0	0.0012	286412168	0	live_hot_151.c	hot, /O2	U: superseded placeholder names
+function	1159f510	280269248	9750944	0.0012	191407412	0	live_hot_177.c	hot, /O2	core-math
+function	114b0780	263099280	44276356	0.0011	0	0	live_hot_157.c	hot, /O2	render
+function	103dc5c0	254066360	61099251	0.0011	0	0	live_hot_38.c	hot, /O2	anim
+function	10341c30	249697312	51494910	0.0011	0	0	live_hot_23.c	hot, /O2	battle
+function	11683050	245408884	0	0.0010	0	0	live_hot_187.c	hot, /O2	Wwise Vorbis decoder
+function	10490390	244328172	134943635	0.0010	40858613	40858613	batch_f037.c	inventory, /Od	core
+function	11481b50	236959189	160288258	0.0010	0	0	live_hot_152.c	hot, /O2	render
+function	10490280	233907272	0	0.0010	81800694	0	live_hot_52.c	hot, /O2	core
+function	11366cc0	226256913	0	0.0010	0	0	live_hot_132.c	hot, /O2	core-math
+function	11448550	225390380	96559735	0.0010	47142753	47142753	live_hot_144.c	hot, /O2	render
+function	114868b0	221950011	0	0.0009	0	0	live_hot_154.c	hot, /O2	render
+function	103f8790	217947457	0	0.0009	0	0	live_hot_42.c	hot, /O2	battle
+function	11450ea0	216011994	135304388	0.0009	216011994	135304388	live_hot_146.c	hot, /O2	U: superseded placeholder names
+function	11484e20	212382338	92987100	0.0009	212382338	92987100	live_hot_154.c	hot, /O2	U: superseded placeholder names
+function	114f88a0	211903010	0	0.0009	211903010	0	live_hot_165.c	hot, /O2	render
+function	1024eb90	211248709	0	0.0009	0	0	live_hot_18.c	hot, /O2	core
+function	114b1850	208931419	45589393	0.0009	0	0	live_hot_157.c	hot, /O2	render
+function	10342ec0	205980271	45429732	0.0009	0	0	live_hot_23.c	hot, /O2	battle
+function	1048ccc0	203038337	89992911	0.0009	30606346	0	batch_f037.c	inventory, /Od	battle
+function	1035d4c0	195345577	0	0.0008	0	0	live_hot_26.c	hot, /O2	core
+function	1043d890	195049190	49489334	0.0008	0	0	live_hot_45.c	hot, /O2	battle
+function	11416540	194365237	0	0.0008	194365237	0	live_hot_141.c	hot, /O2	render
+function	10340da0	192182160	0	0.0008	0	0	live_hot_22.c	hot, /O2	battle
+function	114486e0	191370100	0	0.0008	0	0	live_hot_144.c	hot, /O2	render
+function	114b05b0	190061842	190061842	0.0008	0	0	live_hot_157.c	hot, /O2	render
+function	11463170	188111374	0	0.0008	188111374	0	live_hot_149.c	hot, /O2	render
+function	11481d90	185758730	0	0.0008	185758730	0	live_hot_153.c	hot, /O2	U: superseded placeholder names
+function	11515820	182842978	27159934	0.0008	87247000	0	live_hot_165.c	hot, /O2	render
+function	10490480	181987878	0	0.0008	39096834	0	live_hot_52.c	hot, /O2	core
+function	101b0810	174540838	0	0.0007	0	0	live_hot_14.c	hot, /O2	battle
+function	103a2610	173590152	0	0.0007	0	0	live_hot_32.c	hot, /O2	core
+function	103c5c30	172841203	17415680	0.0007	95046851	0	live_hot_36.c	hot, /O2	battle
+function	113f8420	166603953	0	0.0007	166603953	0	batch_f185.c	inventory, /Od	render
+function	103a1bd0	157314785	50450214	0.0007	0	0	batch_f030.c	inventory, /Od	anim
+function	114633d0	154663489	0	0.0007	154663489	0	live_hot_149.c	hot, /O2	render
+function	114949e0	153421862	0	0.0007	0	0	live_hot_155.c	hot, /O2	render
+function	10124e50	150069454	72120850	0.0006	0	0	live_hot_09.c	hot, /O2	core
+function	103a1b90	149035594	94327869	0.0006	0	0	live_hot_32.c	hot, /O2	battle
+function	103fcdc0	146358519	0	0.0006	0	0	live_hot_43.c	hot, /O2	battle
+function	103dd670	145988822	0	0.0006	0	0	live_hot_38.c	hot, /O2	battle
+function	114921d0	144929433	67659683	0.0006	77269750	0	batch_f190.c	inventory, /Od	render
+function	114b2370	143757596	49956224	0.0006	0	0	live_hot_158.c	hot, /O2	render
+function	114802e0	143734576	0	0.0006	143734576	0	live_hot_152.c	hot, /O2	U: superseded placeholder names
+function	11385e00	143706289	0	0.0006	0	0	live_hot_135.c	hot, /O2	core
+function	10446c00	141407185	0	0.0006	0	0	batch_f035.c	inventory, /Od	anim
+function	1156fd00	140626644	89071188	0.0006	89071188	89071188	live_hot_171.c	hot, /O2	render
+function	103a7ce0	138030876	7332330	0.0006	0	0	live_hot_33.c	hot, /O2	battle
+function	104a84c0	137983778	47280122	0.0006	137983778	47280122	live_hot_53.c	hot, /O2	render
+function	114b52f0	135900371	0	0.0006	84482268	0	live_hot_158.c	hot, /O2	model
+function	103c4f40	135381848	44830574	0.0006	0	0	live_hot_36.c	hot, /O2	core-math
+function	11464040	135255977	0	0.0006	135255977	0	live_hot_149.c	hot, /O2	render
+function	103ed670	135028415	86394474	0.0006	0	0	live_hot_41.c	hot, /O2	anim
+function	114e4cb0	134841311	0	0.0006	134841311	0	live_hot_161.c	hot, /O2	render
+function	101a2d50	131819418	0	0.0006	0	0	live_hot_12.c	hot, /O2	core
+function	10521670	131281128	108651194	0.0006	0	0	batch_f043.c	inventory, /Od	battle
+function	115156a0	131274130	45370451	0.0006	0	0	live_hot_165.c	hot, /O2	render
+function	1156b2e0	130833050	87476149	0.0006	0	0	batch_f199.c	inventory, /Od	render
+function	115cfba0	130686760	21861544	0.0006	0	0	live_hot_180.c	hot, /O2	U: superseded placeholder names
+function	1136b670	128980433	0	0.0006	0	0	live_hot_132.c	hot, /O2	core-math
+function	10498d90	124344948	0	0.0005	0	0	batch_f038.c	inventory, /Od	core
+function	101796d0	121794392	0	0.0005	0	0	live_hot_10.c	hot, /O2	battle
+function	1028a520	119523025	0	0.0005	0	0	live_hot_18.c	hot, /O2	core
+function	10226090	118972935	118972935	0.0005	0	0	batch_f017.c	inventory, /Od	core
+function	10388150	118720208	0	0.0005	0	0	batch_f029.c	inventory, /Od	battle
+function	103751a0	117581814	0	0.0005	0	0	live_hot_29.c	hot, /O2	battle
+function	101f1c60	113066156	53396273	0.0005	0	0	live_hot_17.c	hot, /O2	battle
+function	115f5a90	109564601	0	0.0005	0	0	live_hot_182.c	hot, /O2	Wwise SDK
+function	1138ef50	109371780	34670416	0.0005	0	0	live_hot_136.c	hot, /O2	render
+function	101254a0	108479776	31429256	0.0005	108479776	31429256	live_hot_09.c	hot, /O2	dlmalloc
+function	10458a70	108098581	20164784	0.0005	0	0	live_hot_47.c	hot, /O2	battle
+function	103fa8b0	107759803	0	0.0005	0	0	live_hot_42.c	hot, /O2	anim
+function	1026ce40	101945757	0	0.0004	0	0	live_hot_18.c	hot, /O2	U: subsystem 'unknown'
+function	103f7c50	101913568	0	0.0004	0	0	live_hot_42.c	hot, /O2	battle
+function	10356170	101715023	61624157	0.0004	0	0	live_hot_25.c	hot, /O2	battle
+function	103fa5d0	101539416	0	0.0004	0	0	live_hot_42.c	hot, /O2	battle
+function	1036f010	100440536	0	0.0004	0	0	live_hot_28.c	hot, /O2	battle
+function	101b5d90	99401890	49552749	0.0004	0	0	live_hot_16.c	hot, /O2	core
+function	103c8fd0	99204299	0	0.0004	0	0	live_hot_36.c	hot, /O2	battle
+function	112badd0	99200153	0	0.0004	0	0	live_hot_115.c	hot, /O2	fs
+function	10387ad0	98287078	48625016	0.0004	0	0	batch_f029.c	inventory, /Od	battle
+function	1135df70	98235159	0	0.0004	98235159	0	live_hot_131.c	hot, /O2	core-math
+function	103a1990	98125820	0	0.0004	0	0	live_hot_32.c	hot, /O2	battle
+function	103c6010	97975712	0	0.0004	0	0	live_hot_36.c	hot, /O2	battle
+function	11482260	97762856	0	0.0004	97762856	0	live_hot_153.c	hot, /O2	U: superseded placeholder names
+function	114b1670	97751347	0	0.0004	0	0	live_hot_157.c	hot, /O2	render
+function	11689ef1	97430391	0	0.0004	97430391	0	live_hot_188.c	hot, /O2	MSVC CRT/UCRT runtime
+function	10364ef0	97271380	0	0.0004	0	0	live_hot_26.c	hot, /O2	battle
+function	10438850	97217804	0	0.0004	97217804	0	live_hot_45.c	hot, /O2	core
+function	1033fd90	97149320	0	0.0004	0	0	live_hot_22.c	hot, /O2	battle
+function	1102f310	97082358	0	0.0004	97082358	0	batch_f149.c	inventory, /Od	ui
+function	100d6900	96980093	0	0.0004	0	0	live_hot_00.c	hot, /O2	U: shape-only small stubs
+function	11023e90	96409003	96409003	0.0004	96409003	96409003	batch_f149.c	inventory, /Od	U: superseded placeholder names
+function	1168baca	95958029	0	0.0004	95958029	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	103abc50	95909890	49588759	0.0004	0	0	live_hot_34.c	hot, /O2	battle
+function	11456d10	95459595	0	0.0004	95459595	0	live_hot_147.c	hot, /O2	render
+function	102198e0	95281082	0	0.0004	95281082	0	batch_f016.c	inventory, /Od	render
+function	1157f9b0	95146632	0	0.0004	95146632	0	live_hot_173.c	hot, /O2	render
+function	115326f0	95142477	0	0.0004	95142477	0	live_hot_167.c	hot, /O2	render
+function	1158bed0	95029953	0	0.0004	95029953	0	batch_f200.c	inventory, /Od	render
+function	1138fce0	94548393	0	0.0004	94548393	0	live_hot_136.c	hot, /O2	render
+function	1134e580	94478009	0	0.0004	94478009	0	live_hot_127.c	hot, /O2	core-math
+function	1168b395	94405638	94405638	0.0004	94405638	94405638	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	11575f40	94360362	0	0.0004	94360362	0	batch_f199.c	inventory, /Od	render
+function	11423450	94163750	0	0.0004	94163750	0	batch_f186.c	inventory, /Od	render
+function	10192f10	93989418	0	0.0004	93989418	0	batch_f011.c	inventory, /Od	battle
+function	10403bf0	93728077	0	0.0004	0	0	live_hot_43.c	hot, /O2	battle
+function	101a34f0	93447935	0	0.0004	93447935	0	live_hot_12.c	hot, /O2	core
+function	101f4a80	93067399	0	0.0004	93067399	0	live_extra_05.c	extra and atomic forms, /Od	(not in the module map)
+function	1135d7d0	92821059	92821059	0.0004	92821059	92821059	batch_f179.c	inventory, /Od	core-math
+function	114319e0	92756680	0	0.0004	92756680	0	batch_f187.c	inventory, /Od	render
+function	11689d7e	92636531	92636531	0.0004	92636531	92636531	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	1141d060	92321014	0	0.0004	92321014	0	batch_f186.c	inventory, /Od	render
+function	103730d0	92056173	0	0.0004	0	0	live_hot_29.c	hot, /O2	core-math
+function	116bde50	92049177	0	0.0004	92049177	0	live_hot_193.c	hot, /O2	MSVC CRT/UCRT runtime
+function	11358210	91540207	0	0.0004	91540207	0	live_hot_129.c	hot, /O2	core
+function	11456161	91366187	0	0.0004	91366187	0	live_hot_147.c	hot, /O2	U: subsystem 'unknown'
+function	11485170	90952858	0	0.0004	90952858	0	live_hot_154.c	hot, /O2	U: superseded placeholder names
+function	113f1d80	90472242	0	0.0004	90472242	0	batch_f184.c	inventory, /Od	render
+function	1038e720	88603060	36846180	0.0004	0	0	live_hot_31.c	hot, /O2	battle
+function	10450890	88338539	50990722	0.0004	0	0	batch_f036.c	inventory, /Od	anim
+function	103a92f0	88092199	14280631	0.0004	0	0	live_hot_34.c	hot, /O2	battle
+function	104901b0	87523629	0	0.0004	0	0	live_hot_52.c	hot, /O2	core
+function	114f6b10	87431527	0	0.0004	87431527	0	live_hot_164.c	hot, /O2	render
+function	102128c0	85198710	0	0.0004	0	0	batch_f016.c	inventory, /Od	render
+function	100d6770	84825513	0	0.0004	0	0	live_hot_00.c	hot, /O2	U: shape-only small stubs
+function	1137f700	84775158	35745707	0.0004	0	0	live_hot_134.c	hot, /O2	core
+function	1021f1b0	84655326	0	0.0004	0	0	live_hot_17.c	hot, /O2	core
+function	101f4610	83149151	83149151	0.0004	83149151	83149151	batch_f015.c	inventory, /Od	battle
+function	1061e840	82855614	0	0.0004	0	0	live_hot_64.c	hot, /O2	core
+function	115b3c10	81732845	0	0.0003	0	0	live_hot_178.c	hot, /O2	render
+function	11568910	80263961	0	0.0003	80263961	0	live_hot_169.c	hot, /O2	render
+function	1138eaa0	80095718	42228386	0.0003	37867332	0	live_hot_135.c	hot, /O2	render
+function	1138fe30	79460157	79460157	0.0003	79460157	79460157	live_hot_136.c	hot, /O2	render
+function	1149a7e0	79453205	0	0.0003	79453205	0	live_hot_155.c	hot, /O2	render
+function	116835d7	79184523	46556970	0.0003	0	0	live_hot_187.c	hot, /O2	U: shape-only small stubs
+function	11379dd0	78826936	78826936	0.0003	0	0	batch_f180.c	inventory, /Od	core
+function	11684841	78774991	0	0.0003	0	0	live_hot_187.c	hot, /O2	MSVC CRT/UCRT runtime
+function	11670120	78689260	0	0.0003	0	0	live_hot_185.c	hot, /O2	Wwise SDK
+function	11481c10	78119115	78119115	0.0003	78119115	78119115	live_hot_152.c	hot, /O2	render
+function	103cd500	77988116	0	0.0003	0	0	live_hot_36.c	hot, /O2	core
+function	1043d640	77845985	0	0.0003	0	0	batch_f035.c	inventory, /Od	battle
+function	11458040	77568985	0	0.0003	77568985	0	live_hot_148.c	hot, /O2	core
+function	114486f0	76442740	0	0.0003	0	0	live_hot_144.c	hot, /O2	render
+function	1153cc40	74247174	0	0.0003	74247174	0	live_hot_167.c	hot, /O2	U: subsystem 'unknown'
+function	115b3b20	73052414	72382187	0.0003	72382187	72382187	batch_f201.c	inventory, /Od	render
+function	115b17d0	72916667	0	0.0003	72916667	0	live_hot_177.c	hot, /O2	render
+function	10190580	72109685	0	0.0003	72109685	0	live_hot_12.c	hot, /O2	U: shape-only small stubs
+function	115d2ab0	71400908	64061248	0.0003	0	0	live_hot_181.c	hot, /O2	Wwise SDK
+function	101617e0	71155194	0	0.0003	0	0	live_hot_10.c	hot, /O2	U: shape-only small stubs
+function	101eb270	70470949	0	0.0003	0	0	live_hot_17.c	hot, /O2	core
+function	10344970	70433332	0	0.0003	0	0	batch_f026.c	inventory, /Od	battle
+function	1166ba40	69728691	0	0.0003	0	0	live_hot_185.c	hot, /O2	Wwise SDK
+function	104d63d0	69367292	0	0.0003	0	0	batch_f040.c	inventory, /Od	U: subsystem 'unknown'
+function	1036b8a0	68201796	0	0.0003	0	0	live_hot_27.c	hot, /O2	U: subsystem 'unknown'
+function	1061f830	67037905	0	0.0003	0	0	live_hot_64.c	hot, /O2	core
+function	101890f0	64812423	0	0.0003	0	0	live_hot_11.c	hot, /O2	battle
+function	113f8620	64797125	64797125	0.0003	0	0	live_hot_138.c	hot, /O2	render
+function	114f1240	64707874	0	0.0003	64707874	0	live_hot_164.c	hot, /O2	render
+function	103eb530	64372309	2183737	0.0003	0	0	live_hot_39.c	hot, /O2	terrain
+function	11682d50	61793379	0	0.0003	0	0	live_hot_187.c	hot, /O2	Wwise Vorbis decoder
+function	101865d0	60735295	0	0.0003	0	0	live_hot_11.c	hot, /O2	core
+function	1153c220	60309829	0	0.0003	60309829	0	live_hot_167.c	hot, /O2	vfx
+function	11413380	60202446	60202446	0.0003	60202446	60202446	batch_f186.c	inventory, /Od	render
+function	101b1280	59727255	0	0.0003	0	0	live_hot_14.c	hot, /O2	terrain
+function	11368fd0	58981168	14915159	0.0003	0	0	batch_f180.c	inventory, /Od	terrain
+function	1043ddb0	58585977	48787863	0.0002	0	0	live_hot_45.c	hot, /O2	battle
+function	10642280	55519456	55519456	0.0002	0	0	batch_f053.c	inventory, /Od	core
+function	1141dce0	55018774	0	0.0002	0	0	live_hot_141.c	hot, /O2	render
+function	10123e00	54981168	54981168	0.0002	0	0	live_extra_04.c	extra and atomic forms, /Od	dlmalloc
+function	100ef2c0	53153073	0	0.0002	53153073	0	live_hot_01.c	hot, /O2	core
+function	11386410	52551395	26364771	0.0002	0	0	live_hot_135.c	hot, /O2	terrain
+function	105ca6e0	52397786	0	0.0002	0	0	live_hot_62.c	hot, /O2	battle
+function	10375f10	52193501	0	0.0002	0	0	live_hot_29.c	hot, /O2	anim
+function	1167fce0	51864601	0	0.0002	0	0	live_hot_186.c	hot, /O2	U: superseded placeholder names
+function	1038c3d0	51645016	0	0.0002	0	0	live_hot_31.c	hot, /O2	core
+function	1059e630	51540167	0	0.0002	0	0	live_hot_61.c	hot, /O2	battle
+function	103a39b0	51390056	0	0.0002	0	0	live_hot_33.c	hot, /O2	core
+function	105cd150	51246961	0	0.0002	0	0	live_hot_62.c	hot, /O2	core
+function	1037c550	51169515	0	0.0002	0	0	live_hot_29.c	hot, /O2	battle
+function	10401be0	51065624	0	0.0002	0	0	live_hot_43.c	hot, /O2	battle
+function	1031dd60	50950574	50950574	0.0002	0	0	batch_f025.c	inventory, /Od	U: subsystem 'unknown'
+function	1018ddd0	50491959	0	0.0002	0	0	batch_f011.c	inventory, /Od	battle
+function	101b59d0	50188239	0	0.0002	0	0	live_hot_15.c	hot, /O2	battle
+function	102fece0	50010722	0	0.0002	0	0	live_hot_20.c	hot, /O2	battle
+function	1038a2d0	49814404	0	0.0002	0	0	live_hot_30.c	hot, /O2	battle
+function	103cf470	49709230	0	0.0002	0	0	batch_f031.c	inventory, /Od	battle
+function	105f6b80	49695527	0	0.0002	0	0	batch_f050.c	inventory, /Od	battle
+function	10d38120	49271657	0	0.0002	0	0	live_hot_73.c	hot, /O2	battle
+function	1038a450	49270382	49270382	0.0002	0	0	live_hot_30.c	hot, /O2	battle
+function	1036e640	48989288	0	0.0002	0	0	live_hot_27.c	hot, /O2	battle
+function	11517d80	48902281	48902281	0.0002	0	0	batch_f195.c	inventory, /Od	render
+function	105b3540	48785958	0	0.0002	0	0	live_hot_61.c	hot, /O2	core
+function	116807b0	48526223	0	0.0002	0	0	live_hot_186.c	hot, /O2	U: superseded placeholder names
+function	10d19680	48284325	0	0.0002	0	0	live_hot_73.c	hot, /O2	battle
+function	114ca660	48250857	0	0.0002	48250857	0	live_hot_160.c	hot, /O2	render
+function	103651b0	48203691	0	0.0002	0	0	live_hot_27.c	hot, /O2	battle
+function	103d4ea0	48196362	0	0.0002	0	0	batch_f031.c	inventory, /Od	battle
+function	103c1f40	47614411	0	0.0002	0	0	live_hot_35.c	hot, /O2	battle
+function	103ef750	47445189	0	0.0002	0	0	batch_f032.c	inventory, /Od	anim
+function	10ce5b60	47437857	0	0.0002	0	0	live_hot_72.c	hot, /O2	U: subsystem 'unknown'
+function	11442750	47120136	0	0.0002	47120136	0	live_hot_143.c	hot, /O2	U: wave-1 'calls FaceFX' rows
+function	103ae5d0	47116292	0	0.0002	0	0	batch_f030.c	inventory, /Od	battle
+function	1149c720	47058922	47058922	0.0002	0	0	batch_f191.c	inventory, /Od	render
+function	10d38a10	47054461	0	0.0002	0	0	live_hot_73.c	hot, /O2	battle
+function	1159f2e0	47040119	0	0.0002	47040119	0	batch_f200.c	inventory, /Od	render
+function	103a4510	46992002	0	0.0002	0	0	live_hot_33.c	hot, /O2	battle
+function	103cf410	46919335	46919335	0.0002	0	0	live_hot_36.c	hot, /O2	battle
+function	105f6ac0	46589160	0	0.0002	0	0	live_hot_62.c	hot, /O2	battle
+function	1157a7c0	46391578	46391578	0.0002	46391578	46391578	live_extra_14.c	extra and atomic forms, /Od	render
+function	1063fca0	46372127	0	0.0002	0	0	live_hot_65.c	hot, /O2	core
+function	10d1a700	46143619	0	0.0002	0	0	live_hot_73.c	hot, /O2	battle
+function	102cd760	46097739	0	0.0002	46097739	0	live_hot_19.c	hot, /O2	ui
+function	115320e0	46071580	46071580	0.0002	46071580	46071580	live_hot_166.c	hot, /O2	render
+function	1018dba0	46034300	0	0.0002	0	0	live_hot_11.c	hot, /O2	battle
+function	100fcc50	46027288	0	0.0002	0	0	live_hot_04.c	hot, /O2	core
+function	10410b90	45979178	0	0.0002	45979178	0	live_extra_05.c	extra and atomic forms, /Od	core
+function	1021f1e0	45972793	0	0.0002	0	0	live_hot_17.c	hot, /O2	core
+function	10cce3d0	45876235	0	0.0002	45876235	0	live_hot_72.c	hot, /O2	core
+function	104503f0	45853283	45853283	0.0002	0	0	batch_f036.c	inventory, /Od	battle
+function	111158f0	45744571	0	0.0002	45744571	0	batch_f158.c	inventory, /Od	ui
+function	113fd020	45405513	0	0.0002	45405513	0	batch_f185.c	inventory, /Od	U: superseded placeholder names
+function	103f6d70	45340813	0	0.0002	0	0	live_hot_42.c	hot, /O2	anim
+function	1137f6d0	45304481	0	0.0002	0	0	batch_f181.c	inventory, /Od	core
+function	103dcac0	45253487	0	0.0002	0	0	live_hot_38.c	hot, /O2	anim
+function	10419120	44929056	0	0.0002	44929056	0	live_hot_45.c	hot, /O2	battle
+function	11680640	44828662	0	0.0002	0	0	live_hot_186.c	hot, /O2	Wwise Vorbis decoder
+function	10403190	44424552	0	0.0002	0	0	live_hot_43.c	hot, /O2	battle
+function	11666820	44396821	0	0.0002	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	104e2bd0	44151436	0	0.0002	44151436	0	batch_f040.c	inventory, /Od	core
+function	115b3cd0	43966576	0	0.0002	43966576	0	batch_f201.c	inventory, /Od	render
+function	1031e7b0	43732971	0	0.0002	0	0	live_hot_21.c	hot, /O2	battle
+function	113802f0	43538550	0	0.0002	43538550	0	batch_f181.c	inventory, /Od	render
+function	1137fc60	43356265	43356265	0.0002	0	0	batch_f181.c	inventory, /Od	core
+function	101b79d0	43234524	0	0.0002	0	0	live_hot_16.c	hot, /O2	audio
+function	103a5c10	43086962	0	0.0002	0	0	batch_f030.c	inventory, /Od	battle
+function	10637380	42932078	0	0.0002	0	0	live_hot_65.c	hot, /O2	core
+function	10173550	42861008	0	0.0002	0	0	live_hot_10.c	hot, /O2	anim
+function	1032d780	42603497	0	0.0002	0	0	batch_f026.c	inventory, /Od	battle
+function	104e5b50	42482977	42482977	0.0002	42482977	42482977	batch_f040.c	inventory, /Od	core
+function	11351eb0	42365125	0	0.0002	42365125	0	batch_f179.c	inventory, /Od	render
+function	11454ee0	41984568	0	0.0002	41984568	0	batch_f188.c	inventory, /Od	render
+function	115334d0	41654112	41654112	0.0002	41654112	41654112	batch_f196.c	inventory, /Od	U: superseded placeholder names
+function	115742f0	41463804	41463804	0.0002	41463804	41463804	batch_f199.c	inventory, /Od	render
+function	105e9910	41130784	0	0.0002	0	0	live_hot_62.c	hot, /O2	battle
+function	100dbc00	41055889	0	0.0002	0	0	live_hot_00.c	hot, /O2	FaceFX SDK (OC3Ent)
+function	113697c0	40798686	0	0.0002	40798686	0	live_hot_132.c	hot, /O2	U: superseded placeholder names
+function	1169af6a	40734004	40734004	0.0002	0	0	live_hot_191.c	hot, /O2	MSVC CRT/UCRT runtime
+function	115d4980	40337222	0	0.0002	0	0	live_hot_181.c	hot, /O2	U: superseded placeholder names
+function	11415b50	40288451	0	0.0002	40288451	0	live_hot_141.c	hot, /O2	render
+function	101b5b80	39772804	0	0.0002	0	0	batch_f012.c	inventory, /Od	battle
+function	11385700	39727234	39727234	0.0002	0	0	batch_f181.c	inventory, /Od	core
+function	10b7c1a0	38994848	5049804	0.0002	33945044	0	batch_f103.c	inventory, /Od	core
+function	101b7f90	38339289	0	0.0002	0	0	live_hot_16.c	hot, /O2	battle
+function	113759d0	37717167	37717167	0.0002	37717167	37717167	batch_f180.c	inventory, /Od	render
+function	103d08b0	37356105	14614303	0.0002	0	0	batch_f031.c	inventory, /Od	terrain
+function	11454470	37350046	0	0.0002	37350046	0	batch_f188.c	inventory, /Od	U: shape-only small stubs
+function	11380020	36958046	0	0.0002	0	0	live_hot_135.c	hot, /O2	render
+function	1017dc80	36887302	0	0.0002	0	0	live_hot_11.c	hot, /O2	battle
+function	114f86d0	36377389	0	0.0002	36377389	0	live_hot_165.c	hot, /O2	render
+function	10189330	35998439	0	0.0002	0	0	live_hot_11.c	hot, /O2	core
+function	115d57c0	35087916	35087916	0.0001	0	0	batch_f202.c	inventory, /Od	U: superseded placeholder names
+function	11573170	34992319	0	0.0001	34992319	0	batch_f199.c	inventory, /Od	render
+function	1061d8c0	34897971	0	0.0001	0	0	live_hot_63.c	hot, /O2	battle
+function	114b36b0	34446367	34446367	0.0001	34446367	34446367	live_extra_14.c	extra and atomic forms, /Od	render
+function	104c2ca0	34397612	0	0.0001	0	0	live_hot_56.c	hot, /O2	core
+function	11681c90	34272045	0	0.0001	0	0	live_hot_187.c	hot, /O2	Wwise Vorbis decoder
+function	11516820	33791442	0	0.0001	0	0	live_hot_165.c	hot, /O2	render
+function	11681a20	33572817	0	0.0001	0	0	live_hot_187.c	hot, /O2	Wwise Vorbis decoder
+function	1147dac0	33513567	0	0.0001	33513567	0	batch_f190.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	1062d990	33298414	33298414	0.0001	0	0	batch_f052.c	inventory, /Od	battle
+function	11682f60	33254433	8235846	0.0001	0	0	batch_f209.c	inventory, /Od	Wwise Vorbis decoder
+function	1044a5e0	33230528	33230528	0.0001	0	0	live_hot_46.c	hot, /O2	anim
+function	112badc0	33181133	0	0.0001	0	0	live_hot_115.c	hot, /O2	core
+function	115d4d70	32932226	0	0.0001	0	0	live_hot_181.c	hot, /O2	U: superseded placeholder names
+function	1038d3d0	32874542	0	0.0001	0	0	live_hot_31.c	hot, /O2	anim
+function	105d14d0	32685236	0	0.0001	0	0	live_hot_62.c	hot, /O2	battle
+function	10312d50	32577196	0	0.0001	0	0	live_hot_20.c	hot, /O2	U: subsystem 'unknown'
+function	115159a0	32472982	0	0.0001	0	0	live_hot_165.c	hot, /O2	render
+function	102be0b0	32299628	0	0.0001	32299628	0	live_hot_19.c	hot, /O2	battle
+function	1111c020	32079072	0	0.0001	32079072	0	batch_f158.c	inventory, /Od	U: superseded placeholder names
+function	1021f210	31877330	0	0.0001	0	0	live_hot_17.c	hot, /O2	core
+function	104e8ac0	31764832	0	0.0001	0	0	batch_f040.c	inventory, /Od	vfx
+function	1149c090	31538896	0	0.0001	31538896	0	live_hot_156.c	hot, /O2	core-math
+function	10175a40	31445490	0	0.0001	0	0	batch_f010.c	inventory, /Od	battle
+function	104a6a20	31257773	31257773	0.0001	0	0	batch_f038.c	inventory, /Od	core
+function	115d0010	31254271	31254271	0.0001	0	0	batch_f202.c	inventory, /Od	Wwise SDK
+function	113701d0	30480768	0	0.0001	30480768	0	batch_f180.c	inventory, /Od	render
+function	115a26c0	30203835	0	0.0001	0	0	batch_f200.c	inventory, /Od	core
+function	10463c20	29899787	0	0.0001	29899787	0	batch_f036.c	inventory, /Od	battle
+function	1063d620	29555921	0	0.0001	0	0	live_hot_65.c	hot, /O2	battle
+function	1167f5f0	29430987	29430987	0.0001	0	0	batch_f209.c	inventory, /Od	Wwise Vorbis decoder
+function	114e3930	29173165	29173165	0.0001	29173165	29173165	live_extra_14.c	extra and atomic forms, /Od	vfx
+function	102964f0	29044709	0	0.0001	29044709	0	live_hot_19.c	hot, /O2	core-math
+function	10c93fc0	28819716	0	0.0001	28819716	0	live_hot_69.c	hot, /O2	core-math
+function	101246f0	28752479	0	0.0001	0	0	live_hot_08.c	hot, /O2	dlmalloc
+function	105ca7d0	28580694	28580694	0.0001	0	0	live_hot_62.c	hot, /O2	battle
+function	1061d5c0	28442379	0	0.0001	0	0	live_hot_63.c	hot, /O2	battle
+function	1016f190	27959233	0	0.0001	0	0	live_hot_10.c	hot, /O2	core
+function	115cf830	27830477	0	0.0001	0	0	batch_f202.c	inventory, /Od	Wwise SDK
+function	101b50b0	27481501	27481501	0.0001	0	0	batch_f012.c	inventory, /Od	U: subsystem 'unknown'
+function	1166ff70	27090137	0	0.0001	0	0	batch_f209.c	inventory, /Od	Wwise SDK
+function	1165f960	26891586	0	0.0001	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	11682aa0	26777490	0	0.0001	0	0	live_hot_187.c	hot, /O2	Wwise Vorbis decoder
+function	11578d00	26681887	26681887	0.0001	0	0	batch_f199.c	inventory, /Od	U: superseded placeholder names
+function	1018ecc0	25687856	0	0.0001	0	0	live_hot_12.c	hot, /O2	battle
+function	11614180	25067668	25067668	0.0001	0	0	live_hot_182.c	hot, /O2	Wwise SDK
+function	1062c080	24976839	0	0.0001	0	0	live_hot_65.c	hot, /O2	battle
+function	1168cad5	24345806	3970681	0.0001	0	0	live_hot_188.c	hot, /O2	U: superseded placeholder names
+function	103ea230	24009262	0	0.0001	0	0	live_hot_39.c	hot, /O2	battle
+function	10602f80	23970066	0	0.0001	0	0	batch_f050.c	inventory, /Od	battle
+function	10356230	23520697	0	0.0001	0	0	live_hot_25.c	hot, /O2	core
+function	11356f60	23506675	0	0.0001	0	0	live_hot_129.c	hot, /O2	core
+function	1135dc80	23387801	0	0.0001	0	0	live_hot_130.c	hot, /O2	core-math
+function	1032c960	23292825	23292825	0.0001	0	0	batch_f026.c	inventory, /Od	battle
+function	11663480	23225902	13036106	0.0001	0	0	batch_f208.c	inventory, /Od	Wwise SDK
+function	104eaf70	22226453	7707755	0.0001	0	0	batch_f040.c	inventory, /Od	core
+function	10385700	21546348	0	0.0001	0	0	live_hot_29.c	hot, /O2	battle
+function	1156acb0	19743149	10366673	0.0001	0	0	live_hot_170.c	hot, /O2	render
+function	11578b20	19737729	0	0.0001	0	0	batch_f199.c	inventory, /Od	render
+function	10192ad0	19333616	0	0.0001	0	0	batch_f011.c	inventory, /Od	battle
+function	1167f0f0	19291868	0	0.0001	0	0	batch_f209.c	inventory, /Od	Wwise SDK
+function	115711b0	18227094	7966227	0.0001	0	0	batch_f199.c	inventory, /Od	U: superseded placeholder names
+function	103d5a10	16897474	0	0.0001	0	0	live_hot_37.c	hot, /O2	U: shape-only small stubs
+function	103a1cc0	16750554	16750554	0.0001	0	0	batch_f030.c	inventory, /Od	anim
+function	1015e3f0	14341815	0	0.0001	0	0	live_hot_10.c	hot, /O2	battle
+function	10391120	13837952	13837952	0.0001	0	0	batch_f029.c	inventory, /Od	battle
+function	1163d250	13728960	0	0.0001	0	0	live_hot_184.c	hot, /O2	U: superseded placeholder names
+function	10627990	13424595	13424595	0.0001	0	0	batch_f052.c	inventory, /Od	battle
+function	10100270	9780899	0	0.0000	0	0	batch_f006.c	inventory, /Od	U: subsystem 'unknown'
+function	10dbf440	9479734	5581076	0.0000	0	0	batch_f125.c	inventory, /Od	core
+function	103d80a0	9248996	0	0.0000	0	0	live_hot_37.c	hot, /O2	core
+function	1043fde0	9231778	6236318	0.0000	0	0	batch_f035.c	inventory, /Od	battle
+function	10404900	8598529	0	0.0000	0	0	batch_f033.c	inventory, /Od	battle
+function	11579190	8505464	8505464	0.0000	0	0	batch_f199.c	inventory, /Od	render
+function	114eff70	7691506	7691506	0.0000	0	0	batch_f194.c	inventory, /Od	terrain
+function	114f12d0	7249469	0	0.0000	0	0	batch_f194.c	inventory, /Od	render
+function	11554070	5972119	0	0.0000	0	0	batch_f198.c	inventory, /Od	MSVC STL instantiations (std_*)
+function	103a9410	5888937	0	0.0000	0	0	batch_f030.c	inventory, /Od	battle
+function	1154c530	5711423	0	0.0000	0	0	live_hot_169.c	hot, /O2	MSVC STL instantiations (std_*)
+function	1054abd0	5399412	0	0.0000	0	0	batch_f044.c	inventory, /Od	battle
+function	116989a5	4993711	4993711	0.0000	0	0	batch_f210.c	inventory, /Od	MSVC CRT/UCRT runtime
+function	100f3850	4762654	0	0.0000	0	0	live_hot_04.c	hot, /O2	core-math
+function	1169b048	3173612	0	0.0000	0	0	live_hot_191.c	hot, /O2	MSVC CRT/UCRT runtime
+function	10337470	2191699	0	0.0000	0	0	live_hot_21.c	hot, /O2	battle
+function	10337600	1863439	0	0.0000	0	0	live_hot_21.c	hot, /O2	battle
+function	11666070	654290	0	0.0000	0	0	batch_f208.c	inventory, /Od	U: superseded placeholder names
+import	KERNEL32.dll!WaitForSingleObject	118794	1064.208	226815.363	1918.275
+import	KERNEL32.dll!WaitForMultipleObjectsEx	122	0.000	12373.723	101423.958
+import	KERNEL32.dll!EnterCriticalSection	555566	56.666	2205.259	4.071
+import	KERNEL32.dll!CloseHandle	148355	36.232	449.520	3.274
+import	com!ID3D11DeviceContext#15	120419	357.821	0.000	2.971
+import	com!ID3D11DeviceContext#14	120420	298.373	0.000	2.478
+import	KERNEL32.dll!Sleep	2	0.000	201.201	100600.300
+import	KERNEL32.dll!ReleaseSemaphore	120666	175.548	22.667	1.643
+import	KERNEL32.dll!TlsGetValue	3683176	76.326	117.446	0.053
+import	KERNEL32.dll!LeaveCriticalSection	555565	16.154	91.950	0.195
+import	KERNEL32.dll!CreateSemaphoreA	148239	81.528	10.194	0.619
+import	com!ID3D11DeviceContext#18	182568	58.381	0.000	0.320
+import	com!ID3D11DeviceContext#8	77235	41.241	0.000	0.534
+import	KERNEL32.dll!GetLastError	149006	32.044	0.431	0.218
+import	com!ID3D11DeviceContext#20	84686	26.535	0.000	0.313
+import	KERNEL32.dll!CreateFileW	222	21.105	0.000	95.069
+import	KERNEL32.dll!SleepEx	31051	1.455	16.957	0.593
+import	com!IDXGISwapChain#8	156	14.276	0.000	91.514
+import	KERNEL32.dll!WriteFile	108	7.713	0.000	71.413
+import	com!ID3D11DeviceContext#11	8875	6.739	0.000	0.759
+import	com!ID3D11DeviceContext#33	9330	6.517	0.000	0.699
+import	com!IDirectSoundBuffer8#4	1742	0.000	5.831	3.347
+import	USER32.dll!GetForegroundWindow	20852	5.396	0.001	0.259
+import	com!ID3D11DeviceContext#17	8875	4.856	0.000	0.547
+import	com!ID3D11DeviceContext#9	10145	4.500	0.000	0.444
+import	com!ID3D11DeviceContext#12	11890	4.242	0.000	0.357
+import	KERNEL32.dll!MapViewOfFileEx	68	0.559	3.661	62.057
+import	com!ID3D11DeviceContext#44	9645	3.573	0.000	0.370
+import	com!ID3D11DeviceContext#10	6100	2.733	0.000	0.448
+import	KERNEL32.dll!CreateFileA	114	2.715	0.000	23.813
+import	com!IDirectSoundBuffer8#11	589	0.000	2.657	4.511
+import	com!ID3D11DeviceContext#35	6829	2.440	0.000	0.357
+import	com!ID3D11DeviceContext#16	6316	2.430	0.000	0.385
+import	com!ID3D11DeviceContext#29	2200	2.384	0.000	1.084
+import	KERNEL32.dll!SetEvent	2683	0.723	1.531	0.840
+import	com!ID3D11DeviceContext#36	4796	2.115	0.000	0.441
+import	com!ID3D11Texture2D#10	4855	1.909	0.000	0.393
+import	com!IDirectSoundBuffer8#19	589	0.000	1.785	3.031
+import	com!ID3D11DeviceContext#43	4021	1.772	0.000	0.441
+import	com!ID3D11DeviceContext#50	4886	1.664	0.000	0.341
+import	KERNEL32.dll!DeleteCriticalSection	4905	1.458	0.033	0.304
+import	com!ID3D11DeviceContext#47	1568	1.441	0.000	0.919
+import	com!ID3D11Device#39	509	1.399	0.000	2.749
+import	KERNEL32.dll!GetSystemPowerStatus	385	1.391	0.000	3.612
+import	com!ID3D11DeviceContext#13	4115	1.359	0.000	0.330
+import	com!ID3D11DeviceContext#19	2505	1.266	0.000	0.506
+import	WINMM.dll!timeGetTime	2002	1.180	0.000	0.589
+import	KERNEL32.dll!InitializeCriticalSection	4906	1.138	0.021	0.236
+import	com!ID3D11DeviceContext#7	2971	1.139	0.000	0.383
+import	com!ID3D11DeviceContext#25	2508	1.132	0.000	0.451
+import	com!ID3D11DeviceContext#24	2226	1.114	0.000	0.501
+import	KERNEL32.dll!GetCurrentThreadId	28236	0.337	0.640	0.035
+import	com!IUnknown#2	2028	0.701	0.000	0.346
+import	com!ID3D11DeviceContext#28	1078	0.688	0.000	0.638
+import	WINMM.dll!timeBeginPeriod	938	0.668	0.000	0.712
+import	KERNEL32.dll!UnmapViewOfFile	68	0.113	0.512	9.184
+import	com!ID3D11DeviceContext#46	1093	0.518	0.000	0.474
+import	com!ID3D11DeviceContext#53	1106	0.481	0.000	0.435
+import	USER32.dll!DispatchMessageW	11	0.462	0.000	42.009
+import	com!ID3D11DeviceContext#27	1078	0.448	0.000	0.415
+import	KERNEL32.dll!QueryPerformanceCounter	1354	0.376	0.034	0.302
+import	USER32.dll!PeekMessageW	167	0.398	0.000	2.384
+import	WINMM.dll!timeEndPeriod	938	0.396	0.000	0.422
+import	com!ID3D11DeviceContext#26	469	0.344	0.000	0.733
+import	USER32.dll!IsIconic	422	0.343	0.000	0.813
+import	KERNEL32.dll!GetTickCount	643	0.303	0.000	0.471
+import	com!ID3D11DeviceContext#95	313	0.296	0.000	0.947
+import	KERNEL32.dll!VirtualAlloc	68	0.032	0.228	3.824
+import	com!ID3D11DeviceContext#48	156	0.248	0.000	1.587
+import	USER32.dll!LoadImageA	1	0.230	0.000	230.000
+import	com!IDirectInputDevice8W#9	156	0.217	0.000	1.393
+import	USER32.dll!GetActiveWindow	267	0.204	0.001	0.767
+import	com!ID3D11DeviceContext#79	156	0.197	0.000	1.265
+import	com!IDirectInputDevice8W#7	156	0.193	0.000	1.237
+import	api-ms-win-core-fibers-l1-1-1.dll!FlsGetValue	695	0.176	0.001	0.253
+import	KERNEL32.dll!HeapAlloc	366	0.172	0.000	0.471
+import	KERNEL32.dll!GetFileAttributesA	7	0.171	0.000	24.457
+import	com!ID3D11DeviceContext#62	156	0.169	0.000	1.081
+import	com!ID3D11DeviceContext#89	156	0.166	0.000	1.066
+import	KERNEL32.dll!SetLastError	693	0.166	0.001	0.240
+import	KERNEL32.dll!HeapFree	369	0.146	0.000	0.398
+import	com!ID3D11DeviceContext#75	156	0.140	0.000	0.899
+import	com!ID3D11DeviceContext#78	156	0.125	0.000	0.801
+import	com!ID3D11DeviceContext#65	156	0.123	0.000	0.790
+import	KERNEL32.dll!GetFileType	108	0.113	0.000	1.045
+import	KERNEL32.dll!MultiByteToWideChar	228	0.108	0.000	0.474
+import	com!ID3D11DeviceContext#72	156	0.104	0.000	0.669
+import	com!ID3D11DeviceContext#91	156	0.103	0.000	0.659
+import	com!ID3D11DeviceContext#22	156	0.096	0.000	0.615
+import	KERNEL32.dll!VirtualFree	70	0.058	0.037	1.369
+import	com!ID3D11DeviceContext#94	156	0.095	0.000	0.606
+import	com!ID3D11DeviceContext#32	156	0.093	0.000	0.599
+import	com!ID3D11DeviceContext#92	156	0.092	0.000	0.588
+import	com!ID3D11DeviceContext#69	156	0.092	0.000	0.587
+import	com!ID3D11DeviceContext#70	156	0.091	0.000	0.584
+import	com!ID3D11DeviceContext#76	156	0.090	0.000	0.575
+import	com!ID3D11DeviceContext#71	156	0.089	0.000	0.569
+import	com!ID3D11DeviceContext#61	156	0.087	0.000	0.558
+import	com!ID3D11DeviceContext#66	156	0.086	0.000	0.550
+import	com!ID3D11DeviceContext#74	156	0.083	0.000	0.533
+import	com!ID3D11DeviceContext#23	156	0.078	0.000	0.501
+import	com!ID3D11DeviceContext#77	156	0.078	0.000	0.497
+import	com!ID3D11DeviceContext#64	156	0.075	0.000	0.484
+import	com!ID3D11DeviceContext#60	156	0.074	0.000	0.473
+import	USER32.dll!IsWindow	156	0.074	0.000	0.472
+import	KERNEL32.dll!GetFullPathNameW	114	0.072	0.000	0.628
+import	com!ID3D11DeviceContext#73	156	0.069	0.000	0.441
+import	USER32.dll!CallWindowProcW	1	0.068	0.000	67.900
+import	com!ID3D11DeviceContext#83	156	0.062	0.000	0.399
+import	USER32.dll!DefWindowProcW	1	0.060	0.000	60.000
+import	KERNEL32.dll!QueryPerformanceFrequency	108	0.048	0.000	0.440
+import	kernel32.dll!AreFileApisANSI	114	0.042	0.000	0.369
+import	KERNEL32.dll!ResetEvent	83	0.000	0.042	0.502
+import	steam_api.dll!SteamInternal_ContextInit	32	0.009	0.000	0.297
+import	KERNEL32.dll!lstrlenA	14	0.006	0.000	0.400
+import	USER32.dll!ShowCursor	2	0.005	0.000	2.700
+import	USER32.dll!TranslateMessage	11	0.004	0.000	0.400
+import	KERNEL32.dll!VirtualQuery	2	0.003	0.000	1.300
+import	KERNEL32.dll!WideCharToMultiByte	3	0.000	0.002	0.800
+import	USER32.dll!SetCursor	1	0.002	0.000	1.800
+import	KERNEL32.dll!FreeLibraryAndExitThread	1	0.000	0.000	0.200
+import	api-ms-win-core-synch-l1-2-0.dll!WakeAllConditionVariable	2	0.000	0.000	0.050
+import	api-ms-win-core-fibers-l1-1-1.dll!FlsSetValue	1	0.000	0.000	0.000
