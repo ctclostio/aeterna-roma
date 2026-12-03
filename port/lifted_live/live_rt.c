@@ -346,11 +346,6 @@ static int (*live_link_find)(uint32_t eip);
 static const volatile long *live_link_stop, *live_link_exit;
 static uintptr_t live_link_room;
 static volatile int live_link_on;
-static int (*volatile live_link_imp)(lift_ctx *c);
-
-void live_link_set_import(int (*imp)(lift_ctx *c)) {
-    live_link_imp = imp;
-}
 
 void live_link_set(const live_link_rec *recs, uint32_t none, int (*find)(uint32_t eip), const volatile long *stop,
                    const volatile long *exit_tid, uint32_t room, int on) {
@@ -376,13 +371,11 @@ static __forceinline uint32_t live_link_index(uint32_t eip) {
     return (fn < 0 ? live_link_none : (uint32_t)fn) + 1u;
 }
 
-/* A target with no lifted code (an import) goes to live_link_imp when one is set: the loop's call of it, from the site. */
 static __forceinline int live_link_enter(lift_ctx *c, uint32_t k) {
     const live_link_rec *r = &live_link_recs[k - 1u];
     uint8_t *cov;
     if (r->fn == NULL) {
-        int (*imp)(lift_ctx *c) = live_link_imp;
-        return k == live_link_none + 1u && imp != NULL ? imp(c) : 0;
+        return 0;
     }
     cov = c->cov;
     c->cov = r->cov;
