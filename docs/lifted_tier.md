@@ -2035,6 +2035,49 @@ ms) is longer than the 45 ms frames, a tick takes two frames (95 and 93 of
 224 frames, which drops game time. With 45 ms frames a tick fits one frame
 when R is under about 45 ms, W under about 35.
 
+The lane against main (lane q-worker, stage integrate, on `origin/main`
+`0258ba9`, the phase-4 integration, merged in `65080a4` and `7e290eb`). Both
+builds were made in this worktree with the pace probes (`build_live.py
+--log-at "$(python scripts/lift/pace_trace.py probes)"`): main's sources
+(1,226 hot, no linked calls, six stand-ins) gave live.exe `2879878c`,
+lifted.dll `de2eb1b4`; the lane's (1,315 hot, linked calls, seven stand-ins)
+live.exe `f246b091`, lifted.dll `43033803`. The runs used copies of each
+build (`battle_ticks.py run --exe`), one exclusive hold on 2026-12-02 (the
+four runs 18:06:54-18:18:50, after the windowed record replay `br_windowed`
+of the default build), interleaved, from an empty profile; no cl.exe or link.exe at any
+run's start or end or in its 5-second polls; every run 388 of 388 ticks
+identical with `pydna_replay_ebbe18b_20261201_0152`, conditions the same.
+Every window was behind another at every look, so `fps_report.py` takes none
+of the frame rates as a timing figure; ticks and W are the measurement.
+
+| run | build | stand-ins | ticks/s | Presents/s (behind) | W median (p10-p90) ms | worker processor ms | main ms | R ms | frames a tick |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| int_main_def_1 | main `0258ba9` | default | 10.242 | 12.75 | 64.5 (62.0-69.6) | 62.5 | 8.6 | 73.3 | 1 |
+| int_wk_def_1 | lane | default | 10.281 | 13.08 | 52.3 (50.3-55.6) | 50.5 | 10.2 | 62.7 | 1 |
+| int_wk_x_1 | lane | default + `1156d710`, `11357e10` | 10.116 | 21.12 | 49.9 (47.5-55.1) | 48.5 | 10.3 | 60.3 | 2 |
+| int_main_x_1 | main `0258ba9` | default + `1156d710`, `11357e10` | 9.763 | 20.65 | 67.3 (63.7-72.9) | 63.6 | 8.7 | 76.1 | 2 |
+
+At default the lane takes W from 64.5 to 52.3 ms (-12.2 ms, -18.9%) and R
+from 73.3 to 62.7 ms; ticks stay at the game's pace (10.242 and 10.281 a
+second), because both R are shorter than the frames (77-79 ms Present to
+Present), one frame a tick. With `1156d710` and `11357e10` on, W goes from
+67.3 to 49.9 ms (-17.4 ms, -25.9%) and ticks from 9.763 to 10.116 a second:
+on main the two stand-ins lengthen W by 2.8 ms over its default, on the lane
+they shorten it by 2.4 ms. On main with both on, a tick takes two to four
+frames and T - N reached the 300 ms cap at 23 of 226 frames, where the
+provider drops game time; on the lane a tick takes one to three frames and
+T - N never reached the cap (0 of 223 frames; at default 1 of 133 on main,
+0 of 136 on the lane). One run per row; the lane's binaries gave W 53.1
+and 53.0 ms and 10.268 and 10.231 ticks a second at default and W 50.1 and
+51.0 ms and 10.095 and 10.190 ticks with both on in the stage before
+(`measure_103c0230_on_1`, `_on_2`, `qw_x_1`, `qw_x_2`), so their run to run
+spread is about 1 ms of W and 0.05-0.1 ticks a second. main still costs the
+main thread less from the pop to the worker's start (8.6-8.7 ms against
+10.2-10.3), the 2 ms from `decide` to `dispatch` found in stage
+dispatch-hot, cause not established. The targets are not reached: 10 ticks
+a second at 30 frames needs W at most about 25 ms, at 60 frames about 8 ms;
+W is 52.3.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by

@@ -19,8 +19,8 @@ turn, autosaves and loads that save, fights a battle from the campaign map
 and returns to it, and is saved through the Game Menu and loaded through the
 front end (the "Live gameplay record" row below). Its start-up is compared
 with the original game as far as the "Live x64 run milestones" row says, and
-it runs far slower than the original (Open work). Native-width code is three
-hand-written stand-ins admitted by `scripts/lift/verify_native.py`, two of
+it runs far slower than the original (Open work). Native-width code is seven
+hand-written stand-ins admitted by `scripts/lift/verify_native.py`, five of
 them on by default, and the hand-reconstructed C17 of `port/recovered_types/`
 is a set of small, test-only slices, now frozen.
 
@@ -159,13 +159,28 @@ layers.
   `live.exe`'s start (runs `br_windowed` and `base_windowed`, one each; 388
   of 388 ticks identical to the original's and to the reference). Frames made
   behind another window are not a timing figure by `fps_report.py`'s rule,
-  so these two runs are not the measurement of the frame rate; the
-  interleaved comparison in front is lane q-worker's. The full
+  so these two runs are not the measurement of the frame rate. Lane
+  q-worker (linked calls from hot call sites, the worker's 89 cold functions
+  `/O2`, `0x103c0230` native; `docs/lifted_tier.md`, "Battle pace") against
+  main's `0258ba9`, both built with the pace probes, one exclusive hold,
+  interleaved, one run each, 388 of 388 ticks identical in each: the
+  worker's model tick W 52.3 ms (median) against 64.5, R 62.7 against 73.3,
+  ticks 280-387 at 10.281 against 10.242 a second (both at the game's pace,
+  one frame a tick); with `--native-on 1156d710 --native-on 11357e10` W
+  49.9 against 67.3 ms and ticks 10.116 against 9.763 a second (two frames
+  a tick). Every window was behind another, so the frame rates of these
+  runs (13.08 against 12.75 Presents a second at default) are not a timing
+  figure either; a comparison in front is still to be made. The original
+  keeps 10 ticks a second at 30 and 213 Presents a second because its R is
+  short, not because of its frames (its own tick logs bound R at 11.0 ms at
+  tick 280 and at most 104.8 ms at every tick); 10 ticks a second at 30
+  frames needs W at most about 25 ms, at 60 frames about 8. The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
   self-tests and replays that run (443 s and 454 s in its two recordings at
   `54f73b1`, 462 s at `3907fb5`, 433 s at `eafad6a`, 585 s at `fc5946d`,
   where the native admission's step took 56 s and the native harnesses 150
-  s). No
+  s, and 713 s at `a86f571`, lane q-worker's build, where they took 71 s
+  and 191 s). No
   run changes the desktop's display mode: the bridge creates the game's
   exclusive full-screen swap chain windowed and refuses
   `SetFullscreenState(TRUE)`, and `live.exe` and `orig32.exe` call
@@ -218,7 +233,7 @@ layers.
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
   and guest SEH with page protections are in the runner (progress.md, "Live
-  runner", gives each step's evidence and gaps). The native tier has six
+  runner", gives each step's evidence and gaps). The native tier has seven
   hand-written stand-ins in `port/native/` (`live_ops.NATIVE`), checked by
   `scripts/lift/check_native.py` and admitted by `scripts/lift/verify_native.py`,
   the M4 admission gate (gate step `native-admit`;
@@ -234,7 +249,11 @@ layers.
   grid cell-pair walk of the worker's model tick, `port/native/cell_pairs.h`;
   lane q-native2, before the 937-function list was merged in: ticks 280-387
   at 9.693 and 9.549 a second against 7.925 without it, frames unchanged at
-  11.04-11.13 against 11.05; on the merged build not measured). Admitted but
+  11.04-11.13 against 11.05; on the merged build not measured) and
+  `0x103c0230` (the terrain grid's bilinear sample,
+  `port/native/terrain_sample.h`, the first stand-in that returns; lane
+  q-worker: W 53.0-53.1 ms on against 54.1-54.5 off, ticks within the
+  runs' spread). Admitted but
   off by default (`live.exe --native-on <entry>` runs them), because each
   gives frames and costs ticks: the pilot `0x1156d710` (the owner's decision
   of 2026-12-01; frames 10.59 to 13.53 a second, ticks 8.79 to 6.37, lane
@@ -242,8 +261,13 @@ layers.
   15.5% of all threads' processor time in the conflict window; frames 11.3
   to 12.8, ticks 7.8 to 7.1, lane q-native2). Why faster frames cost ticks
   is now known ("Live execution" above): with `--native-on 1156d710` the
-  worker's model tick is also 10-13 ms longer (cause not established), so R
-  exceeds the frame time. Not started: structure headers at original layout,
+  worker's model tick was also 10-13 ms longer, so R exceeds the frame time.
+  Lane q-worker found why: the worker drains queued render tasks (mostly
+  `0x11357e10`) inside its parallel-for `0x1012eac0`, and its second walk
+  ran more on efficiency cores; with both stand-ins on, W is 49.9 ms on the
+  lane's build against 52.3 at default (one run each), and ticks are 10.116
+  against 10.281 a second, so both stay off. Not started: structure
+  headers at original layout,
   adapters between native and lifted code, upstream x64 libcurl bound at its
   API entries, and engine data above 4 GiB, which lifted code with 32-bit
   pointers cannot address. Lua (lane q-lua): the image's Lua is the Lua 5.1
@@ -301,15 +325,19 @@ layers.
   M4's admission gate with a measured pilot. Where it stands: each part of
   that session is reached by a scripted run of its own (the gameplay record,
   15 of 15 rungs), not yet by one session; M4's gate (`verify_native.py`) and
-  its pilot (`0x1156d710`) are done, the pilot off by default, and five more
-  stand-ins are admitted (four of the six on by default); the first
+  its pilot (`0x1156d710`) are done, the pilot off by default, and six more
+  stand-ins are admitted (five of the seven on by default); the first
   Present rung waits on owner decisions about its remaining lines
   (`docs/live_import_policy.md`, "Windowed"). Of the profile's earlier native
   candidates, `0x11357e10` and `0x11448aa0` are native (lane q-native2) and
   `0x112ee440` was left: the function index calls it a packed
   `float3pk` store, not Creative Assembly code. The next candidates the lanes
   measured: for the battle's pace, the lifted code under `0x101b5d90` (98% of
-  the worker's model tick; the pace needs R + F at most 100 ms, lane q-pace);
+  the worker's model tick; the pace needs R + F at most 100 ms, lane q-pace),
+  where the serial walk's vfn 8 target `0x103ec120` alone took 28 ms of the
+  worker's processor time a tick before the lane's changes (4,428 calls)
+  and the walks' targets are dispatchers, not leaves (lane q-worker: W
+  52.3 ms after its changes, about 25 ms needed at 30 frames a second);
   for start-up, the Creative Assembly string functions (`ca_string_find`,
   `ca_string_equals`: 21.6 s of the main thread to the menu) and the four
   functions under `m_vfs.load_mods` (`112da500`, `112c1130`, `112ddd70`,
@@ -409,7 +437,9 @@ layers.
      in the integrated build's exclusive run), 10.04-10.25 ticks and
      12.1-12.3 Presents a second with the guarded regions back (lane q-pace),
      about the game's own pace of 10 a second; faster battles now need the
-     worker's model tick shorter ("Next x64 milestone"). The original's conflict ticks
+     worker's model tick shorter ("Next x64 milestone"; lane q-worker took
+     it from 64.5 to 52.3 ms against main's `0258ba9`, ticks 10.242 and
+     10.281 a second, one exclusive run each). The original's conflict ticks
      came at about 10.2 a second by its tick logs' file times (lane p-orig),
      which is not a timed measurement.
      Hands-on play: every recorded session is scripted input. What the shims
@@ -589,7 +619,7 @@ alone unless given `--record`. Several checkouts at once:
    and DirectSound 8. That code keeps 32-bit guest pointers. Native width
    (pointer-width fixes, calling-convention normalization from `__thiscall`
    to x64 `RCX`, and relinking against 64-bit dependencies such as
-   `steam_api64` and OpenSSL x64) has three admitted stand-ins in
+   `steam_api64` and OpenSSL x64) has seven admitted stand-ins in
    `port/native/`; the handwritten test-only startup slices are in
    `port/x64_*`.
 
