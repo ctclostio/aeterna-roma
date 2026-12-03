@@ -92,6 +92,11 @@ typedef struct live_link_rec {
  * recs[none] is a record with fn NULL. live.exe sets it before guest code runs. */
 void live_link_set(const live_link_rec *recs, uint32_t none, int (*find)(uint32_t eip), const volatile long *stop,
                    const volatile long *exit_tid, uint32_t room, int on);
+/* imp(c), when not NULL: a linked call whose target has no lifted code (find gave -1: an import, the sentinel) asks it
+ * to make the call as the dispatch loop would, with the target in c->eip and ESP at the return address: 1 when the call
+ * returned (c->eip at its return address, ESP past its arguments), 0 when the site must leave to the loop (nothing
+ * done). NULL (the start): such a call leaves to the loop. */
+void live_link_set_import(int (*imp)(lift_ctx *c));
 /* What LIVE_CALL / LIVE_JMP (target known) and LIVE_ICALL (target in c->eip) of live_only.h call: 1 when the target's
  * function was called and has returned (c->cov is the caller's again), 0 when the site must leave as the trial form
  * does. site is the call site's cache of its target's record. */

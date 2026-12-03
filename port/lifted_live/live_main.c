@@ -5292,6 +5292,163 @@ static void fps_line(uint64_t b) {
            (unsigned long long)(ms % 1000u));
 }
 
+enum { IMPORT_RETURNED, IMPORT_STOP, IMPORT_EXIT };
+
+/* The call of import k, which has a shim, with ESP (esp) at its return address: what the dispatch loop does once its
+ * self-tests have looked at the call. IMPORT_RETURNED: c->eip is the return address and ESP past the arguments.
+ * IMPORT_STOP (the run stops) and IMPORT_EXIT (the thread exits) leave c->eip and ESP at the call, as the loop left
+ * them before it had this function. run() and link_import (a linked call's) make every such call through it. */
+static int import_call(lift_ctx *c, uint32_t k, uint32_t esp) {
+    import *im = &g_imp[k];
+    uint32_t rec_at = 0xffffffffu; /* this call's index in <record>.trace when its result is recorded */
+    _InterlockedIncrement64(&im->calls);
+    if (g_rec != NULL && im->iat != 0u) {
+        uint32_t rec[2] = {im->iat, rd32(esp)};
+        fwrite(rec, sizeof rec, 1u, g_rec);
+        rec_at = im->rec_result && c == g_main_ctx ? g_rec_n : 0xffffffffu;
+        ++g_rec_n;
+    }
+    if (im->is_present) {
+        uint64_t next_frame = (uint64_t)g_present_count + 1ull;
+        if (g_screenshot_path[0] != '\0') {
+            uint64_t target_frame = g_screenshot_frame != 0ull ? g_screenshot_frame : (g_max_frames != 0ull ? g_max_frames : 30ull);
+            if (next_frame == target_frame) {
+                capture_swapchain_bmp(rd32(esp + 4u), g_screenshot_path, next_frame);
+            }
+        }
+        for (uint32_t si = 0u; si < g_shot_n; ++si) {
+            const uint32_t group = g_shots[si].group;
+            if (!g_shots[si].taken && (group == 0u ? g_shots[si].frame == next_frame
+                                       : (uint32_t)g_inp.fired >= group && g_inp.start[group] + g_shots[si].frame <= next_frame)) {
+                g_shots[si].taken = 1;
+                capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
+            }
+        }
+        if (g_last_frame_due == 1 && _InterlockedCompareExchange(&g_last_frame_due, 2, 1) == 1) {
+            capture_swapchain_bmp(rd32(esp + 4u), g_last_frame_path, next_frame);
+            SetEvent(g_last_frame_done);
+        }
+        if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
+            printf("[frame] %llu\n", (unsigned long long)next_frame);
+        }
+    }
+    {
+        LARGE_INTEGER q0 = {0}, q1;
+        ULONG64 y0 = 0u, y1 = 0u;
+        const LONG timed = g_window_on; /* --import-times */
+        const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
+        const uint32_t site = sited ? rd32(esp) : 0u;
+        d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
+        if (timed) {
+            QueryPerformanceCounter(&q0);
+        }
+        if (sited) {
+            QueryThreadCycleTime(GetCurrentThread(), &y0);
+        }
+        if ((im->sh->flags & SH_FREE) != 0u) {
+            c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+        } else {
+            EnterCriticalSection(&g_lock);
+            c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+            LeaveCriticalSection(&g_lock);
+        }
+        if (sited) {
+            QueryThreadCycleTime(GetCurrentThread(), &y1);
+        }
+        if (timed) {
+            QueryPerformanceCounter(&q1);
+            _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
+        }
+        if (sited) {
+            isite_add(k, site, q1.QuadPart - q0.QuadPart, y1 - y0);
+        }
+    }
+    if (rec_at != 0xffffffffu && g_rec_res != NULL) {
+        uint32_t res[2] = {rec_at, c->r[LM_EAX]};
+        fwrite(res, sizeof res, 1u, g_rec_res);
+    }
+    if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
+        uint32_t hr = c->r[LM_EAX];
+        if (hr != 0x887a0002u && hr != 0x80004002u
+            && strcmp(im->name, "ID3D11ShaderReflection_42#6") != 0
+            && strcmp(im->name, "ID3D11ShaderReflectionConstantBuffer_42#0") != 0) {
+            if (_InterlockedIncrement(&g_d3d_fail_logged) <= 64) {
+                const uint32_t *args = (const uint32_t *)GP(esp + 4u);
+                uint32_t na = im->sh->nargs;
+                printf("[d3d-fail] %s!%s -> 0x%08x caller=%08x a0=%08x a1=%08x a2=%08x a3=%08x\n",
+                       im->dll, im->name, hr, rd32(esp),
+                       na > 0u ? args[0] : 0u, na > 1u ? args[1] : 0u,
+                       na > 2u ? args[2] : 0u, na > 3u ? args[3] : 0u);
+                if (strcmp(im->name, "ID3D11Device#5") == 0 && na > 1u && args[1] != 0u) {
+                    const D3D11_TEXTURE2D_DESC *d = (const D3D11_TEXTURE2D_DESC *)GP(args[1]);
+                    printf("  [tex2d-desc] %ux%u mips=%u arr=%u fmt=%u sample=%u/%u usage=%u bind=0x%x cpu=0x%x misc=0x%x\n",
+                           d->Width, d->Height, d->MipLevels, d->ArraySize, (unsigned)d->Format,
+                           d->SampleDesc.Count, d->SampleDesc.Quality, (unsigned)d->Usage,
+                           d->BindFlags, d->CPUAccessFlags, d->MiscFlags);
+                }
+            }
+        }
+    }
+    if (im->is_present) {
+        LONGLONG n = _InterlockedIncrement64(&g_present_count);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if ((uint64_t)n <= FRAME_STAMPS) {
+            g_frame_qpc[n - 1] = now.QuadPart;
+            if (n == 1 && g_main_hwnd != NULL) {
+                GetClientRect(g_main_hwnd, &g_client_first);
+            }
+            if (n % 50 == 0) {
+                fps_line((uint64_t)n);
+            }
+        }
+        if (g_window_from != 0u && (uint64_t)n == g_window_from) {
+            window_start();
+        }
+        if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
+            _InterlockedIncrement64(&g_present_occluded);
+            if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 1u;
+        }
+        if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
+            _InterlockedIncrement64(&g_present_background);
+            if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 2u;
+        }
+        if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
+            _InterlockedExchange(&g_frame_limit_hit, 1);
+            _InterlockedExchange(&g_stopping, 1);
+            if (g_stop_event != NULL) {
+                SetEvent(g_stop_event);
+            }
+        }
+    }
+    if (g_stopping != 0) {
+        return IMPORT_STOP;
+    }
+    if (g_thread_exiting) {
+        return IMPORT_EXIT;
+    }
+    c->eip = rd32(esp);
+    c->r[LM_ESP] = esp + 4u + 4u * im->sh->nargs;
+    return IMPORT_RETURNED;
+}
+
+static int g_link_imports = 1; /* --link-imports 0|1: a linked site makes an import's call itself (link_import) */
+
+/* live_link_set_import's callback: a linked site's call of the import at c->eip, made through import_call as the
+ * dispatch loop makes it, so the caller goes on at its return address without leaving to the loop (and, as the loop
+ * would re-enter every caller's function at its return address, without unwinding the linked calls around it). Left
+ * to the loop (0, nothing done): an address that is not an import's, an import without a shim (--survey's), Present
+ * (once a frame), the re-entry and exception self-tests, and a call that stops the run or ends the thread, which the
+ * loop then ends as it did (import_call leaves c->eip and ESP at the call). */
+static int link_import(lift_ctx *c) {
+    const uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;
+    if (eip < IMPORT_BASE || k >= g_nimp || (eip - IMPORT_BASE) % IMPORT_STEP != 0u || g_imp[k].sh == NULL
+        || g_imp[k].is_present || g_reenter_test || g_eh_test_at != NULL) {
+        return 0;
+    }
+    return import_call(c, k, c->r[LM_ESP]) == IMPORT_RETURNED;
+}
+
 /* Runs lifted code from c->eip until it returns to RET_SENTINEL (0) or something stops it (1). */
 static int run(uint32_t ceil) {
     lift_ctx *c = g_c;
@@ -5358,7 +5515,7 @@ static int run(uint32_t ceil) {
         }
         if (eip >= IMPORT_BASE && k < g_nimp && (eip - IMPORT_BASE) % IMPORT_STEP == 0u) {
             import *im = &g_imp[k];
-            uint32_t esp = c->r[LM_ESP], rec_at; /* rec_at: this call's index in <record>.trace when its result is recorded */
+            uint32_t esp = c->r[LM_ESP];
             if (g_reenter_test && level.outer == NULL) {
                 /* 0x100e81a0 returns ecx + 4 (docs/guest32_slice.md). An API call may change eax, ecx and edx. */
                 c->r[LM_ECX] = 0x00001000u + (uint32_t)(g_thread_transfers & 0xfffu);
@@ -5400,137 +5557,15 @@ static int run(uint32_t ceil) {
                 c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
                 continue;
             }
-            _InterlockedIncrement64(&im->calls);
-            rec_at = 0xffffffffu;
-            if (g_rec != NULL && im->iat != 0u) {
-                uint32_t rec[2] = {im->iat, rd32(esp)};
-                fwrite(rec, sizeof rec, 1u, g_rec);
-                rec_at = im->rec_result && c == g_main_ctx ? g_rec_n : 0xffffffffu;
-                ++g_rec_n;
-            }
-            if (im->is_present) {
-                uint64_t next_frame = (uint64_t)g_present_count + 1ull;
-                if (g_screenshot_path[0] != '\0') {
-                    uint64_t target_frame = g_screenshot_frame != 0ull ? g_screenshot_frame : (g_max_frames != 0ull ? g_max_frames : 30ull);
-                    if (next_frame == target_frame) {
-                        capture_swapchain_bmp(rd32(esp + 4u), g_screenshot_path, next_frame);
-                    }
-                }
-                for (uint32_t si = 0u; si < g_shot_n; ++si) {
-                    const uint32_t k = g_shots[si].group;
-                    if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
-                                               : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
-                        g_shots[si].taken = 1;
-                        capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
-                    }
-                }
-                if (g_last_frame_due == 1 && _InterlockedCompareExchange(&g_last_frame_due, 2, 1) == 1) {
-                    capture_swapchain_bmp(rd32(esp + 4u), g_last_frame_path, next_frame);
-                    SetEvent(g_last_frame_done);
-                }
-                if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
-                    printf("[frame] %llu\n", (unsigned long long)next_frame);
-                }
-            }
-            {
-                LARGE_INTEGER q0 = {0}, q1;
-                ULONG64 y0 = 0u, y1 = 0u;
-                const LONG timed = g_window_on; /* --import-times */
-                const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
-                const uint32_t site = sited ? rd32(esp) : 0u;
-                d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
-                if (timed) {
-                    QueryPerformanceCounter(&q0);
-                }
-                if (sited) {
-                    QueryThreadCycleTime(GetCurrentThread(), &y0);
-                }
-                if ((im->sh->flags & SH_FREE) != 0u) {
-                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-                } else {
-                    EnterCriticalSection(&g_lock);
-                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-                    LeaveCriticalSection(&g_lock);
-                }
-                if (sited) {
-                    QueryThreadCycleTime(GetCurrentThread(), &y1);
-                }
-                if (timed) {
-                    QueryPerformanceCounter(&q1);
-                    _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
-                }
-                if (sited) {
-                    isite_add(k, site, q1.QuadPart - q0.QuadPart, y1 - y0);
-                }
-            }
-            if (rec_at != 0xffffffffu && g_rec_res != NULL) {
-                uint32_t res[2] = {rec_at, c->r[LM_EAX]};
-                fwrite(res, sizeof res, 1u, g_rec_res);
-            }
-            if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
-                uint32_t hr = c->r[LM_EAX];
-                if (hr != 0x887a0002u && hr != 0x80004002u
-                    && strcmp(im->name, "ID3D11ShaderReflection_42#6") != 0
-                    && strcmp(im->name, "ID3D11ShaderReflectionConstantBuffer_42#0") != 0) {
-                    if (_InterlockedIncrement(&g_d3d_fail_logged) <= 64) {
-                        const uint32_t *args = (const uint32_t *)GP(esp + 4u);
-                        uint32_t na = im->sh->nargs;
-                        printf("[d3d-fail] %s!%s -> 0x%08x caller=%08x a0=%08x a1=%08x a2=%08x a3=%08x\n",
-                               im->dll, im->name, hr, rd32(esp),
-                               na > 0u ? args[0] : 0u, na > 1u ? args[1] : 0u,
-                               na > 2u ? args[2] : 0u, na > 3u ? args[3] : 0u);
-                        if (strcmp(im->name, "ID3D11Device#5") == 0 && na > 1u && args[1] != 0u) {
-                            const D3D11_TEXTURE2D_DESC *d = (const D3D11_TEXTURE2D_DESC *)GP(args[1]);
-                            printf("  [tex2d-desc] %ux%u mips=%u arr=%u fmt=%u sample=%u/%u usage=%u bind=0x%x cpu=0x%x misc=0x%x\n",
-                                   d->Width, d->Height, d->MipLevels, d->ArraySize, (unsigned)d->Format,
-                                   d->SampleDesc.Count, d->SampleDesc.Quality, (unsigned)d->Usage,
-                                   d->BindFlags, d->CPUAccessFlags, d->MiscFlags);
-                        }
-                    }
-                }
-            }
-            if (im->is_present) {
-                LONGLONG n = _InterlockedIncrement64(&g_present_count);
-                LARGE_INTEGER now;
-                QueryPerformanceCounter(&now);
-                if ((uint64_t)n <= FRAME_STAMPS) {
-                    g_frame_qpc[n - 1] = now.QuadPart;
-                    if (n == 1 && g_main_hwnd != NULL) {
-                        GetClientRect(g_main_hwnd, &g_client_first);
-                    }
-                    if (n % 50 == 0) {
-                        fps_line((uint64_t)n);
-                    }
-                }
-                if (g_window_from != 0u && (uint64_t)n == g_window_from) {
-                    window_start();
-                }
-                if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
-                    _InterlockedIncrement64(&g_present_occluded);
-                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 1u;
-                }
-                if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
-                    _InterlockedIncrement64(&g_present_background);
-                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 2u;
-                }
-                if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
-                    _InterlockedExchange(&g_frame_limit_hit, 1);
-                    _InterlockedExchange(&g_stopping, 1);
-                    if (g_stop_event != NULL) {
-                        SetEvent(g_stop_event);
-                    }
-                }
-            }
-            if (g_stopping != 0) {
+            switch (import_call(c, k, esp)) {
+            case IMPORT_STOP:
                 goto done;
-            }
-            if (g_thread_exiting) {
+            case IMPORT_EXIT:
                 stopped = 0;
                 goto done;
+            default:
+                continue;
             }
-            c->eip = rd32(esp);
-            c->r[LM_ESP] = esp + 4u + 4u * im->sh->nargs;
-            continue;
         }
         fn = find_fn(eip);
         if (fn < 0) {
@@ -6484,7 +6519,9 @@ static void link_init(void) {
         why = "the TEB's stack base is not where live_rt.c reads it";
     }
     live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, why == NULL);
-    printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
+    live_link_set_import(why == NULL && g_link_imports ? link_import : NULL);
+    printf("linked calls: %s%s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why,
+           why != NULL ? "" : g_link_imports ? ", imports too" : ", not imports (--link-imports 0)");
 }
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
@@ -6834,6 +6871,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--link") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--link: 0 (off) or 1 (on, the default)");
             g_link = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--link-imports") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--link-imports: 0 (off) or 1 (on, the default)");
+            g_link_imports = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0)");
@@ -6931,6 +6971,8 @@ int main(int argc, char **argv) {
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
             "  --link 0|1             a hot function's call sites call their target's function themselves (1, the\n"
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
+            "  --link-imports 0|1     with linked calls on, a linked site calls an import's shim itself (1, the default)\n"
+            "                        or leaves that call to the dispatch loop (0)\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"

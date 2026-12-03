@@ -774,6 +774,68 @@ static void link_expect(lift_ctx *c, const char *what, int got, int linked, uint
     }
 }
 
+/* live_link_set_import's callback in place of live.exe's link_import: the import's call, made (its mark in EAX, the
+ * "return" to EDX) or declined. */
+static uint32_t g_link_imp_calls;
+static int g_link_imp_makes;
+
+static int link_imp(lift_ctx *c) {
+    ++g_link_imp_calls;
+    if (!g_link_imp_makes) {
+        return 0;
+    }
+    c->r[LM_EAX] += 0x10000u;
+    c->eip = c->r[LM_EDX];
+    return 1;
+}
+
+/* A target with no lifted code goes to the import callback when one is set, at a direct and at an indirect site; the
+ * site goes on when it made the call and leaves when it declined; a native stand-in, a call while a stop is pending and
+ * a call with no callback never reach it. Links are on (room 0) on entry and on return. */
+static void test_link_import(lift_ctx *c, volatile uint32_t *site_none, volatile uint64_t *isite_none,
+                             volatile uint32_t *site_native, volatile uint32_t *site) {
+    struct {
+        const char *what;
+        volatile uint32_t *site;
+        volatile uint64_t *isite;
+        uint32_t target;
+        int makes, stop, set, linked, called;
+    } k_cases[] = {
+        {"an import the callback makes, direct", site_none, NULL, 0x7ffe0000u, 1, 0, 1, 1, 1},
+        {"an import the callback makes, indirect", NULL, isite_none, 0x7ffe0000u, 1, 0, 1, 1, 1},
+        {"an import the callback declines", NULL, isite_none, 0x7ffe0000u, 0, 0, 1, 0, 1},
+        {"a native stand-in with an import callback", site_native, NULL, LINK_NATIVE, 1, 0, 1, 0, 0},
+        {"an import while a stop is pending", NULL, isite_none, 0x7ffe0000u, 1, 1, 1, 0, 0},
+        {"an import with no callback", site_none, NULL, 0x7ffe0000u, 1, 0, 0, 0, 0},
+        {"a lifted target with an import callback", site, NULL, LINK_A, 1, 0, 1, 1, 0},
+    };
+    uint32_t i;
+    for (i = 0u; i < sizeof k_cases / sizeof k_cases[0]; ++i) {
+        const uint32_t calls = g_link_imp_calls, entered = g_link_entered[LINK_NONE];
+        const int lifted = k_cases[i].target == LINK_A;
+        int got;
+        live_link_set_import(k_cases[i].set ? link_imp : NULL);
+        g_link_imp_makes = k_cases[i].makes;
+        g_link_stop = k_cases[i].stop;
+        got = link_once(c, k_cases[i].site, k_cases[i].isite, k_cases[i].target);
+        g_link_stop = 0;
+        ++g_cases;
+        if (got != k_cases[i].linked) {
+            fail("link: %s: returned %d, expected %d", k_cases[i].what, got, k_cases[i].linked);
+        } else if (g_link_imp_calls - calls != (uint32_t)k_cases[i].called) {
+            fail("link: %s: the import callback ran %u times, expected %d", k_cases[i].what, g_link_imp_calls - calls,
+                 k_cases[i].called);
+        } else if (c->r[LM_EAX] != (!got ? 0u : lifted ? 1u : 0x10000u)
+                   || c->eip != (got ? LINK_RET : k_cases[i].target) || c->cov != g_cov) {
+            fail("link: %s: eax %08x, eip %08x and coverage %s after the call", k_cases[i].what, c->r[LM_EAX], c->eip,
+                 c->cov == g_cov ? "the caller's" : "not the caller's");
+        } else if (g_link_entered[LINK_NONE] != entered) {
+            fail("link: %s: an import counted an entry", k_cases[i].what);
+        }
+    }
+    live_link_set_import(NULL);
+}
+
 static void test_link(lift_ctx *c) {
     uint64_t failed = g_failed, before = g_cases;
     volatile uint32_t site = 0u, site_native = 0u, site_none = 0u;
@@ -837,6 +899,7 @@ static void test_link(lift_ctx *c) {
         fail("link: an indirect site looked up the target it holds");
     }
     link_expect(c, "an indirect call to no lifted code", link_once(c, NULL, &isite_none, 0x7ffe0000u), 0, 0u, LINK_NONE);
+    test_link_import(c, &site_none, &isite_none, &site_native, &site);
 
     /* Depth: on a thread with a 1 MB stack and 256 KB of room, the chain links until about the room is left. */
     g_link_room = 256u << 10;

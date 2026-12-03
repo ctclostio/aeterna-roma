@@ -62,6 +62,8 @@ MUTANTS = (
     ("link", "an indirect site keeps its first target", "(uint32_t)(s >> 32) == t && ", ""),
     ("link", "the room is measured from the committed stack limit, not the reservation's low end",
      "__readgsqword(0x1478)", "__readgsqword(0x10)"),
+    ("link", "a native stand-in's call goes to the import callback", "k == live_link_none + 1u && imp != NULL",
+     "imp != NULL"),
     ("string", "a REP STOSB block fills one byte fewer than it counts", "__stosb(p, (uint8_t)c->r[LM_EAX], n);",
      "__stosb(p, (uint8_t)c->r[LM_EAX], n - 1u);"),
     ("string", "a block may take the last iteration", "uint32_t n = c->r[LM_ECX] - 1u;", "uint32_t n = c->r[LM_ECX];"),
