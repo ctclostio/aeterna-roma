@@ -1005,8 +1005,8 @@ than that into `lifted.dll`:
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
 | hot (`hot_functions.tsv`) | 1,315 (1,300 inventory, 42 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 15 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); and 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv` | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
-| leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)` |
-| native stand-ins (`live_ops.NATIVE`) | 6 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `11448aa0` and `1038a6a0` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` and `11357e10` are admitted but off unless live.exe is given `--native-on <entry>` (`live_main.c` `g_native_default_off`, `b03b7c2`, `013248e`) |
+| leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)`, except those of `live_ops.NATIVE_RETURNS` (`103c0230`), whose stand-in returns too |
+| native stand-ins (`live_ops.NATIVE`) | 7 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `11448aa0`, `1038a6a0` and `103c0230` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` and `11357e10` are admitted but off unless live.exe is given `--native-on <entry>` (`live_main.c` `g_native_default_off`, `b03b7c2`, `013248e`) |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -1304,7 +1304,9 @@ back. The site then goes on at `L_next` when the guest returned there
 `c->eip` (an unwind, a call the callee left to the loop, a stop). The guest
 state is all in the context, so the same instructions run in the same order;
 the host stack holds more frames. No call is linked to a native stand-in (its
-record has no function: it leaves by `lift_leave`), to an address with no
+record has no function: it leaves by `lift_leave`), except one of
+`live_ops.NATIVE_RETURNS` (`0x103c0230`: it returns as a lifted function does,
+and so does its fallback; `live_main.c` `g_native_returns`), to an address with no
 lifted code (imports, the sentinel), while a stop is pending or another thread
 ends the process, with less than 4 MB of host stack left (from the TEB's
 DeallocationStack, which live.exe checks against GetCurrentThreadStackLimits
@@ -1963,6 +1965,75 @@ hot functions compile to 1-4% larger objects with the markers than without and
 give the same C4883 (only `atomic_10465900`, in both forms). What costs the 2 ms is not established; a
 profiled window of the main thread from `decide` to `dispatch` in both builds
 would show it.
+
+Native code in the worker's model tick (lane q-worker, stage worker-native,
+on the merge of `origin/main` `7156afd`, `65080a4`). The vfn targets of
+`0x101b5d90`'s two walks are dispatchers, not leaves: `0x103ec120` (vfn 8 of
+vtable `0x1176e490`, 4,428 calls a tick) is 950 instructions with 86 calls,
+`0x105f8100` 20 with 4, `0x103a1990` (vfn 0xc) 49 with 8, `0x1059e630` 181
+with 14 (linear disassembly of the image). Their own time is small against
+what they call; `worker_profile.tsv` ranks `0x103c0230` second of all
+functions by the worker's processor time (2.51 ms of 58.84 a model tick,
+4.26%: 2.01 own, 0.49 in helpers, the x87 thunks), a 115-instruction leaf.
+It is the first worker function with a stand-in: `port/native/terrain_sample.h`
+(a float grid sampled bilinearly at a point; the same x87 rounding as
+`grid_cells.h`, the same SSE operations in the same paths, the cells read
+after both roundings). It is the first stand-in that returns
+(`live_ops.NATIVE_RETURNS`, `live_main.c` `g_native_returns`): a leaf called
+13.5 million times in the replay would otherwise send every call from a
+linked site back to `run()`. Its fallback, the hot form, returns too.
+
+Admission (`verify_native.py`, build lifted.dll `f4cb4879`): `check_native.py`
+20,000 randomised cases against the original bytes (17,294 compared, 2,348
+declined: 965 with ST7 in use, the rest a point, grid or cell over the frame;
+358 faulted alike) and 20,000 against the lifted function (6,170 declined),
+no mismatch; the replay pair `native_admit_off` (`--native 0
+--native-capture`) and `native_admit_on` (all seven on) 388 of 388 ticks
+identical; 13,475,264 calls in the off run, 16,384 recorded, all matching
+both ways (11,585 at their own addresses, 4,799 moved); 13,479,721 ran
+natively in the on run, none handed back. `test_native64.exe bench`: 0.446
+us lifted, 0.216 us native a call (2.1x; the stand-in pays `fnstenv` for
+`native_fp_default`, nine mapping checks and nine x87 byte thunks a call).
+
+Speed (build with the pace probes, lifted.dll `43033803`, live.exe
+`f246b091`; one exclusive hold 15:51-16:09, interleaved; no cl.exe or link.exe
+at any run's start or end or in its 5-second polls; every run 388 of 388
+ticks identical with `pydna_replay_ebbe18b_20261201_0152`):
+
+| run | stand-ins | window | ticks/s | Presents/s | W median (p10-p90) ms | worker processor ms | R ms | frames a tick |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| measure_103c0230_on_1 | default (`103c0230` on) | behind | 10.268 | 13.07 | 53.1 (50.6-56.5) | 51.1 | 63.4 | 1 |
+| measure_103c0230_off_1 | `--native-skip 103c0230` | behind | 10.236 | 13.03 | 54.1 (51.9-58.2) | 52.1 | 64.4 | 1 |
+| qw_x_1 | default + `1156d710`, `11357e10` | behind | 10.095 | 20.98 | 50.1 (47.8-56.2) | 48.1 | 60.3 | 2 |
+| measure_103c0230_off_2 | `--native-skip 103c0230` | behind | 10.242 | 13.32 | 54.5 (51.9-61.6) | 52.7 | 64.5 | 1 |
+| measure_103c0230_on_2 | default | in front | 10.231 | 13.40 | 53.0 (51.0-56.1) | 50.6 | 62.7 | 1 |
+| qw_x_2 | default + `1156d710`, `11357e10` | behind | 10.190 | 21.36 | 51.0 (48.5-57.7) | 49.1 | 60.9 | 2 |
+
+`0x103c0230` takes 1.0-1.5 ms off W (2-3%) and off R; ticks and frames stay
+within the runs' spread, so it is on by default. `verify_native.py measure
+103c0230 --no-run --pairs 2` gives +0.011 ticks/s and +0.005 frames/s on
+against off and did not write `measured.json`: `measure_103c0230_on_2` had the
+window in front at every look and the others behind at every look
+(`generated/lifted/native_check/measure_103c0230.json` keeps the record).
+
+`0x1156d710`'s cost to the worker, found in the stage before, had two parts.
+(a) The worker drains render tasks from the pool's queue inside its tick
+(`0x101865d0` from `0x1012eac0`); with faster frames there are more of them,
+mostly `0x11357e10`. That stand-in is admitted and off by default; turned on
+with `0x1156d710`, W is 50.1-51.0 ms, below the default's 53.0-53.1, where
+`0x1156d710` alone had added 10-13 ms. (b) The second walk's longer calls
+(vfn 0xc, `0x103a1990` 6.6 to 10.6 ms) are the worker on efficiency cores, not
+more work: in the counts runs (`q_worker/c_def`, `c_on`, call to return in
+cycles by the processor's efficiency class) 146,981 of 626,304 vfn 0xc calls
+ran on class 0 with `0x1156d710` on against 3,596 without (median 3.5 us
+there against 1.6-2.0 on class 1), and the class 1 calls took 2.28 us on
+average against 1.83. The vfn 8 walk stayed on class 1 in both. Even so,
+ticks with both on are 10.095 and 10.190 a second against the default's
+10.231-10.268, below every default run, so `0x1156d710` stays off: R (60.3-60.9
+ms) is longer than the 45 ms frames, a tick takes two frames (95 and 93 of
+107) or three (10 and 12), and in qw_x_2 T - N reached the 300 ms cap at 3 of
+224 frames, which drops game time. With 45 ms frames a tick fits one frame
+when R is under about 45 ms, W under about 35.
 
 ## Mutation audit
 

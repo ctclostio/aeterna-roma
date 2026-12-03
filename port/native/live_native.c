@@ -7,7 +7,10 @@
  * leaves through lift_leave with ESP and EIP as the function's ret leaves them, and never returns. It hands
  * the call to atomic_<entry> when it is entered anywhere but the entry, while the stand-ins are off
  * (live.exe --native 0), and when its checks find a case it does not reproduce; it does that before it writes
- * anything the lifted code would not write the same way.
+ * anything the lifted code would not write the same way. A stand-in of live_ops.NATIVE_RETURNS (0x103c0230) leaves
+ * by returning instead, with ESP and EIP set the same way, as a lifted function of the live build does
+ * (port/lifted_live/live_only.h), and so does its atomic_<entry> (build_live.py leaves its lift_leave to
+ * live_only.h): a linked call (live.exe link_init) reaches it and goes on at its return address.
  *
  * Guest-visible state at the ret is the lifted function's: memory above the final ESP, EAX..EDI, the
  * arithmetic flags, XMM0-7, MXCSR and the x87 state. The frame below the final ESP is not written (as for
@@ -32,6 +35,7 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "terrain_sample.h"
 #include "tile_feedback.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
@@ -40,9 +44,10 @@ LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
 LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
 LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
 LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
+void atomic_103c0230(lift_ctx *c); /* live_ops.NATIVE_RETURNS: returns */
 
-#define NATIVE_N 6u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                      0x11448aa0, 0x1038a6a0 */
+#define NATIVE_N 7u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                      0x11448aa0, 0x1038a6a0, 0x103c0230 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -71,7 +76,8 @@ int live_native_set(int on) {
 /* live.exe --native-skip ENTRY: that stand-in hands every call to its lifted function while the others run, so one
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
-    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u};
+    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
+                                               0x103c0230u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] == entry) {
@@ -85,8 +91,9 @@ int live_native_skip(uint32_t entry) {
 /* Calls at a stand-in's entry while the stand-ins are on: [2k] ran natively, [2k+1] handed to the lifted
  * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
- * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h) and 5 (0x1038a6a0, whose "entries" are its
- * entry and the returns of its three calls, cell_pairs.h). live.exe prints them in its report. */
+ * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
+ * entry and the returns of its three calls, cell_pairs.h) and 6 (0x103c0230, terrain_sample.h). live.exe prints them
+ * in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -116,7 +123,9 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * small (its frame, results and planes), but its calls are many: they are sampled as CAP_FRUSTUM_FIRST and
  * CAP_FRUSTUM_EVERY say, so that the CAP_CASES records spread over more of the battle. 0x1038a6a0's records
  * (cell_pairs.h) hold the rest of an object's walk; they are sampled as CAP_PAIRS_FIRST and CAP_PAIRS_EVERY say, with a
- * budget of their own (CAP_PAIRS_BYTES).
+ * budget of their own (CAP_PAIRS_BYTES). 0x103c0230's records (terrain_sample.h) are small (its frame, point, grid
+ * fields and four cells), and its calls are many on every pool thread: they are sampled as CAP_BILIN_FIRST and
+ * CAP_BILIN_EVERY say.
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -128,6 +137,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_FRUSTUM_EVERY 1024u
 #define CAP_PAIRS_FIRST 256u
 #define CAP_PAIRS_EVERY 1024u
+#define CAP_BILIN_FIRST 256u
+#define CAP_BILIN_EVERY 512u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
 #define CAP_PAIRS_RANGES 16384u
 #define CAP_PAIRS_PTRS 16384u
@@ -159,7 +170,7 @@ int live_native_capture_open(const char *path) {
 }
 
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
- * resume points): calls at the entry, records written, sampled calls not recorded. */
+ * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230: calls at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -239,11 +250,13 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 3u ? CAP_BLEND_FIRST
                      : idx == 4u ? CAP_FRUSTUM_FIRST
                      : idx == 5u ? CAP_PAIRS_FIRST
+                     : idx == 6u ? CAP_BILIN_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
                      : idx == 3u ? CAP_BLEND_EVERY
                      : idx == 4u ? CAP_FRUSTUM_EVERY
                      : idx == 5u ? CAP_PAIRS_EVERY
+                     : idx == 6u ? CAP_BILIN_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
@@ -1116,4 +1129,83 @@ void live_native_1038a6a0(lift_ctx *c) {
         ((_JUMP_BUFFER *)c->jb)->MxCsr = o.mx_call;
     }
     atomic_1038a6a0(c);
+}
+
+/* ---- 0x103c0230: a terrain grid sampled bilinearly at a point (terrain_sample.h) ---------------------------------
+ * Capture: the frame [E - 0x1c, E + 8), the point, the grid +0..0x28, the image's 1.0f and {0.0, 2^32} (IMAGE) and the
+ * four cells the call reads. The cells come from the call's own roundings: the core runs on the call's state between
+ * an fxsave and an fxrstor of the x87 unit, the MXCSR and the host XMM registers, so nothing guest-visible changes; a
+ * call whose FP state the stand-in declines, or whose cells the core does not reach, is not recorded. Pointers: ESP,
+ * ECX (the grid), the argument (the point) and the grid's +0 (the cells). */
+static void cap_103c0230(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[6]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], grid = c->r[LM_ECX], k;
+    __declspec(align(16)) uint8_t fx[512];
+    native_bilin_out o;
+    cap_case kc;
+    int ok;
+    if (!cap_wanted(6u, call)) {
+        return;
+    }
+    cap_init(&kc);
+    cap_range(&kc, c->pt, esp0 - NATIVE_BILIN_BELOW, NATIVE_BILIN_FRAME, 0u);
+    if (kc.bad) {
+        cap_write(c, 6u, call, &kc);
+        return;
+    }
+    cap_range(&kc, c->pt, native_rd32(esp0 + 4u), 8u, 0u);
+    cap_range(&kc, c->pt, grid, 0x28u, 0u);
+    cap_range(&kc, c->pt, NATIVE_BILIN_ONE, 4u, NATIVE_RANGE_IMAGE);
+    cap_range(&kc, c->pt, NATIVE_BILIN_U2D, 16u, NATIVE_RANGE_IMAGE);
+    if (kc.bad || !native_fp_default()) {
+        kc.bad = 1;
+        cap_write(c, 6u, call, &kc);
+        return;
+    }
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ECX);
+    cap_ptr(&kc, NATIVE_PTR_MEM, esp0 + 4u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, grid);
+    _fxsave64(fx);
+    ok = native_bilin(c->pt, grid, esp0, &o);
+    _fxrstor64(fx);
+    if (!ok) {
+        kc.bad = 1;
+        cap_write(c, 6u, call, &kc);
+        return;
+    }
+    for (k = 0u; k < 4u; ++k) {
+        cap_range(&kc, c->pt, o.cell[k], 4u, 0u);
+    }
+    cap_write(c, 6u, call, &kc);
+}
+
+/* The stand-in runs from the entry to the `ret 4` and returns (live_ops.NATIVE_RETURNS), as does atomic_103c0230, to
+ * which it hands every call while it is off, a call entered elsewhere, and a state the core declines. */
+void live_native_103c0230(lift_ctx *c) {
+    native_bilin_out o;
+    uint32_t esp0 = c->r[LM_ESP], i;
+    if (cap_file != INVALID_HANDLE_VALUE && c->eip == NATIVE_BILIN_ENTRY) {
+        cap_103c0230(c);
+    }
+    if (c->eip != NATIVE_BILIN_ENTRY || !native_on_k(6u)) {
+        atomic_103c0230(c);
+        return;
+    }
+    if (!native_fp_default() || !native_bilin(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(13u);
+        atomic_103c0230(c);
+        return;
+    }
+    native_count(12u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    for (i = 0u; i < 6u; ++i) {
+        memcpy(c->xmm[i], o.xmm[i], 16u);
+    }
+    LIFT_TX(native_x87_fld_m32)(&o.result); /* 0x103c03ba fld dword [esp+0x10] */
+    (void)lift_add32(c, esp0 - 0xcu, 0xcu); /* 0x103c03be add esp, 0xc: the flags at ret */
+    c->eip = lift_r32(c, esp0);             /* 0x103c03c1 ret 4 */
+    c->r[LM_ESP] = esp0 + 8u;
 }

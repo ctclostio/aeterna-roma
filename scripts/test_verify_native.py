@@ -125,13 +125,15 @@ def identity(**over) -> dict:
                                "1156d710": {"ran": 3 if name == "on" else 0, "handed_back": 0},
                                "11357e10": {"ran": 4 if name == "on" else 0, "handed_back": 0},
                                "11448aa0": {"ran": 6 if name == "on" else 0, "handed_back": 0},
-                               "1038a6a0": {"ran": 7 if name == "on" else 0, "handed_back": 0}},
+                               "1038a6a0": {"ran": 7 if name == "on" else 0, "handed_back": 0},
+                               "103c0230": {"ran": 8 if name == "on" else 0, "handed_back": 0}},
                     "capture": {"1156a650": {"calls": 5, "recorded": 5, "not_recorded": 0},
                                 "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0},
                                 "1156d710": {"calls": 3, "recorded": 3, "not_recorded": 0},
                                 "11357e10": {"calls": 4, "recorded": 4, "not_recorded": 0},
                                 "11448aa0": {"calls": 6, "recorded": 6, "not_recorded": 0},
-                                "1038a6a0": {"calls": 7, "recorded": 7, "not_recorded": 0}} if name == "off" else None}
+                                "1038a6a0": {"calls": 7, "recorded": 7, "not_recorded": 0},
+                                "103c0230": {"calls": 8, "recorded": 8, "not_recorded": 0}} if name == "off" else None}
              for name in ("off", "on")}
     r = {"ticks": {"a": vn.TICKS, "b": vn.TICKS, "both": vn.TICKS, "identical": vn.TICKS, "one_side_only": [], "differing": 0},
          "conditions": {"same": True, "different": [], "not_recorded": []}, "sides": sides}
@@ -274,6 +276,18 @@ class MeasureTest(unittest.TestCase):
             (Path(tmp) / "port" / "lifted_live" / "live_main.c").write_text(
                 "static const uint32_t g_native_default_off[] = {0x1156d710u, 0x11357E10u};\n", encoding="utf-8")
             self.assertEqual(vn.default_off(Path(tmp)), {0x1156D710, 0x11357E10})
+
+    def test_returning_stand_ins_agree(self):
+        """live_ops.NATIVE_RETURNS (build_live.py leaves their fallback's leave alone) and live_main.c's
+        g_native_returns (link_init links calls to them) name the same entries, each a NATIVE one."""
+        import re  # noqa: PLC0415
+        import live_ops  # noqa: PLC0415
+        text = (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8")
+        m = re.search(r"g_native_returns\[\]\s*=\s*\{([^}]*)\}", text)
+        self.assertIsNotNone(m)
+        self.assertEqual({int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]+)", m.group(1))}, set(live_ops.NATIVE_RETURNS))
+        self.assertLessEqual(set(live_ops.NATIVE_RETURNS), set(live_ops.NATIVE))
+        self.assertEqual(set(vn.INDEX), set(live_ops.NATIVE))
 
     def test_bench_lines(self):
         f = vn.bench_figures(BENCH)

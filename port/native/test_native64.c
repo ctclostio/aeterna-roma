@@ -43,9 +43,10 @@
 #define DEVICE_PAGE 0x120f5000u /* 0x1156d710: [0x120f5ccc] = DEVICE_OBJ, [DEVICE_OBJ] = DEVICE_VT, [DEVICE_VT + 0x9c] = SENTINEL */
 #define DEVICE_OBJ 0x120f5d00u
 #define DEVICE_VT 0x120f5d10u
+#define BILIN_ENTRY 0x103c0230u /* terrain_sample.h NATIVE_BILIN_ENTRY (the header needs the includer's x87 thunks) */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-void live_native_counts(uint64_t out[12]);
+void live_native_counts(uint64_t out[14]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
  * [5] entries walked, [6] ids appended, [7] runs from the return of 0x1038a450 */
 void live_native_pairs_stats(uint64_t out[8]);
@@ -1124,6 +1125,78 @@ static void make_pairs(start_state *s, int bench) {
              kind, eip, count, nothers, vcount, vcap, data, S, s->mxcsr);
 }
 
+/* ---- 0x103c0230 (terrain_sample.h) ----------------------------------------------------------------------
+ * From the entry to `ret 4` (ESP esp0 + 8), a grid of (largest << shift) + largest + 1 cells in the data region and
+ * the point beside it. Kinds: 1-2 odd floats in the point or in the grid's offset, cell size and scale; 3 indices that
+ * wrap (a bias of -2..2, a shift whose high bits are set, the largest index 0xfffffffe or 0xffffffff, so a negative
+ * index is not clamped and q + 1 wraps; the cells around the grid's data); 4 cells not mapped (both fault); 5-7 the
+ * point, the grid or the cells over the frame [esp0 - 0x1c, esp0 + 8), which the core declines (the cells after its
+ * roundings). ST7 in use, an FCW with an exception unmasked or an MXCSR off its default: the glue declines. */
+static void make_bilin(start_state *s, int bench) {
+    static const uint16_t fcws[] = {0x027fu, 0x007fu, 0x037fu, 0x0e7fu, 0x067fu, 0x0a7fu, 0x027eu};
+    static const uint32_t csrs[] = {0x1f80u, 0x1f80u, 0x1f80u, 0x1f80u, 0x9f80u, 0x3f80u, 0x1fc0u, 0x1f00u, 0x1f81u, 0x1fa0u};
+    uint32_t grid, point, data, largest, shift, ncells, i, kind = bench ? 0u : rnd() % 24u, lo;
+    float cs = bench ? 1.0f : (float)(1u + rnd() % 8u) * 0.5f, off = bench ? 0.0f : (float)(int)(rnd() % 64u) - 32.0f;
+    float span;
+    if (kind > 7u) kind = 0u;
+    g_data_hi = DATA_LO;
+    largest = bench ? 15u : kind == 7u ? rnd() % 2u : rnd() % 40u;
+    for (shift = 0u; (1u << shift) <= largest; ++shift) {
+    }
+    if (!bench) shift += rnd() % 2u;
+    ncells = (largest << shift) + largest + 1u;
+    grid = galloc(0x28u);
+    fill(grid, 0x28u, 0);
+    data = galloc(8u * ncells + 8u * 80u) + 8u * 40u; /* 40 cells of slack each side (kind 3) */
+    fill(data - 8u * 40u, 8u * ncells + 8u * 80u, 0);
+    for (i = 0u; i < ncells; ++i) {
+        G32(data + 8u * i) = bench || rnd() % 16u != 0u ? fbits((float)(int)(rnd() % 2001u) * 0.05f - 50.0f) : odd_float();
+    }
+    G32(grid) = kind == 4u ? UNMAPPED : data;
+    G32(grid + 8u) = shift;
+    G32(grid + 0x10u) = bench || rnd() % 4u != 0u ? 0u : rnd() % 9u - 4u;
+    G32(grid + 0x14u) = largest;
+    G32(grid + 0x1cu) = fbits(off);
+    G32(grid + 0x20u) = fbits(cs);
+    G32(grid + 0x24u) = fbits(1.0f / cs);
+    point = galloc(8u);
+    span = (float)largest + 6.0f;
+    G32(point) = fbits(off + ((float)(rnd() % (uint32_t)span) - 2.0f + (float)(rnd() % 64u) * (1.0f / 64.0f)) * cs);
+    G32(point + 4u) = fbits(off + ((float)(rnd() % (uint32_t)span) - 2.0f + (float)(rnd() % 64u) * (1.0f / 64.0f)) * cs);
+    if (kind == 1u) G32(point + 4u * (rnd() % 2u)) = odd_float();
+    if (kind == 2u) G32(grid + 0x1cu + 4u * (rnd() % 3u)) = odd_float();
+    if (kind == 3u) {
+        G32(grid + 8u) = (rnd() & ~31u) | rnd() % 3u;
+        G32(grid + 0x10u) = rnd() % 5u - 2u;
+        G32(grid + 0x14u) = 0xfffffffeu | (rnd() & 1u);
+        G32(grid + 0x1cu) = fbits(0.0f);
+        G32(grid + 0x20u) = fbits(1.0f);
+        G32(grid + 0x24u) = fbits(1.0f);
+        G32(point) = fbits((float)(int)(rnd() % 7u) - 3.0f + (float)(rnd() % 4u) * 0.25f);
+        G32(point + 4u) = fbits((float)(int)(rnd() % 7u) - 3.0f + (float)(rnd() % 4u) * 0.25f);
+    }
+    base_state(s, BILIN_ENTRY, 4u);
+    lo = s->esp0 - 0x1cu;
+    if (kind == 5u) point = lo - 4u + 4u * (rnd() % 10u);
+    if (kind == 6u) grid = lo - 0x24u + 4u * (rnd() % 17u);
+    if (kind == 7u) G32(grid) = lo - 4u + 4u * (rnd() % 10u);
+    s->r[LM_ECX] = grid;
+    G32(s->esp0) = SENTINEL;
+    G32(s->esp0 + 4u) = point;
+    if (!bench) {
+        if (rnd() % 16u == 0u) {
+            uint32_t k;
+            s->x87_depth = 6u + rnd() % 3u; /* 8: ST7 in use at entry */
+            for (k = 0u; k < 8u; ++k) s->x87_vals[k] = fbits((float)(k + 1u));
+        }
+        s->fcw = rnd() % 3u == 0u ? fcws[rnd() % (sizeof fcws / sizeof fcws[0])] : 0x027fu;
+        s->mxcsr = rnd() % 3u == 0u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])] : 0x1f80u;
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, grid %08x (data %08x shift %08x bias %08x largest %08x), point %08x, "
+             "esp0 %08x, fcw %04x mxcsr %04x depth %u", kind, grid, G32(grid), G32(grid + 8u), G32(grid + 0x10u),
+             G32(grid + 0x14u), point, s->esp0, s->fcw, s->mxcsr, s->x87_depth);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -1304,9 +1377,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     size_t size, pos;
     rec_ref *refs = NULL;
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
-    int cases[6] = {0}, bad[6] = {0}, back[6] = {0}, unmapped[6] = {0}, image[6] = {0}, fi;
+    int cases[7] = {0}, bad[7] = {0}, back[7] = {0}, unmapped[7] = {0}, image[7] = {0}, fi;
     uint64_t tiles_ran = 0u, pairs_ran = 0u;
-    static const char *const names[6] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0"};
+    static const char *const names[7] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -1338,7 +1411,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         }
         pos += h->size;
         if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u && native_tiles_entry(h->entry) < 0 && h->entry != NATIVE_BLEND_RESUME &&
-            h->entry != NATIVE_FRUSTUM_RESUME && h->entry != NATIVE_PAIRS_ENTRY && !pairs_resume(h->entry)) {
+            h->entry != NATIVE_FRUSTUM_RESUME && h->entry != NATIVE_PAIRS_ENTRY && !pairs_resume(h->entry) && h->entry != BILIN_ENTRY) {
             ++other;
             continue;
         }
@@ -1387,9 +1460,10 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     g_arena = g_arena_lo;
     for (i = 0u; i < n; ++i) {
         const rec_ref *k = &refs[i];
-        uint32_t j, pop = k->h->entry == 0x1156a650u || k->h->entry == NATIVE_PAIRS_ENTRY ? 4u : 0xcu;
+        uint32_t j, pop = k->h->entry == 0x1156a650u || k->h->entry == NATIVE_PAIRS_ENTRY || k->h->entry == BILIN_ENTRY ? 4u : 0xcu;
         int image_ok = 1;
-        fi = k->h->entry == NATIVE_PAIRS_ENTRY || pairs_resume(k->h->entry) ? 5
+        fi = k->h->entry == BILIN_ENTRY ? 6
+             : k->h->entry == NATIVE_PAIRS_ENTRY || pairs_resume(k->h->entry) ? 5
              : k->h->entry == NATIVE_FRUSTUM_RESUME ? 4
              : k->h->entry == NATIVE_BLEND_RESUME   ? 3
              : native_tiles_entry(k->h->entry) >= 0 ? 2
@@ -1441,7 +1515,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             printf("MISMATCH %08x recorded call %u: its recorded bytes of the image are not this image's\n", k->h->entry, k->h->call);
         } else {
             char name[64];
-            uint64_t n0[12], n1[12];
+            uint64_t n0[14], n1[14];
             run_rec(k, 0, pop, &a);
             live_native_counts(n0);
             run_rec(k, 1, pop, &b);
@@ -1464,7 +1538,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         }
         unmap_pages();
     }
-    for (fi = 0; fi < 6; ++fi) {
+    for (fi = 0; fi < 7; ++fi) {
         printf("recorded 0x%s: %d cases, %d mismatches, %d handed to the lifted body, %d not mapped\n", names[fi], cases[fi],
                bad[fi], back[fi], unmapped[fi]);
         printf("RESULT lifted recorded %s cases=%d mismatches=%d handed_back=%d unmapped=%d image_differs=%d", names[fi],
@@ -1475,7 +1549,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
            other, partial);
-    for (fi = 0; fi < 6; ++fi) {
+    for (fi = 0; fi < 7; ++fi) {
         if (bad[fi] != 0 || unmapped[fi] != 0) return 1;
     }
     return 0;
@@ -1491,7 +1565,7 @@ static int differential(const char *name, maker make, int iterations, int *fallb
     *fallbacks = 0;
     for (i = 0; i < iterations; ++i) {
         start_state s;
-        uint64_t n0[12], n1[12], t0[6], t1[6];
+        uint64_t n0[14], n1[14], t0[6], t1[6];
         make(&s, 0);
         snapshot();
         run_case(&s, 0, &a);
@@ -1616,7 +1690,7 @@ int main(int argc, char **argv) {
         printf("0x1018ce70 (radius 2-7 cells, empty array): lifted %.2f us, native %.2f us per call (%.1fx), %d native calls handed back\n",
                l2 * 1e6, n2 * 1e6, l2 / n2, f4);
         {
-            uint64_t c0[12], c1[12];
+            uint64_t c0[14], c1[14];
             int f5, f6;
             double l3 = bench_one(make_tiles, 0, 400, &f5), n3;
             live_native_counts(c0);
@@ -1629,7 +1703,7 @@ int main(int argc, char **argv) {
             (void)f6;
         }
         {
-            uint64_t c0[12], c1[12];
+            uint64_t c0[14], c1[14];
             int f7, f8;
             double l4 = bench_one(make_blend, 0, 400, &f7), n4;
             live_native_counts(c0);
@@ -1641,7 +1715,7 @@ int main(int argc, char **argv) {
             (void)f7;
         }
         {
-            uint64_t c0[12], c1[12];
+            uint64_t c0[14], c1[14];
             int f9, f10;
             double l5 = bench_one(make_frustum, 0, 2000, &f9), n5;
             live_native_counts(c0);
@@ -1653,7 +1727,7 @@ int main(int argc, char **argv) {
             (void)f9;
         }
         {
-            uint64_t c0[12], c1[12];
+            uint64_t c0[14], c1[14];
             int f11, f12;
             double l6 = bench_one(make_pairs, 0, 2000, &f11), n6;
             live_native_counts(c0);
@@ -1664,6 +1738,19 @@ int main(int argc, char **argv) {
                    (unsigned long long)(c1[10] - c0[10]), (unsigned long long)(c1[11] - c0[11]));
             (void)f11;
             (void)f12;
+        }
+        {
+            uint64_t c0[14], c1[14];
+            int f13, f14;
+            double l7 = bench_one(make_bilin, 0, 4000, &f13), n7;
+            live_native_counts(c0);
+            n7 = bench_one(make_bilin, 1, 4000, &f14);
+            live_native_counts(c1);
+            printf("0x103c0230 (synthetic: a grid of 16 by 16 cells, from the entry to the ret): lifted %.3f us, native %.3f us "
+                   "per call (%.1fx), %llu core runs, %llu declined\n", l7 * 1e6, n7 * 1e6, l7 / n7,
+                   (unsigned long long)(c1[12] - c0[12]), (unsigned long long)(c1[13] - c0[13]));
+            (void)f13;
+            (void)f14;
         }
         (void)f1;
         (void)f3;
@@ -1680,7 +1767,7 @@ int main(int argc, char **argv) {
     }
     g_changed = 0;
     {
-        uint64_t n0[12], n1[12];
+        uint64_t n0[14], n1[14];
         int fb3, bad3;
         live_native_counts(n0);
         bad3 = differential("0x1156d710", make_tiles, iterations, &fb3, 5);
@@ -1691,7 +1778,7 @@ int main(int argc, char **argv) {
     }
     g_changed = 0;
     {
-        uint64_t n0[12], n1[12];
+        uint64_t n0[14], n1[14];
         int fb4, bad4;
         live_native_counts(n0);
         bad4 = differential("0x11357e10", make_blend, iterations, &fb4, -1);
@@ -1702,7 +1789,7 @@ int main(int argc, char **argv) {
     }
     g_changed = 0;
     {
-        uint64_t n0[12], n1[12];
+        uint64_t n0[14], n1[14];
         int fb5, bad5;
         live_native_counts(n0);
         bad5 = differential("0x11448aa0", make_frustum, iterations, &fb5, -1);
@@ -1713,7 +1800,7 @@ int main(int argc, char **argv) {
     }
     g_changed = 0;
     {
-        uint64_t n0[12], n1[12], p0[8], p1[8];
+        uint64_t n0[14], n1[14], p0[8], p1[8];
         int fb6, bad6;
         live_native_counts(n0);
         live_native_pairs_stats(p0);
@@ -1728,6 +1815,17 @@ int main(int argc, char **argv) {
                (unsigned long long)(p1[4] - p0[4]), (unsigned long long)(p1[5] - p0[5]), (unsigned long long)(p1[6] - p0[6]),
                (unsigned long long)(p1[7] - p0[7]));
         bad += bad6;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[14], n1[14];
+        int fb7, bad7;
+        live_native_counts(n0);
+        bad7 = differential("0x103c0230", make_bilin, iterations, &fb7, -1);
+        live_native_counts(n1);
+        printf("0x103c0230: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran "
+               "%llu times\n", iterations, bad7, fb7, g_changed, (unsigned long long)(n1[12] - n0[12]));
+        bad += bad7;
     }
     return bad != 0;
 }

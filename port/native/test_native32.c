@@ -37,6 +37,7 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "terrain_sample.h"
 #include "tile_feedback.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
@@ -3109,6 +3110,308 @@ static uint32_t pick_delta(const native_case_head *h, const native_case_range *c
     return 0u;
 }
 
+/* ==== 0x103c0230: a float grid sampled at a point, bilinear (terrain_sample.h) ===========================
+ * thiscall, the point the one stack argument; a leaf. The original runs from its entry to `ret 4` (ESP esp0 + 8),
+ * the core from the same state followed by the stand-in's fld of its result (0x103c03ba, as live_native.c runs it).
+ * Compared as 0x1018ce70's cases are: every byte of the case arena and of the stack above the final ESP, EAX..EDI,
+ * ESP, CF PF AF ZF SF OF (of 0x103c03be add esp, 0xc), XMM0-7 (the core leaves XMM0-5), MXCSR and the x87 state. The
+ * core writes no guest byte, so the stack and the arena are also checked unchanged by it in every case. A case it
+ * declines must have its point or grid over the frame [esp0 - 0x1c, esp0 + 8) (declined before any operation) or a
+ * cell over it (after the roundings; its last cell address must be the original's [grid] + 8 * EAX). With ST7 in
+ * use live_native.c hands back before the core (native_fp_default), so such a case runs the original only. Kinds:
+ * odd floats in the point or in the grid's offset, cell size and scale; indices that wrap (a bias of -2..2, a shift
+ * with its high bits set, the largest index 0xfffffffe or 0xffffffff: a negative index is kept and q + 1 wraps);
+ * cells in the unmapped first 64 KiB (both fault); the point, the grid or the cells over the frame. */
+#define BILIN_LO NATIVE_BILIN_ENTRY
+#define BILIN_HI 0x103c03c4u /* one past `ret 4` at 0x103c03c1 */
+#define BILIN_NINSN 115u     /* instructions in 0x103c0230..0x103c03c1 (linear disassembly) */
+enum { BL_NORMAL, BL_ODD_POINT, BL_ODD_GRID, BL_WRAP, BL_FAULT, BL_POINT_FRAME, BL_GRID_FRAME, BL_CELL_FRAME, BL_N };
+static uint8_t g_cov_bilin[BILIN_HI - BILIN_LO];
+
+typedef struct bilin_stats {
+    int cases, mismatches, compared, declined, st7, raised, stepped, kinds[BL_N];
+    int own, moved, unmapped, image_differs; /* recorded calls */
+} bilin_stats;
+
+static uint32_t bl_odd(void) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu, 0x4f000000u, 0xcf000001u};
+    return rn(4) == 0u ? nan_bits() : k[rn(sizeof k / sizeof k[0])];
+}
+
+static int bl_over_frame(uint32_t a, uint32_t len, uint32_t esp0) {
+    return ovl(a, len, esp0 - NATIVE_BILIN_BELOW, NATIVE_BILIN_FRAME);
+}
+
+static void bilin_fld(const uint32_t *v) { /* 0x103c03ba fld dword [esp+0x10], of the core's result */
+    __asm {
+        mov eax, v
+        fld dword ptr [eax]
+    }
+}
+
+/* The core as live_native_103c0230 runs it (native_fp_default holds for every FCW and MXCSR used here but ST7 in use). */
+static __declspec(noinline) int run_native_bilin(uint32_t grid, uint32_t esp0, native_bilin_out *o) {
+    int r = -1;
+    __try {
+        fp_setup();
+        r = native_bilin(NULL, grid, esp0, o);
+        if (r == 1) {
+            bilin_fld(&o->result);
+        }
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        r = -1;
+        fp_reset();
+    }
+    return r;
+}
+
+/* The rules both kinds of case share. point and data: [esp0 + 4] and [grid] before the runs; ok: the original
+ * returned; nat: run_native_bilin's result, 0 when the glue hands back first (fp_default 0); xmm_in: XMM0-7 at entry. */
+static int bilin_judge(int ok, int nat, int fp_default, uint32_t point, uint32_t grid, uint32_t data, uint32_t esp0,
+                       const cpu_state *so, const cpu_state *sn, const native_bilin_out *o, const uint8_t *xmm_in,
+                       bilin_stats *st) {
+    int bad = 0, pre = bl_over_frame(point, 8u, esp0) || bl_over_frame(grid, 0x28u, esp0), cells = 0, i;
+    for (i = 0; i < 4; ++i) {
+        cells |= bl_over_frame(o->cell[i], 4u, esp0);
+    }
+    if (nat < 0) {
+        if (ok) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original returned\n",
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->raised;
+        }
+    } else if (nat == 0) {
+        ++st->declined;
+        if (!fp_default) {
+            ++st->st7;
+        } else if (!pre && !cells) {
+            rep("  the core declined, but neither the point, the grid nor a cell (%08x %08x %08x %08x) lies over the frame\n",
+                o->cell[0], o->cell[1], o->cell[2], o->cell[3]);
+            bad = 1;
+        } else if (!pre && ok && o->cell[3] != data + 8u * so->r[0]) {
+            rep("  the core declined at the cells, but its last cell 0x%08x is not the original's 0x%08x\n", o->cell[3],
+                data + 8u * so->r[0]);
+            bad = 1;
+        }
+    } else {
+        ++st->compared;
+        if (pre || cells || !fp_default) {
+            rep("  the core ran a case it must decline (%s)\n", !fp_default ? "ST7 in use" : pre ? "point or grid over the frame"
+                                                                                               : "a cell over the frame");
+            bad = 1;
+        }
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            bad |= cmp_u32("EAX", so->r[0], o->eax);
+            bad |= cmp_u32("ECX", so->r[1], o->ecx);
+            bad |= cmp_u32("EDX", so->r[2], o->edx);
+            bad |= cmp_u32("EBX", so->r[3], g_in[3]);
+            bad |= cmp_u32("ESP", so->r[4], esp0 + 8u);
+            bad |= cmp_u32("EBP", so->r[5], g_in[5]);
+            bad |= cmp_u32("ESI", so->r[6], g_in[6]);
+            bad |= cmp_u32("EDI", so->r[7], g_in[7]);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, add_flags(esp0 - 0xcu, 0xcu));
+            for (i = 0; i < 8; ++i) {
+                bad |= cmp_xmm(i, so->xmm[i], i < 6 ? o->xmm[i] : xmm_in + 16 * i);
+            }
+            bad |= cmp_fp(so, sn);
+        }
+    }
+    return bad;
+}
+
+static void bilin_stack(uint32_t esp0, uint32_t point) {
+    stack_prep(esp0, &point, 1u);
+}
+
+static void bilin_case(int it, bilin_stats *st) {
+    cpu_state so, sn;
+    native_bilin_out o;
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), grid, point, data, largest, shift, ncells, i, depth;
+    uint32_t fcw, lo = esp0 - NATIVE_BILIN_BELOW, span;
+    float cs = (float)(1u + rn(8)) * 0.5f, off = (float)(int)rn(64) - 32.0f;
+    int ok, nat, bad = 0, stk_orig, stk_nat, fp_default;
+    DWORD exc_code;
+    uint32_t exc_eip, exc_addr;
+    char head[512];
+
+    kind = r < 750u ? BL_NORMAL : r < 800u ? BL_ODD_POINT : r < 850u ? BL_ODD_GRID : r < 900u ? BL_WRAP : r < 920u ? BL_FAULT
+         : r < 950u ? BL_POINT_FRAME : r < 975u ? BL_GRID_FRAME : BL_CELL_FRAME;
+    ++st->kinds[kind];
+    ++st->cases;
+    ar_reset();
+    largest = kind == BL_CELL_FRAME ? rn(2) : rn(40);
+    for (shift = 0u; (1u << shift) <= largest; ++shift) {
+    }
+    shift += rn(2);
+    ncells = (largest << shift) + largest + 1u;
+    grid = ar_take(0x28u);
+    data = ar_take(8u * ncells + 8u * 80u) + 8u * 40u; /* 40 cells of slack each side (BL_WRAP) */
+    for (i = 0u; i < ncells; ++i) {
+        native_wr32(data + 8u * i, rn(16) != 0u ? bitsf((float)(int)rn(2001) * 0.05f - 50.0f) : bl_odd());
+    }
+    native_wr32(grid, kind == BL_FAULT ? rn(0x1000) & ~3u : data);
+    native_wr32(grid + 8u, shift);
+    native_wr32(grid + 0x10u, rn(4) != 0u ? 0u : rn(9) - 4u);
+    native_wr32(grid + 0x14u, largest);
+    native_wr32(grid + 0x1cu, bitsf(off));
+    native_wr32(grid + 0x20u, bitsf(cs));
+    native_wr32(grid + 0x24u, bitsf(1.0f / cs));
+    point = ar_take(8u);
+    span = largest + 6u;
+    native_wr32(point, bitsf(off + ((float)rn(span) - 2.0f + (float)rn(64) * (1.0f / 64.0f)) * cs));
+    native_wr32(point + 4u, bitsf(off + ((float)rn(span) - 2.0f + (float)rn(64) * (1.0f / 64.0f)) * cs));
+    if (kind == BL_ODD_POINT) {
+        native_wr32(point + 4u * rn(2), bl_odd());
+        if (rn(4) == 0u) native_wr32(point + 4u * rn(2), bl_odd());
+    }
+    if (kind == BL_ODD_GRID) {
+        native_wr32(grid + 0x1cu + 4u * rn(3), bl_odd());
+    }
+    if (kind == BL_WRAP) {
+        native_wr32(grid + 8u, (rnd() & ~31u) | rn(3));
+        native_wr32(grid + 0x10u, rn(5) - 2u);
+        native_wr32(grid + 0x14u, 0xfffffffeu | rn(2));
+        native_wr32(grid + 0x1cu, bitsf(0.0f));
+        native_wr32(grid + 0x20u, bitsf(1.0f));
+        native_wr32(grid + 0x24u, bitsf(1.0f));
+        native_wr32(point, bitsf((float)(int)rn(7) - 3.0f + (float)rn(4) * 0.25f));
+        native_wr32(point + 4u, bitsf((float)(int)rn(7) - 3.0f + (float)rn(4) * 0.25f));
+    }
+    if (kind == BL_CELL_FRAME) {
+        native_wr32(grid, lo - 4u + 4u * rn(10));
+    }
+    if (kind == BL_POINT_FRAME) {
+        point = lo - 4u + 4u * rn(10);
+    }
+    if (kind == BL_GRID_FRAME) {
+        grid = lo - 0x24u + 4u * rn(17);
+    }
+    depth = pick_depth();
+    fcw = rn(4) == 0u ? k_fcw[rn(5)] : k_fcw[0];
+    fp_default = depth < 8u;
+    fp_case_setup((uint16_t)fcw, depth);
+    g_in[0] = rnd();
+    g_in[1] = grid;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = BILIN_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    bilin_stack(esp0, point);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    memcpy(g_snap, g_arena, g_ar_used);
+    memcpy(g_img_snap, NATIVE_GP(TABLE_PAGE), 4096u);
+    data = native_rd32(grid);
+    sprintf(head, "0x103c0230 iteration %d (kind %u): fcw=%04x x87 depth=%u mxcsr=%04x point@0x%08x (%08x, %08x) "
+                  "grid@0x%08x data=0x%08x shift=%08x bias=%08x largest=%08x offset=%08x size=%08x scale=%08x esp0=0x%08x",
+            it, kind, fcw, depth, g_mx_in, point, native_rd32(point), native_rd32(point + 4u), grid, data,
+            native_rd32(grid + 8u), native_rd32(grid + 0x10u), native_rd32(grid + 0x14u), native_rd32(grid + 0x1cu),
+            native_rd32(grid + 0x20u), native_rd32(grid + 0x24u), esp0);
+
+    ok = run_orig();
+    save_state(&so);
+    exc_code = g_exc_code;
+    exc_eip = g_exc_eip;
+    exc_addr = g_exc_addr;
+    stk_orig = stack_above_same(esp0, esp0 + 8u);
+    memcpy(g_res, g_arena, g_ar_used);
+    memcpy(g_img_res, NATIVE_GP(TABLE_PAGE), 4096u);
+
+    memcpy(g_arena, g_snap, g_ar_used);
+    memcpy(NATIVE_GP(TABLE_PAGE), g_img_snap, 4096u);
+    bilin_stack(esp0, point);
+    memset(&o, 0, sizeof o);
+    nat = fp_default ? run_native_bilin(grid, esp0, &o) : 0;
+    save_state(&sn);
+    stk_nat = memcmp(NATIVE_GP(esp0 - STK_LO), g_stk_ready, sizeof g_stk_ready) == 0;
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    bad |= cmp_bytes("case memory (the core writes none)", g_ar, g_snap, g_arena, g_ar_used);
+    bad |= cmp_bytes("image page 0x1173e000 (the core writes none)", TABLE_PAGE, g_img_snap, NATIVE_GP(TABLE_PAGE), 4096u);
+    if (nat == 1 && ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        bad |= cmp_bytes("image page 0x1173e000", TABLE_PAGE, g_img_res, NATIVE_GP(TABLE_PAGE), 4096u);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    if (!ok && nat >= 0) { /* the report names the original's exception */
+        g_exc_code = exc_code;
+        g_exc_eip = exc_eip;
+        g_exc_addr = exc_addr;
+    }
+    bad |= bilin_judge(ok, nat, fp_default, point, grid, data, esp0, &so, &sn, &o, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+    if ((it & 15) == 0 && ok) { /* coverage sample, stepped, not compared */
+        memcpy(g_arena, g_snap, g_ar_used);
+        bilin_stack(esp0, point);
+        run_orig_stepped(BILIN_LO, BILIN_HI, g_cov_bilin);
+        ++st->stepped;
+    }
+    memcpy(g_arena, g_snap, g_ar_used);
+    memcpy(NATIVE_GP(TABLE_PAGE), g_img_snap, 4096u);
+}
+
+/* A recorded call of 0x103c0230 (run_cases has mapped it and set g_in, g_esp0 and the FP state). */
+static void rec_bilin(const native_case_head *h, const char *head, bilin_stats *st) {
+    cpu_state so, sn;
+    native_bilin_out o;
+    uint32_t fcw = (uint32_t)h->fx[0] | (uint32_t)h->fx[1] << 8, top = ((uint32_t)h->fx[3] >> 3) & 7u;
+    uint32_t esp0 = g_esp0, grid = g_in[1], point = native_rd32(esp0 + 4u), data, dead = esp0 - REC_MARGIN;
+    int st7 = (h->fx[4] >> ((top + 7u) & 7u)) & 1, fp_default, ok, nat, bad = 0;
+    DWORD exc_code;
+    uint32_t exc_eip, exc_addr;
+    /* live_native.c native_fp_default */
+    fp_default = (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && !st7;
+    data = bl_over_frame(grid, 0x28u, esp0) ? 0u : native_rd32(grid);
+    ok = run_orig();
+    save_state(&so);
+    exc_code = g_exc_code;
+    exc_eip = g_exc_eip;
+    exc_addr = g_exc_addr;
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = fp_default ? run_native_bilin(grid, esp0, &o) : 0;
+    save_state(&sn);
+    bad |= rec_cmp("memory the core wrote (it writes none)", 0, 0u, 0u, 0);
+    if (nat == 1 && ok) {
+        bad |= rec_cmp("memory", 1, dead, esp0 + 8u, 0);
+    }
+    if (!ok && nat >= 0) {
+        g_exc_code = exc_code;
+        g_exc_eip = exc_eip;
+        g_exc_addr = exc_addr;
+    }
+    bad |= bilin_judge(ok, nat, fp_default, point, grid, data, esp0, &so, &sn, &o, (const uint8_t *)h->xmm, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -3116,6 +3419,7 @@ static int run_cases(const char *path) {
     blend_stats bst;
     frustum_stats fst;
     pairs_stats pst;
+    bilin_stats lst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -3130,6 +3434,7 @@ static int run_cases(const char *path) {
     memset(&bst, 0, sizeof bst);
     memset(&fst, 0, sizeof fst);
     memset(&pst, 0, sizeof pst);
+    memset(&lst, 0, sizeof lst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -3139,7 +3444,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs;
+        int tiles, blend, frus, pairs, bilin;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -3158,17 +3463,19 @@ static int run_cases(const char *path) {
         frus = h.entry == NATIVE_FRUSTUM_RESUME;
         pairs = h.entry == NATIVE_PAIRS_ENTRY || h.entry == NATIVE_PAIRS_RESUME_PUSH || h.entry == NATIVE_PAIRS_RESUME_PAIR ||
                 h.entry == NATIVE_PAIRS_RESUME_KIND8;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs) {
+        bilin = h.entry == NATIVE_BILIN_ENTRY;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
         fst.cases += frus;
         pst.cases += pairs;
+        lst.cases += bilin;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -3189,6 +3496,7 @@ static int run_cases(const char *path) {
             bst.unmapped += blend;
             fst.unmapped += frus;
             pst.unmapped += pairs;
+            lst.unmapped += bilin;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -3207,6 +3515,9 @@ static int run_cases(const char *path) {
         }
         if (pairs) {
             if (delta == 0u) ++pst.own; else ++pst.moved;
+        }
+        if (bilin) {
+            if (delta == 0u) ++lst.own; else ++lst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -3269,6 +3580,8 @@ static int run_cases(const char *path) {
             fst.mismatches += frus;
             pst.image_differs += pairs;
             pst.mismatches += pairs;
+            lst.image_differs += bilin;
+            lst.mismatches += bilin;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -3279,6 +3592,8 @@ static int run_cases(const char *path) {
             rec_frustum(&h, head, &fst);
         } else if (pairs) {
             rec_pairs(&h, head, &pst);
+        } else if (bilin) {
+            rec_bilin(&h, head, &lst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -3333,10 +3648,16 @@ static int run_cases(const char *path) {
            pst.raised, pst.declined, pst.own, pst.moved, pst.unmapped, pst.image_differs, pst.at[0], pst.at[1], pst.at[2],
            pst.at[3], pst.stop[0], pst.stop[1], pst.stop[2], pst.stop[3], pst.stop[4], pst.grows, pst.entries, pst.appended,
            pst.pairs);
+    printf("recorded 0x103c0230: %d cases, %d mismatches, %d compared, %d handed back to the lifted body (%d ST7 in use), "
+           "%d faulted alike, %d at their own addresses, %d moved, %d not mapped\n", lst.cases, lst.mismatches, lst.compared,
+           lst.declined, lst.st7, lst.raised, lst.own, lst.moved, lst.unmapped);
+    printf("RESULT original recorded 103c0230 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d st7=%d\n", lst.cases, lst.mismatches, lst.compared, lst.raised, lst.declined,
+           lst.own, lst.moved, lst.unmapped, lst.image_differs, lst.st7);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
-                   fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0
+                   fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0
                ? 0
                : 1;
 }
@@ -3357,7 +3678,10 @@ int main(int argc, char **argv) {
     static const uint8_t a450_head[6] = {0x83u, 0xecu, 0x10u, 0x53u, 0x55u, 0x56u}; /* sub esp, 0x10; push ebx; push ebp; push esi */
     static const uint8_t segs_head[3] = {0x83u, 0xecu, 0x08u};                       /* sub esp, 8 */
     static const uint8_t ret1[1] = {0xc3u};
+    static const uint8_t bilin_head[7] = {0x83u, 0xecu, 0x0cu, 0x8bu, 0x54u, 0x24u, 0x10u}; /* sub esp, 0xc; mov edx, [esp+0x10] */
+    static const uint8_t one[4] = {0x00u, 0x00u, 0x80u, 0x3fu};                              /* 1.0f at 0x1173e2d0 */
     blend_stats bst;
+    bilin_stats lst;
     frustum_stats fst;
     pairs_stats pst;
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -3398,6 +3722,7 @@ int main(int argc, char **argv) {
     map_fixed(PAIRS_LO, PAIRS_HI, "0x1038a450 and 0x1038a6a0");
     map_fixed(VPUSH_LO, VPUSH_HI, "0x101a2d50");
     map_fixed(SEGS_LO, SEGS_HI, "0x11366550");
+    map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
     map_fixed(PAIRS_RDATA_A, PAIRS_RDATA_A + 0x1000u, "image page 0x11750000");
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
@@ -3413,6 +3738,7 @@ int main(int argc, char **argv) {
     read_image(f, PAIRS_LO, PAIRS_HI - PAIRS_LO);
     read_image(f, VPUSH_LO, VPUSH_HI - VPUSH_LO);
     read_image(f, SEGS_LO, SEGS_HI - SEGS_LO);
+    read_image(f, BILIN_LO, BILIN_HI - BILIN_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
     fclose(f);
@@ -3438,6 +3764,9 @@ int main(int argc, char **argv) {
     expect_bytes(VPUSH_HI - 3u, ret4, 3u);
     expect_bytes(SEGS_LO, segs_head, 3u);
     expect_bytes(SEGS_HI - 1u, ret1, 1u);
+    expect_bytes(BILIN_LO, bilin_head, 7u);
+    expect_bytes(BILIN_HI - 3u, ret4, 3u);
+    expect_bytes(NATIVE_BILIN_ONE, one, 4u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -3508,6 +3837,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         pairs_case(it, &pst);
     }
+    memset(&lst, 0, sizeof lst);
+    for (it = 0; it < iters; ++it) {
+        bilin_case(it, &lst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -3544,12 +3877,23 @@ int main(int argc, char **argv) {
            "declined (kind 14 is a case it must decline: %d), %d faulted alike\n", pst.cases, pst.mismatches, pst.compared,
            pst.at[0], pst.at[1], pst.at[2], pst.at[3], pst.stop[0], pst.stop[1], pst.stop[2], pst.stop[3], pst.stop[4],
            pst.grows, pst.entries, pst.appended, pst.pairs, pst.declined, pst.kinds[14], pst.raised);
+    printf("0x103c0230: %d cases, %d mismatches, %d compared, %d handed to the lifted body (declined: %d with ST7 in use, the "
+           "rest a point, grid or cell over the frame), %d faulted alike (kinds normal/odd point/odd grid/wrapping "
+           "indices/cells unmapped/point over the frame/grid over the frame/cells over the frame %d/%d/%d/%d/%d/%d/%d/%d), "
+           "single-stepped %d cases: %u of %u instructions reached\n", lst.cases, lst.mismatches, lst.compared, lst.declined,
+           lst.st7, lst.raised, lst.kinds[0], lst.kinds[1], lst.kinds[2], lst.kinds[3], lst.kinds[4], lst.kinds[5],
+           lst.kinds[6], lst.kinds[7], lst.stepped, cov_count(g_cov_bilin, sizeof g_cov_bilin), BILIN_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
         for (a = 0u; a < sizeof g_cov_dxt; ++a) {
             if (g_cov_dxt[a]) {
                 fprintf(f, "%08x\n", DXT_ENTRY + a);
+            }
+        }
+        for (a = 0u; a < sizeof g_cov_bilin; ++a) {
+            if (g_cov_bilin[a]) {
+                fprintf(f, "%08x\n", BILIN_LO + a);
             }
         }
         for (a = 0u; a < sizeof g_cov_cells; ++a) {
@@ -3560,7 +3904,7 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
-                   pst.mismatches == 0
+                   pst.mismatches == 0 && lst.mismatches == 0
                ? 0
                : 1;
 }
