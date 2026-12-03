@@ -281,7 +281,10 @@ class MeasureTest(unittest.TestCase):
         """live_ops.NATIVE_RETURNS (build_live.py leaves their fallback's leave alone) and live_main.c's
         g_native_returns (link_init links calls to them) name the same entries, each a NATIVE one."""
         import re  # noqa: PLC0415
-        import live_ops  # noqa: PLC0415
+        try:
+            import live_ops  # noqa: PLC0415
+        except ImportError as error:  # live_ops needs capstone (the CI Python jobs install no packages)
+            self.skipTest(f"live_ops needs capstone: {error}")
         text = (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8")
         m = re.search(r"g_native_returns\[\]\s*=\s*\{([^}]*)\}", text)
         self.assertIsNotNone(m)

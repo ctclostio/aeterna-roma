@@ -19,7 +19,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
 import pace_trace  # noqa: E402
-import worker_profile  # noqa: E402
+
+try:
+    import worker_profile  # noqa: E402
+except ImportError as error:  # it imports profile_live, which needs capstone (the CI Python jobs install no packages)
+    worker_profile = None
+    IMPORT_ERROR = str(error)
+else:
+    IMPORT_ERROR = ""
+NEEDS_WORKER_PROFILE = unittest.skipIf(worker_profile is None, f"worker_profile needs capstone: {IMPORT_ERROR}")
 
 try:
     import capstone
@@ -61,6 +69,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(set(EXPECT), set(worker_profile.CALL_PROBES))
 
 
+@NEEDS_WORKER_PROFILE
 class TextTests(unittest.TestCase):
     def test_overlap(self):
         spans = [(10.0, 20.0), (30.0, 40.0)]
