@@ -253,20 +253,22 @@ layers.
   `0x103c0230` (the terrain grid's bilinear sample,
   `port/native/terrain_sample.h`, the first stand-in that returns; lane
   q-worker: W 53.0-53.1 ms on against 54.1-54.5 off, ticks within the
-  runs' spread). Admitted but
-  off by default (`live.exe --native-on <entry>` runs them), because each
-  gives frames and costs ticks: the pilot `0x1156d710` (the owner's decision
-  of 2026-12-01; frames 10.59 to 13.53 a second, ticks 8.79 to 6.37, lane
-  p-native) and `0x11357e10` (layer blend, `port/native/layer_blend.h`,
-  15.5% of all threads' processor time in the conflict window; frames 11.3
-  to 12.8, ticks 7.8 to 7.1, lane q-native2). Why faster frames cost ticks
+  runs' spread). On by default since 2026-12-02 (the owner's decision),
+  off with `live.exe --native-skip <entry>`; before lane q-worker each
+  gave frames and cost ticks: the pilot `0x1156d710` (frames 10.59 to 13.53
+  a second, ticks 8.79 to 6.37, lane p-native) and `0x11357e10` (layer
+  blend, `port/native/layer_blend.h`, 15.5% of all threads' processor time
+  in the conflict window; frames 11.3 to 12.8, ticks 7.8 to 7.1, lane
+  q-native2). Why faster frames cost ticks
   is now known ("Live execution" above): with `--native-on 1156d710` the
   worker's model tick was also 10-13 ms longer, so R exceeds the frame time.
   Lane q-worker found why: the worker drains queued render tasks (mostly
   `0x11357e10`) inside its parallel-for `0x1012eac0`, and its second walk
   ran more on efficiency cores; with both stand-ins on, W is 49.9 ms on the
-  lane's build against 52.3 at default (one run each), and ticks are 10.116
-  against 10.281 a second, so both stay off. Not started: structure
+  lane's build against 52.3 at default (one run each), ticks are 10.116
+  against 10.281 a second (the original's records: 10.12-10.16), the
+  catch-up cap never reached, and the 388 ticks identical, so the owner
+  switched both on. Not started: structure
   headers at original layout,
   adapters between native and lifted code, upstream x64 libcurl bound at its
   API entries, and engine data above 4 GiB, which lifted code with 32-bit
@@ -325,8 +327,8 @@ layers.
   M4's admission gate with a measured pilot. Where it stands: each part of
   that session is reached by a scripted run of its own (the gameplay record,
   15 of 15 rungs), not yet by one session; M4's gate (`verify_native.py`) and
-  its pilot (`0x1156d710`) are done, the pilot off by default, and six more
-  stand-ins are admitted (five of the seven on by default); the first
+  its pilot (`0x1156d710`) are done, and six more stand-ins are admitted,
+  all seven on by default; the first
   Present rung waits on owner decisions about its remaining lines
   (`docs/live_import_policy.md`, "Windowed"). Of the profile's earlier native
   candidates, `0x11357e10` and `0x11448aa0` are native (lane q-native2) and

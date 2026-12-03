@@ -6420,14 +6420,15 @@ static void link_init(void) {
     printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
 }
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
-/* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
- * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
- * bench, means of 2 exclusive runs each); why faster frames give fewer ticks is not known (lane p-perf's guarded
- * mirrors show the same trade), so the battle's game time keeps the lifted body until it is. 0x11357e10 (lane
- * q-native2, 2026-12-02) shows that trade too: on the same ticks, with the other defaults, 12.81 fps against 11.34 and
- * 11.27 but 7.10 ticks/s against 7.80 and 7.84 (exclusive runs qn2_all_1 against qn2_noblend_1 and qn2_noblend_2, the
- * pair's spread 0.5%), so it stays off by the same rule. */
-static const uint32_t g_native_default_off[] = {0x1156d710u, 0x11357e10u};
+/* Admitted stand-ins that stay off unless --native-on names them; 0 ends the list (C17 has no empty initializer), and
+ * none is off now. 0x1156d710 and 0x11357e10 were off because on the builds before lane q-worker they bought frames
+ * with ticks (main 0258ba9, both on: 9.763 ticks/s, the 300 ms catch-up cap reached at 23 of 226 frames). Lane
+ * q-worker found why (the battle worker drains the pool's render tasks inside its model tick) and shortened that tick;
+ * on its build both on give 10.116 ticks/s with the cap reached at 0 of 223 frames, against 10.281 at the old
+ * defaults (runs int_wk_x_1 and int_wk_def_1, one exclusive run each; the original paces 10.12-10.16 ticks/s in its
+ * records), 21.12 frames a second against 13.08 (window behind at every look, not a timing figure), and the replay's
+ * 388 ticks identical. The owner switched both on, 2026-12-02. */
+static const uint32_t g_native_default_off[] = {0u};
 static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
 static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
