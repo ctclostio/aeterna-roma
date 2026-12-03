@@ -1,0 +1,826 @@
+# frame_profile.py table: 5 run(s), ticks 280-387
+# run fr_t_1: 132 frames in ticks 280-387
+# run fr_p_1: 128 frames in ticks 280-387; profiled (samples.tsv)
+# run fr_t_2: 130 frames in ticks 280-387
+# run fr_p_2: 128 frames in ticks 280-387; profiled (samples.tsv)
+# run fr_p_3: 128 frames in ticks 280-387; profiled (samples.tsv)
+# ms a frame: of the trace's frames (frame, segment, pool, category, function) or of the --import-times window's (732 frames in 59.2 s; wait, bridge)
+frame	frames	646
+frame	wall ms a frame	mean 80.27	n 646, median 80.8, p10 70.0, p90 85.2, min 66.1, max 147.1
+frame	processor ms a frame	mean 69.26	n 646, median 69.9, p10 60.3, p90 73.6, min 50.9, max 129.1
+frame	not running ms a frame	mean 11.01
+frame	ticks a second	10.226
+frame	Presents a second	12.44	of 651 with flags: in front 0, occluded 0, in the background 651
+# segment: label (after X: the main thread's time from probe X to the next probe; a region: its own time without what is nested in it), count a frame, wall ms a frame, processor ms, not running ms (128 frames of fr_p_3)
+segment	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	20.873	19.529	1.344
+segment	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	1.00	17.566	17.112	0.454
+segment	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	3.33	13.170	12.193	0.977
+segment	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	12.352	5.744	6.608
+segment	after join_async	0.83	4.308	3.846	0.462
+segment	after decide	0.83	3.589	3.491	0.097
+segment	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	3.10	2.485	2.314	0.171
+segment	drain_run: vtable 1177de28: vfn 4 1048c920 subobject_dtor_off_0x20_1048c920 calls 1043ddb0 job_range_call_104ab350_on_unit_tables_1043ddb0 [in after join_async]	2.83	1.152	1.092	0.060
+segment	drain_run: vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	4.49	1.083	1.058	0.025
+segment	drain_run: vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	3.16	1.021	0.928	0.093
+segment	lis_scene [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	0.649	0.618	0.032
+segment	drain_run: vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	6.21	0.614	0.582	0.032
+segment	drain_run: vtable 118df5d8: vfn 4 114e0a80 subobject_dtor_off_0x20_114e0a80 calls 1149c720 range_body_call_11540f30_per_0x38_record_1149c720 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	2.50	0.536	0.482	0.053
+segment	after ml_m2c_done	1.00	0.396	0.382	0.014
+segment	drain_run: vtable 118e9bf4: vfn 4 11584120 subobject_dtor_off_0x20_11584120 calls 1156acb0 task_range_body_call_1159f510_stride50_1156acb0 [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	5.44	0.229	0.218	0.011
+segment	lis_uis [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	0.222	0.215	0.007
+segment	drain_run: vtable 118e9be4: vfn 4 11584160 subobject_dtor_off_0x20_11584160 calls 1156b2e0 weather_particle_job_advance_and_frustum_cull_1156b2e0 [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.77	0.191	0.185	0.006
+segment	drain_run: vtable 11781d44: vfn 4 10541bb0 subobject_dtor_off_0x20_10541bb0 calls 10521670 parallel_range_body_query_elems_0x30_10521670 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	9.65	0.130	0.118	0.012
+segment	after ml_m30_done	1.00	0.111	0.101	0.011
+segment	after ml_r354	1.00	0.096	0.088	0.007
+segment	drain_run: vtable 11781d4c: vfn 4 10541bd0 subobject_dtor_off_0x20_10541bd0 calls 105218a0 parallel_range_body_query_elems_0x54_105218a0 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	5.88	0.071	0.070	0.001
+segment	after dispatch	0.83	0.046	0.043	0.003
+segment	drain_run: vtable 11750658: vfn 4 10185a20 subobject_dtor_off_0x20_10185a20 calls 1015e3f0 job_range_refresh_entity_cached_frame_pos_1015e3f0 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.07	0.029	0.028	0.001
+segment	after poll_async	1.20	0.018	0.017	0.001
+segment	drain_run: vtable 11750658: vfn 4 10185a20 subobject_dtor_off_0x20_10185a20 calls 1015e3f0 job_range_refresh_entity_cached_frame_pos_1015e3f0 [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.04	0.017	0.016	0.000
+segment	drain_run: vtable 1177ddd8: vfn 4 1048c860 subobject_dtor_off_0x20_1048c860 calls 1043d6f0 job_range_submit_rec28_subentries_1043d6f0 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	5.93	0.016	0.013	0.003
+segment	after ml_entry	1.00	0.012	0.012	0.000
+segment	after ml_dd7a0	1.00	0.009	0.009	0.001
+segment	after loop_end	1.00	0.009	0.009	0.000
+segment	jwait: from 11458b90 water_surface_view_update_sim_textures_and_scroll_11458b90 (return 11458d02) [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	1.00	0.008	0.001	0.007
+segment	drain_run: vtable 118c0054: vfn 4 11414580 subobject_dtor_off_0x20_11414580 calls 113e1af0 image_rg16_downsample_2x2_box_rows_113e1af0 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.01	0.008	0.008	0.000
+segment	after frame	1.01	0.008	0.008	0.000
+segment	after o_entry	1.00	0.008	0.007	0.001
+segment	after ml_ddcd0_done	1.00	0.007	0.007	0.000
+segment	after o_pumped	1.00	0.007	0.007	0.000
+segment	ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]	1.00	0.005	0.004	0.001
+segment	after o_pre	1.00	0.005	0.005	0.000
+segment	after loop	1.20	0.004	0.004	0.000
+segment	after ml_m30	1.00	0.003	0.002	0.001
+segment	after ml_dd280_done	1.00	0.003	0.003	0.000
+segment	jwait: from 11583800 obj_wait_pending_job_then_update_rect_11583800 (return 11583816) [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	1.00	0.003	0.002	0.000
+segment	after clock_new	1.00	0.002	0.002	0.000
+segment	after ml_m80	1.00	0.002	0.002	-0.000
+segment	after popped	0.93	0.002	0.002	0.000
+segment	after o_frame_done	1.00	0.002	0.002	-0.000
+segment	jwait: from 1030f9e0 battle_scene_tick_step_inline_or_join_worker_1030f9e0 (return 1030fa05) [in join_wait [in after join_async]]	0.83	0.002	0.002	0.000
+segment	after ml_r360_1_done	1.00	0.002	0.002	0.000
+segment	lis_r70 [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	0.001	0.001	0.000
+segment	jwait: from 11458b90 water_surface_view_update_sim_textures_and_scroll_11458b90 (return 11458cc1) [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	1.00	0.001	0.001	0.000
+segment	after dispatched	0.83	0.001	0.001	0.000
+segment	after ml_m80_done	1.00	0.001	0.001	-0.000
+segment	after ml_exit	1.00	0.001	0.001	0.000
+segment	after ml_r360_1	1.00	0.001	0.001	0.000
+segment	after ml_dd7a0_done	1.00	0.001	0.001	-0.000
+segment	after ml_r360_0	1.00	0.001	0.001	0.000
+segment	join_wait [in after join_async]	0.83	0.001	0.001	0.000
+segment	after ml_r360_0_done	1.00	0.001	0.001	0.000
+segment	after clock_old	1.00	0.001	0.001	0.000
+segment	after ml_r3b0	1.00	0.001	0.001	0.000
+segment	after pop	0.83	0.001	0.000	0.000
+segment	after ml_r354_done	1.00	0.000	0.000	-0.000
+segment	after o_pre_done	1.00	0.000	0.000	-0.000
+segment	lis_m24 [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	1.00	0.000	0.000	0.000
+segment	after ml_m20_done	1.00	0.000	0.000	-0.000
+# wait: kind, import, call site, its function, calls a frame, wall ms a frame in the shim, processor ms, blocked ms (wall - processor)
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1041105e	10410e10 thread_pool_parallel_for_jobs_1177de20_10410e10	2.01	2.621	0.007	2.614
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	11395f7e	11395d30 job_pool_parallel_for_range_enqueue_11395d30	11.06	1.579	0.011	1.568
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1040febe	1040fc70 thread_pool_parallel_for_jobs_1177ddd0_1040fc70	2.01	0.659	0.004	0.655
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1041065e	10410410 thread_pool_parallel_for_jobs_1177de30_10410410	1.48	0.437	0.003	0.434
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	11487ece	11487c80 thread_pool_parallel_for_enqueue_jobs_0x38_record_11487c80	1.01	0.374	0.002	0.372
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	10410dde	10410b90 thread_pool_parallel_for_jobs_1177de28_10410b90	0.74	0.292	0.002	0.290
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Map (#14)	com!ID3D11DeviceContext#14	114633f9	114633d0 render_d3d11_context_map	767.30	1.830	1.564	0.267
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1051218e	10511f40 thread_pool_parallel_for_dispatch_chunks_query_elems_0x30_10511f40	2.01	0.232	0.003	0.230
+wait	other import: KERNEL32.dll!ReleaseSemaphore	KERNEL32.dll!ReleaseSemaphore	1138635e	11386330 job_pool_wake_all_workers	678.00	1.116	0.903	0.213
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetVertexBuffers (#18)	com!ID3D11DeviceContext#18	11463262	11463170 render_d3d11_context_set_vertex_buffers	1163.17	0.372	0.164	0.208
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Unmap (#15)	com!ID3D11DeviceContext#15	114793b3	11479390 render_d3d11_resource_unmap_res20_11479390	481.11	1.561	1.374	0.187
+wait	other import: KERNEL32.dll!CreateSemaphoreA	KERNEL32.dll!CreateSemaphoreA	100f12d7	100f12c0 win32_semaphore_ctor	787.12	0.516	0.333	0.183
+wait	other import: KERNEL32.dll!TlsGetValue	KERNEL32.dll!TlsGetValue	112baddc	112badd0 vfs_pack_telemetry_get_thread_slot	720.54	0.249	0.085	0.164
+wait	other import: KERNEL32.dll!TlsGetValue	KERNEL32.dll!TlsGetValue	112badcc	112badc0 core_tls_get_value_12031ad4_112badc0	716.78	0.218	0.075	0.143
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1155486e	11554620 thread_pool_parallel_for_jobs_118e9bf4_11554620	2.39	0.139	0.004	0.135
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	11554d6e	11554b20 thread_pool_parallel_for_jobs_118e9be4_11554b20	2.01	0.134	0.002	0.131
+wait	other import: KERNEL32.dll!GetLastError	KERNEL32.dll!GetLastError	100f12df	100f12c0 win32_semaphore_ctor	787.12	0.202	0.072	0.131
+wait	critical section	KERNEL32.dll!EnterCriticalSection	101865f7	101865d0 thread_pool_drain_job_queue	92.30	0.174	0.045	0.129
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	11395a7e	11395830 job_pool_parallel_for_range_dispatch_wait	1.01	0.124	0.002	0.122
+wait	file I/O	KERNEL32.dll!CloseHandle	100f223d	100f2230 raii_close_handle_if_nonzero_100f2230	96.06	0.199	0.080	0.119
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11365140	113650d0 thread_pool_global_submit_task_or_run_inline_113650d0	3.76	0.109	0.010	0.099
+wait	Direct3D/DXGI call: ID3D11DeviceContext::DrawIndexedInstanced (#20)	com!ID3D11DeviceContext#20	114629c4	11462990 render_d3d11_context_draw_indexed_instanced	543.42	0.164	0.066	0.098
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShaderResources (#8)	com!ID3D11DeviceContext#8	11463d2f	11463ce0 render_d3d11_context_set_ps_shader_resources_11463ce0	453.49	0.235	0.147	0.089
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Unmap (#15)	com!ID3D11DeviceContext#15	11479323	11479300 render_d3d11_resource_unmap_res1c_11479300	266.79	0.111	0.064	0.047
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1051240e	105121c0 thread_pool_parallel_for_dispatch_chunks_query_elems_0x54_105121c0	1.01	0.044	0.001	0.043
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Unmap (#15)	com!ID3D11DeviceContext#15	11479355	11479330 render_d3d11_resource_unmap_res18_subres_11479330	19.40	0.437	0.404	0.033
+wait	critical section	KERNEL32.dll!EnterCriticalSection	10440a1d	10440990 anim_pose_cache_get_or_build_sample_entry_10440990	0.62	0.032	0.004	0.029
+wait	file I/O	KERNEL32.dll!CreateFileW	116aef6f	116aef4c create_file	0.74	0.151	0.123	0.027
+wait	other import: USER32.dll!GetForegroundWindow	USER32.dll!GetForegroundWindow	10102413	101023d0 ui_key_state_check	133.78	0.036	0.012	0.024
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	10186679	101865d0 thread_pool_drain_job_queue	92.30	0.033	0.016	0.017
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetRenderTargets (#33)	com!ID3D11DeviceContext#33	11463675	114635a0 render_d3d11_context_set_render_targets_and_uavs	57.25	0.044	0.027	0.016
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1156fd86	1156fd00 render_queue_push_batch_72_mat34_locked_1156fd00	76.50	0.027	0.011	0.016
+wait	Direct3D/DXGI call: ID3D11DeviceContext::DrawIndexed (#12)	com!ID3D11DeviceContext#12	114627cc	114627a0 render_d3d11_context_draw_indexed	71.65	0.023	0.009	0.014
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1156fe12	1156fd00 render_queue_push_batch_72_mat34_locked_1156fd00	76.50	0.023	0.009	0.014
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShader (#11)	com!ID3D11DeviceContext#11	11464a02	114649d0 render_d3d11_vs_set_shader_cached	54.15	0.035	0.022	0.013
+wait	other import: KERNEL32.dll!SetEvent	KERNEL32.dll!SetEvent	1164932b	11649310 wwise_audio_thread_wake_up	1.75	0.016	0.003	0.012
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetViewports (#44)	com!ID3D11DeviceContext#44	11478cfc	11478bf0 render_d3d11_context_set_viewport_11478bf0	60.27	0.023	0.011	0.011
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShader (#9)	com!ID3D11DeviceContext#9	11463bc2	11463b90 render_d3d11_context_set_pixel_shader	62.45	0.027	0.016	0.011
+wait	kernel object wait	KERNEL32.dll!WaitForSingleObject	1041013e	1040fef0 thread_pool_parallel_for_jobs_1177ddd8_1040fef0	1.01	0.011	0.001	0.010
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetInputLayout (#17)	com!ID3D11DeviceContext#17	11463114	114630f0 render_d3d11_context_set_input_layout	54.15	0.029	0.019	0.009
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11699fa1	11699f8f lock_file	39.84	0.013	0.004	0.009
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11699fb5	11699fa3 unlock_file	39.84	0.011	0.004	0.008
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShaderResources (#8)	com!ID3D11DeviceContext#8	11461c53	11461b90 render_d3d11_context_unbind_all_shader_resources	36.44	0.014	0.007	0.008
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetBlendState (#35)	com!ID3D11DeviceContext#35	11463490	11463460 render_d3d11_context_set_blend_state	41.28	0.015	0.008	0.007
+wait	Direct3D/DXGI call: ID3D11Texture2D::GetDesc (#10)	com!ID3D11Texture2D#10	11474545	11474530 render_d3d11_texture_get_subresource_dims_fmt_11474530	32.02	0.013	0.006	0.007
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetConstantBuffers (#16)	com!ID3D11DeviceContext#16	11463834	114637e0 render_d3d11_context_set_ps_constant_buffers_114637e0	37.71	0.015	0.008	0.007
+wait	Present	com!IDXGISwapChain#8	11475e89	11475d00 render_d3d11_device_present_11475d00	1.00	0.073	0.067	0.006
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetSamplers (#10)	com!ID3D11DeviceContext#10	11463aaa	11463a60 render_d3d11_context_set_ps_samplers_11463a60	35.99	0.016	0.010	0.006
+wait	Direct3D/DXGI call: ID3D11DeviceContext::ClearRenderTargetView (#50)	com!ID3D11DeviceContext#50	1146754d	114674b0 render_d3d11_clear_render_targets_and_depth_stencil	31.92	0.011	0.006	0.005
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetDepthStencilState (#36)	com!ID3D11DeviceContext#36	11463529	114634f0 render_d3d11_context_set_depth_stencil_state	28.12	0.013	0.007	0.005
+wait	sleep	KERNEL32.dll!SleepEx	10123e2f	10123e00 dlmalloc_spin_acquire_lock	22.80	0.010	0.005	0.005
+wait	other import: KERNEL32.dll!InitializeCriticalSection	KERNEL32.dll!InitializeCriticalSection	1014b0ba	1014b090 task_group_sync_ctor	27.75	0.007	0.003	0.005
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Draw (#13)	com!ID3D11DeviceContext#13	114625e8	114625c0 render_d3d11_context_draw	25.40	0.008	0.003	0.004
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetIndexBuffer (#19)	com!ID3D11DeviceContext#19	11463071	11463020 render_d3d11_context_set_index_buffer	15.25	0.009	0.004	0.004
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetState (#43)	com!ID3D11DeviceContext#43	11463f85	11463f60 render_d3d11_context_set_rasterizer_state	22.89	0.011	0.007	0.004
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetPrimitiveTopology (#24)	com!ID3D11DeviceContext#24	11463165	11463140 render_d3d11_context_set_primitive_topology	12.36	0.007	0.003	0.003
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetConstantBuffers (#7)	com!ID3D11DeviceContext#7	11464684	11464684 (no inventory function)	16.36	0.007	0.004	0.003
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShaderResources (#25)	com!ID3D11DeviceContext#25	11464b6b	11464b20 render_d3d11_context_set_vs_shader_resources_11464b20	14.06	0.006	0.004	0.002
+wait	other import: WINMM.dll!timeEndPeriod	WINMM.dll!timeEndPeriod	1011581a	10115810 win32_thunk_timeEndPeriod_10115810	6.01	0.003	0.001	0.002
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1151596c	11515820 render_linear_page_alloc_aligned_pfd0_11515820	8.84	0.003	0.001	0.002
+wait	Direct3D/DXGI call: ID3D11DeviceContext::GetData (#29)	com!ID3D11DeviceContext#29	114722eb	11472290 render_d3d11_query_get_u64_result_wait_optional	7.18	0.005	0.003	0.002
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	11395f88	11395d30 job_pool_parallel_for_range_enqueue_11395d30	11.06	0.004	0.001	0.002
+wait	Direct3D/DXGI call: ID3D11DeviceContext::CopyResource (#47)	com!ID3D11DeviceContext#47	114679bf	11467990 render_d3d11_texture_copy_resource	10.04	0.009	0.007	0.002
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1153af90	1153af80 vector_u32_merge_pending_batches_locked_1153af80	5.03	0.004	0.001	0.002
+wait	critical section	KERNEL32.dll!EnterCriticalSection	10410ebd	10410e10 thread_pool_parallel_for_jobs_1177de20_10410e10	2.01	0.003	0.001	0.002
+wait	pool task wait (0x11386310)	KERNEL32.dll!WaitForSingleObject	1138632b	11386310 job_task_wait_for_completion	3.75	0.005	0.003	0.002
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11395ddd	11395d30 job_pool_parallel_for_range_enqueue_11395d30	11.06	0.003	0.001	0.002
+wait	Direct3D/DXGI call: ID3D11DeviceContext::GetData (#29)	com!ID3D11DeviceContext#29	114722c1	11472290 render_d3d11_query_get_u64_result_wait_optional	7.18	0.012	0.010	0.002
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11395f2e	11395d30 job_pool_parallel_for_range_enqueue_11395d30	11.06	0.003	0.001	0.002
+wait	other import: KERNEL32.dll!GetSystemPowerStatus	KERNEL32.dll!GetSystemPowerStatus	1010198d	10101980 win32_get_power_status	2.52	0.005	0.003	0.002
+wait	critical section	KERNEL32.dll!EnterCriticalSection	115158ba	11515820 render_linear_page_alloc_aligned_pfd0_11515820	8.84	0.003	0.001	0.002
+wait	other import: WINMM.dll!timeBeginPeriod	WINMM.dll!timeBeginPeriod	1011580a	10115800 win32_thunk_timeBeginPeriod_10115800	6.01	0.005	0.003	0.002
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	116ae8b3	116ae892 acrt_lowio_unlock_fh	2.21	0.002	0.000	0.002
+wait	Direct3D/DXGI call: ID3D11DeviceContext::CopySubresourceRegion (#46)	com!ID3D11DeviceContext#46	114684f8	114682f0 render_d3d11_texture_copy_subresource_region_114682f0	7.47	0.003	0.002	0.002
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1151573a	115156a0 render_linear_page_alloc_aligned_pfc0	5.77	0.002	0.001	0.001
+wait	Direct3D/DXGI call: ID3D11DeviceContext::End (#28)	com!ID3D11DeviceContext#28	11470164	11470140 render_d3d11_query_end	7.03	0.005	0.003	0.001
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Begin (#27)	com!ID3D11DeviceContext#27	11465130	11465110 render_d3d11_query_begin	7.03	0.003	0.002	0.001
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	115157ec	115156a0 render_linear_page_alloc_aligned_pfc0	5.77	0.002	0.001	0.001
+wait	Direct3D/DXGI call: ID3D11DeviceContext::ClearDepthStencilView (#53)	com!ID3D11DeviceContext#53	114675a6	114674b0 render_d3d11_clear_render_targets_and_depth_stencil	7.22	0.003	0.002	0.001
+wait	other import: WINMM.dll!timeGetTime	WINMM.dll!timeGetTime	112e2bc2	112e2bb0 core_time_get_elapsed_us	6.01	0.002	0.001	0.001
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1153b0b0	1153af80 vector_u32_merge_pending_batches_locked_1153af80	5.03	0.002	0.001	0.001
+wait	other import: KERNEL32.dll!GetTickCount	KERNEL32.dll!GetTickCount	10ff6b99	10ff6b80 audio_timing_ff6b80	1.74	0.001	0.000	0.001
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSGetViewports (#95)	com!ID3D11DeviceContext#95	11473ab0	11473a80 render_d3d11_device_get_viewport_rect_cached	1.01	0.002	0.001	0.001
+wait	other import: KERNEL32.dll!QueryPerformanceCounter	KERNEL32.dll!QueryPerformanceCounter	103073f6	10307220 battle_scene_begin_tick_decide_run_and_dispatch_job_10307220	4.16	0.001	0.000	0.001
+wait	Direct3D/DXGI call: ID3D11Device::GetDeviceRemovedReason (#39)	com!ID3D11Device#39	11478e83	11478e70 render_d3d11_device_check_removed_status	3.28	0.009	0.008	0.001
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11515aec	115159a0 render_linear_page_alloc_aligned_pff0_115159a0	4.56	0.001	0.000	0.001
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	10411068	10410e10 thread_pool_parallel_for_jobs_1177de20_10410e10	2.01	0.001	0.001	0.001
+wait	other import: KERNEL32.dll!GetLastError	KERNEL32.dll!GetLastError	116a4794	116a4789 acrt_getptd_noexit	4.63	0.001	0.000	0.001
+wait	other import: api-ms-win-core-fibers-l1-1-1.dll!FlsGetValue	api-ms-win-core-fibers-l1-1-1.dll!FlsGetValue	116a8755	116a8723 acrt_FlsGetValue_4	4.63	0.001	0.000	0.001
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11515a3a	115159a0 render_linear_page_alloc_aligned_pff0_115159a0	4.56	0.001	0.001	0.001
+wait	other import: WINMM.dll!timeGetTime	WINMM.dll!timeGetTime	1103d2e7	1103d080 ui_image_cache_get_or_load	2.53	0.001	0.001	0.001
+wait	other import: KERNEL32.dll!SetLastError	KERNEL32.dll!SetLastError	116a4832	116a4789 acrt_getptd_noexit	4.63	0.001	0.000	0.001
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1136515c	113650d0 thread_pool_global_submit_task_or_run_inline_113650d0	3.76	0.001	0.001	0.001
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11019023	11019000 core_thread_sync_primitive	2.67	0.001	0.000	0.001
+wait	critical section	KERNEL32.dll!EnterCriticalSection	104d8bdf	104d8b60 core_thread_mgr_reset_or_rebind_slots_104d8b60	1.01	0.001	0.000	0.001
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11356fad	11356f60 thread_pool_task_base_dtor	3.75	0.001	0.000	0.001
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11356fc3	11356f60 thread_pool_task_base_dtor	3.75	0.001	0.000	0.001
+wait	critical section	KERNEL32.dll!EnterCriticalSection	115546cd	11554620 thread_pool_parallel_for_jobs_118e9bf4_11554620	2.39	0.001	0.000	0.001
+wait	window messages (a shim's time includes the window procedure)	USER32.dll!PeekMessageW	101061ca	101061b0 win32_pump_messages_check_quit	1.00	0.003	0.002	0.001
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7f21	115c6f40 unknown_calls_thunk_fun_100fcc50	3.00	0.001	0.000	0.001
+wait	other import: USER32.dll!IsIconic	USER32.dll!IsIconic	101023c9	101023c0 ui_is_window_minimized	2.75	0.002	0.002	0.000
+wait	other import: KERNEL32.dll!HeapFree	KERNEL32.dll!HeapFree	116a5983	116a5967 FID_conflict_free	2.50	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShaderResources (#25)	com!ID3D11DeviceContext#25	11461bee	11461b90 render_d3d11_context_unbind_all_shader_resources	2.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!HeapAlloc	KERNEL32.dll!HeapAlloc	116a59d9	116a59a1 malloc_base	2.50	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetSamplers (#26)	com!ID3D11DeviceContext#26	114648ed	114648a0 render_d3d11_context_set_vs_samplers_114648a0	2.01	0.001	0.001	0.000
+wait	other import: WINMM.dll!timeGetTime	WINMM.dll!timeGetTime	100d7053	100d7040 app_update_uis_timed	1.01	0.002	0.001	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1041100e	10410e10 thread_pool_parallel_for_jobs_1177de20_10410e10	2.01	0.004	0.004	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11019096	11019000 core_thread_sync_primitive	2.67	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!GetCurrentThreadId	KERNEL32.dll!GetCurrentThreadId	10c76225	10c76200 net_sync_log_suppress_guard_ctor	1.74	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	11554878	11554620 thread_pool_parallel_for_jobs_118e9bf4_11554620	2.39	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1155481e	11554620 thread_pool_parallel_for_jobs_118e9bf4_11554620	2.39	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11363c67	11363c20 thread_pool_task_release	1.74	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	116a24f2	116a24dd acrt_lock	1.48	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	112af9d1	112af9c0 core_global_lock_leave	1.39	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	10512198	10511f40 thread_pool_parallel_for_dispatch_chunks_query_elems_0x30_10511f40	2.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1051213e	10511f40 thread_pool_parallel_for_dispatch_chunks_query_elems_0x30_10511f40	2.01	0.001	0.001	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	112ad7bd	112ad7b0 core_global_lock_enter_reset_slots	1.39	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	10ff7c44	10ff7c30 audio_emitter_manager_update_and_prune	1.74	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	10511fed	10511f40 thread_pool_parallel_for_dispatch_chunks_query_elems_0x30_10511f40	2.01	0.001	0.000	0.000
+wait	other import: WINMM.dll!timeGetTime	WINMM.dll!timeGetTime	100d708a	100d7040 app_update_uis_timed	1.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	1040fec8	1040fc70 thread_pool_parallel_for_jobs_1177ddd0_1040fc70	2.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	11554d78	11554b20 thread_pool_parallel_for_jobs_118e9be4_11554b20	2.01	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1040fd1d	1040fc70 thread_pool_parallel_for_jobs_1177ddd0_1040fc70	2.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1040fe6e	1040fc70 thread_pool_parallel_for_jobs_1177ddd0_1040fc70	2.01	0.001	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11554bcd	11554b20 thread_pool_parallel_for_jobs_118e9be4_11554b20	2.01	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1163223b	11632140 wwise_audio_mgr_render_audio_commit_11632140	1.75	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11554d1e	11554b20 thread_pool_parallel_for_jobs_118e9be4_11554b20	2.01	0.001	0.000	0.000
+wait	other import: USER32.dll!GetActiveWindow	USER32.dll!GetActiveWindow	10102339	10102330 ui_is_window_focused	1.74	0.001	0.001	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11632172	11632140 wwise_audio_mgr_render_audio_commit_11632140	1.75	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	10ff6c58	10ff6b80 audio_timing_ff6b80	1.74	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	11487ed8	11487c80 thread_pool_parallel_for_enqueue_jobs_0x38_record_11487c80	1.01	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!GetTickCount	KERNEL32.dll!GetTickCount	10ff6bca	10ff6b80 audio_timing_ff6b80	1.74	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	10410668	10410410 thread_pool_parallel_for_jobs_1177de30_10410410	1.48	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShader (#9)	com!ID3D11DeviceContext#9	115c7d4f	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11363c7d	11363c20 thread_pool_task_release	1.74	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IDirectInputDevice8W::? (#9)	com!IDirectInputDevice8W#9	1010edf7	1010eda0 input_dinput_poll_keyboard_mouse	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::UpdateSubresource (#48)	com!ID3D11DeviceContext#48	115c8b33	115c8a50 render_buffer_update_range	1.00	0.002	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::HSSetConstantBuffers (#62)	com!ID3D11DeviceContext#62	11467473	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!MultiByteToWideChar	KERNEL32.dll!MultiByteToWideChar	116a8168	116a80f2 acrt_MultiByteToWideChar	1.56	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	116a253a	116a2525 acrt_unlock	1.48	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	116ae7fe	116ae7dd acrt_lowio_lock_fh	1.48	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	104104bd	10410410 thread_pool_parallel_for_jobs_1177de30_10410410	1.48	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IDirectInputDevice8W::? (#7)	com!IDirectInputDevice8W#7	1010eee6	1010eda0 input_dinput_poll_keyboard_mouse	1.00	0.001	0.001	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	1041060e	10410410 thread_pool_parallel_for_jobs_1177de30_10410410	1.48	0.000	0.000	0.000
+wait	other import: USER32.dll!IsWindow	USER32.dll!IsWindow	100ec5ec	100ec5c0 facefx_studio_frame_tick	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::GSSetConstantBuffers (#22)	com!ID3D11DeviceContext#22	11467394	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11487e7e	11487c80 thread_pool_parallel_for_enqueue_jobs_0x38_record_11487c80	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::CSSetConstantBuffers (#71)	com!ID3D11DeviceContext#71	11467495	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::DSSetSamplers (#65)	com!ID3D11DeviceContext#65	1146743b	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetRenderTargets (#33)	com!ID3D11DeviceContext#33	115c7744	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	104652f6	104652f6 (no inventory function)	1.01	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!ReleaseSemaphore	KERNEL32.dll!ReleaseSemaphore	101866b5	101865d0 thread_pool_drain_job_queue	1.07	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetInputLayout (#17)	com!ID3D11DeviceContext#17	11467288	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	11395a88	11395830 job_pool_parallel_for_range_dispatch_wait	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IAGetVertexBuffers (#79)	com!ID3D11DeviceContext#79	115c73f5	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSGetSamplers (#75)	com!ID3D11DeviceContext#75	115c753e	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	10512418	105121c0 thread_pool_parallel_for_dispatch_chunks_query_elems_0x54_105121c0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMGetDepthStencilState (#92)	com!ID3D11DeviceContext#92	115c7848	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!DeleteCriticalSection	KERNEL32.dll!DeleteCriticalSection	10410148	1040fef0 thread_pool_parallel_for_jobs_1177ddd8_1040fef0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetDepthStencilState (#36)	com!ID3D11DeviceContext#36	115c7be5	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSGetConstantBuffers (#72)	com!ID3D11DeviceContext#72	115c745e	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetState (#43)	com!ID3D11DeviceContext#43	11465ac0	11465a50 render_d3d11_context_reset_pipeline_state_11465a50	1.00	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1051226d	105121c0 thread_pool_parallel_for_dispatch_chunks_query_elems_0x54_105121c0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMGetRenderTargets (#89)	com!ID3D11DeviceContext#89	115c74b2	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::HSSetShader (#60)	com!ID3D11DeviceContext#60	114673cb	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetSamplers (#10)	com!ID3D11DeviceContext#10	114672eb	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetViewports (#44)	com!ID3D11DeviceContext#44	115c780f	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetInputLayout (#17)	com!ID3D11DeviceContext#17	115c7e1a	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::GSSetShader (#23)	com!ID3D11DeviceContext#23	11467354	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShaderResources (#8)	com!ID3D11DeviceContext#8	115c7529	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetSamplers (#10)	com!ID3D11DeviceContext#10	115c76d3	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::CSSetShader (#69)	com!ID3D11DeviceContext#69	1146740b	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShader (#11)	com!ID3D11DeviceContext#11	1146729e	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	11487d2d	11487c80 thread_pool_parallel_for_enqueue_jobs_0x38_record_11487c80	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetViewports (#44)	com!ID3D11DeviceContext#44	115c7d94	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetVertexBuffers (#18)	com!ID3D11DeviceContext#18	11465b30	11465a50 render_d3d11_context_reset_pipeline_state_11465a50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetSamplers (#26)	com!ID3D11DeviceContext#26	114672dd	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::DSSetConstantBuffers (#66)	com!ID3D11DeviceContext#66	11467484	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::HSSetSamplers (#61)	com!ID3D11DeviceContext#61	1146742a	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetConstantBuffers (#7)	com!ID3D11DeviceContext#7	115c7470	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSGetConstantBuffers (#77)	com!ID3D11DeviceContext#77	115c7485	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::GSSetSamplers (#32)	com!ID3D11DeviceContext#32	11467373	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	11395a2e	11395830 job_pool_parallel_for_range_dispatch_wait	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetVertexBuffers (#18)	com!ID3D11DeviceContext#18	115c7fe9	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetRenderTargets (#33)	com!ID3D11DeviceContext#33	115c7eac	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7fc7	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMGetBlendState (#91)	com!ID3D11DeviceContext#91	115c7c06	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	105123be	105121c0 thread_pool_parallel_for_dispatch_chunks_query_elems_0x54_105121c0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetRenderTargets (#33)	com!ID3D11DeviceContext#33	115c74c1	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetConstantBuffers (#7)	com!ID3D11DeviceContext#7	11467312	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetBlendState (#35)	com!ID3D11DeviceContext#35	115c7cc7	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSGetState (#94)	com!ID3D11DeviceContext#94	115c7820	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IAGetInputLayout (#78)	com!ID3D11DeviceContext#78	115c7cd8	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7dc4	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::DSSetShader (#64)	com!ID3D11DeviceContext#64	114673eb	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::CSSetSamplers (#70)	com!ID3D11DeviceContext#70	1146744c	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::Draw (#13)	com!ID3D11DeviceContext#13	115c7d72	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7de5	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShader (#11)	com!ID3D11DeviceContext#11	115c7e3c	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetBlendState (#35)	com!ID3D11DeviceContext#35	115c7db3	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShader (#9)	com!ID3D11DeviceContext#9	115c7e5e	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetBlendState (#35)	com!ID3D11DeviceContext#35	11465ad5	11465a50 render_d3d11_context_reset_pipeline_state_11465a50	1.00	0.000	0.000	0.000
+wait	other import: KERNEL32.dll!LeaveCriticalSection	KERNEL32.dll!LeaveCriticalSection	104100ee	1040fef0 thread_pool_parallel_for_jobs_1177ddd8_1040fef0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetVertexBuffers (#18)	com!ID3D11DeviceContext#18	115c742e	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetConstantBuffers (#16)	com!ID3D11DeviceContext#16	11467320	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSGetShader (#74)	com!ID3D11DeviceContext#74	115c7d36	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetDepthStencilState (#36)	com!ID3D11DeviceContext#36	115c7dfc	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetConstantBuffers (#16)	com!ID3D11DeviceContext#16	115c7497	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7fa4	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSGetShaderResources (#73)	com!ID3D11DeviceContext#73	115c74d6	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetInputLayout (#17)	com!ID3D11DeviceContext#17	115c7cea	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.001	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7ed1	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7e0d	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShaderResources (#8)	com!ID3D11DeviceContext#8	115c7f47	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7e2b	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetPrimitiveTopology (#24)	com!ID3D11DeviceContext#24	115c7d68	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7ffc	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetState (#43)	com!ID3D11DeviceContext#43	115c782f	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSGetShader (#76)	com!ID3D11DeviceContext#76	115c7d05	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.001	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSSetState (#43)	com!ID3D11DeviceContext#43	115c7dd4	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetConstantBuffers (#7)	com!ID3D11DeviceContext#7	115c7f93	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	113958dd	11395830 job_pool_parallel_for_range_dispatch_wait	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::RSGetViewports (#95)	com!ID3D11DeviceContext#95	115c7765	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetShader (#9)	com!ID3D11DeviceContext#9	114672bb	11467270 render_d3d11_unbind_all_shader_stages	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::VSSetShader (#11)	com!ID3D11DeviceContext#11	115c7d1b	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetIndexBuffer (#19)	com!ID3D11DeviceContext#19	11465af4	11465a50 render_d3d11_context_reset_pipeline_state_11465a50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::OMSetDepthStencilState (#36)	com!ID3D11DeviceContext#36	11465ae5	11465a50 render_d3d11_context_reset_pipeline_state_11465a50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IASetPrimitiveTopology (#24)	com!ID3D11DeviceContext#24	115c7d7f	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	critical section	KERNEL32.dll!EnterCriticalSection	1040ff9d	1040fef0 thread_pool_parallel_for_jobs_1177ddd8_1040fef0	1.01	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetSamplers (#10)	com!ID3D11DeviceContext#10	115c7efd	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7e6f	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: IUnknown::Release (#2)	com!IUnknown#2	115c7e4d	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::IAGetPrimitiveTopology (#83)	com!ID3D11DeviceContext#83	115c7d60	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+wait	Direct3D/DXGI call: ID3D11DeviceContext::PSSetConstantBuffers (#16)	com!ID3D11DeviceContext#16	115c7fb6	115c6f40 unknown_calls_thunk_fun_100fcc50	1.00	0.000	0.000	0.000
+# wait_kind: kind, wall ms a frame in the shims, processor ms, blocked ms
+wait_kind	kernel object wait	6.645	0.041	6.604
+wait_kind	Direct3D/DXGI calls	5.129	4.032	1.097
+wait_kind	other imports	2.510	1.557	0.953
+wait_kind	critical section	0.387	0.086	0.301
+wait_kind	file I/O	0.467	0.313	0.154
+wait_kind	Present	0.073	0.067	0.006
+wait_kind	sleep	0.010	0.005	0.005
+wait_kind	pool task wait (0x11386310)	0.005	0.003	0.002
+wait_kind	window messages (a shim's time includes the window procedure)	0.006	0.004	0.001
+# bridge: method, calls a frame (all threads), main ms a frame, others ms a frame, main processor ms a frame (its sites summed)
+bridge	ID3D11DeviceContext::Unmap (#15)	767.30	2.109	0.000	1.842
+bridge	ID3D11DeviceContext::Map (#14)	767.30	1.830	0.000	1.564
+bridge	ID3D11DeviceContext::IASetVertexBuffers (#18)	1166.17	0.373	0.000	0.165
+bridge	ID3D11DeviceContext::PSSetShaderResources (#8)	491.93	0.251	0.000	0.154
+bridge	ID3D11DeviceContext::DrawIndexedInstanced (#20)	543.42	0.164	0.000	0.066
+bridge	IDXGISwapChain::Present (#8)	1.00	0.073	0.000	0.067
+bridge	ID3D11DeviceContext::OMSetRenderTargets (#33)	60.25	0.045	0.000	0.028
+bridge	ID3D11DeviceContext::VSSetShader (#11)	57.15	0.036	0.000	0.023
+bridge	ID3D11DeviceContext::IASetInputLayout (#17)	57.15	0.030	0.000	0.020
+bridge	ID3D11DeviceContext::PSSetShader (#9)	65.45	0.029	0.000	0.017
+bridge	ID3D11DeviceContext::DrawIndexed (#12)	71.65	0.023	0.000	0.009
+bridge	ID3D11DeviceContext::RSSetViewports (#44)	62.27	0.023	0.000	0.012
+bridge	ID3D11DeviceContext::PSSetSamplers (#10)	38.99	0.018	0.000	0.011
+bridge	ID3D11DeviceContext::GetData (#29)	14.36	0.017	0.000	0.013
+bridge	ID3D11DeviceContext::OMSetBlendState (#35)	44.28	0.016	0.000	0.009
+bridge	ID3D11DeviceContext::PSSetConstantBuffers (#16)	40.71	0.016	0.000	0.009
+bridge	ID3D11DeviceContext::OMSetDepthStencilState (#36)	31.12	0.014	0.000	0.008
+bridge	ID3D11Texture2D::GetDesc (#10)	32.02	0.013	0.000	0.006
+bridge	ID3D11DeviceContext::RSSetState (#43)	25.89	0.012	0.000	0.007
+bridge	ID3D11DeviceContext::ClearRenderTargetView (#50)	31.92	0.011	0.000	0.006
+bridge	ID3D11Device::GetDeviceRemovedReason (#39)	3.28	0.009	0.000	0.008
+bridge	ID3D11DeviceContext::IASetIndexBuffer (#19)	16.25	0.009	0.000	0.005
+bridge	ID3D11DeviceContext::CopyResource (#47)	10.04	0.009	0.000	0.007
+bridge	ID3D11DeviceContext::Draw (#13)	26.40	0.008	0.000	0.004
+bridge	ID3D11DeviceContext::VSSetConstantBuffers (#7)	19.36	0.008	0.000	0.004
+bridge	ID3D11DeviceContext::VSSetShaderResources (#25)	16.07	0.007	0.000	0.004
+bridge	ID3D11DeviceContext::IASetPrimitiveTopology (#24)	14.36	0.007	0.000	0.004
+bridge	ID3D11DeviceContext::End (#28)	7.03	0.005	0.000	0.003
+bridge	ID3D11DeviceContext::ClearDepthStencilView (#53)	7.22	0.003	0.000	0.002
+bridge	ID3D11DeviceContext::CopySubresourceRegion (#46)	7.47	0.003	0.000	0.002
+bridge	ID3D11DeviceContext::Begin (#27)	7.03	0.003	0.000	0.002
+bridge	ID3D11DeviceContext::RSGetViewports (#95)	2.01	0.002	0.000	0.001
+bridge	ID3D11DeviceContext::VSSetSamplers (#26)	3.01	0.002	0.000	0.001
+bridge	ID3D11DeviceContext::UpdateSubresource (#48)	1.00	0.002	0.000	0.001
+bridge	ID3D11DeviceContext::IAGetVertexBuffers (#79)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::OMGetRenderTargets (#89)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::PSGetSamplers (#75)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::VSGetConstantBuffers (#72)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::GSSetConstantBuffers (#22)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::RSGetState (#94)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::OMGetBlendState (#91)	1.00	0.001	0.000	0.001
+bridge	ID3D11DeviceContext::HSSetConstantBuffers (#62)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::CSSetConstantBuffers (#71)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::IAGetInputLayout (#78)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::DSSetSamplers (#65)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::VSGetShader (#76)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::GSSetSamplers (#32)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::PSGetShader (#74)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::HSSetSamplers (#61)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::CSSetSamplers (#70)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::OMGetDepthStencilState (#92)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::CSSetShader (#69)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::DSSetConstantBuffers (#66)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::PSGetConstantBuffers (#77)	1.00	0.001	0.000	0.000
+bridge	ID3D11DeviceContext::GSSetShader (#23)	1.00	0.000	0.000	0.000
+bridge	ID3D11DeviceContext::DSSetShader (#64)	1.00	0.000	0.000	0.000
+bridge	ID3D11DeviceContext::HSSetShader (#60)	1.00	0.000	0.000	0.000
+bridge	ID3D11DeviceContext::PSGetShaderResources (#73)	1.00	0.000	0.000	0.000
+bridge	ID3D11DeviceContext::IAGetPrimitiveTopology (#83)	1.00	0.000	0.000	0.000
+bridge_line	fr_t_1: window:                       from frame 116, 11.324 s, 143 frames, 12.63 fps
+bridge_line	fr_t_1: window instructions:          main thread 5135949303 (453.5 M/s), all threads 15946874652 (1408.2 M/s)
+bridge_line	fr_t_1: window d3d11 bridge copies:   Map fills 2574 (359746816 bytes), Unmap whole 42779 (1502039936 bytes), Unmap written pages 66070 (839265664 bytes)
+bridge_line	fr_t_1: window d3d11 bridge Unmap:    GetWriteWatch 116.9 ms, copies 110.1 ms, the host's Unmap 7.3 ms (all threads)
+bridge_line	fr_t_1: window d3d11 bridge guard:    1130 regions opened by a write fault (5.5 ms in the handler), 1130 closed (8.9 ms), 0 import calls opened regions, 18596257792 bytes of open regions listed
+bridge_line	fr_t_1: window import sites:          328 (import, call site) pairs of the main thread, 0 calls not kept; calls, ms in the shim, of it the thread's processor ms (time-stamp counter 3190206286 Hz)
+bridge_line	fr_p_1: window:                       from frame 117, 12.617 s, 156 frames, 12.36 fps
+bridge_line	fr_p_1: window instructions:          main thread 5625934459 (445.9 M/s), all threads 17325489309 (1373.2 M/s)
+bridge_line	fr_p_1: window d3d11 bridge copies:   Map fills 2826 (394966784 bytes), Unmap whole 46688 (1713809712 bytes), Unmap written pages 73575 (985812864 bytes)
+bridge_line	fr_p_1: window d3d11 bridge Unmap:    GetWriteWatch 158.3 ms, copies 140.4 ms, the host's Unmap 9.8 ms (all threads)
+bridge_line	fr_p_1: window d3d11 bridge guard:    1456 regions opened by a write fault (7.6 ms in the handler), 1457 closed (10.5 ms), 0 import calls opened regions, 20974063616 bytes of open regions listed
+bridge_line	fr_p_1: window import sites:          328 (import, call site) pairs of the main thread, 0 calls not kept; calls, ms in the shim, of it the thread's processor ms (time-stamp counter 3190048242 Hz)
+bridge_line	fr_t_2: window:                       from frame 116, 11.885 s, 148 frames, 12.45 fps
+bridge_line	fr_t_2: window instructions:          main thread 5376614766 (452.4 M/s), all threads 16534920231 (1391.3 M/s)
+bridge_line	fr_t_2: window d3d11 bridge copies:   Map fills 2682 (374841088 bytes), Unmap whole 44369 (1581365888 bytes), Unmap written pages 69287 (902691072 bytes)
+bridge_line	fr_t_2: window d3d11 bridge Unmap:    GetWriteWatch 115.5 ms, copies 115.5 ms, the host's Unmap 7.9 ms (all threads)
+bridge_line	fr_t_2: window d3d11 bridge guard:    1270 regions opened by a write fault (6.5 ms in the handler), 1271 closed (9.3 ms), 0 import calls opened regions, 19579047936 bytes of open regions listed
+bridge_line	fr_t_2: window import sites:          328 (import, call site) pairs of the main thread, 0 calls not kept; calls, ms in the shim, of it the thread's processor ms (time-stamp counter 3190261753 Hz)
+bridge_line	fr_p_2: window:                       from frame 116, 11.500 s, 140 frames, 12.17 fps
+bridge_line	fr_p_2: window instructions:          main thread 5072591330 (441.1 M/s), all threads 15875009672 (1380.4 M/s)
+bridge_line	fr_p_2: window d3d11 bridge copies:   Map fills 2538 (354715392 bytes), Unmap whole 41936 (1491105328 bytes), Unmap written pages 65221 (835542656 bytes)
+bridge_line	fr_p_2: window d3d11 bridge Unmap:    GetWriteWatch 142.5 ms, copies 118.1 ms, the host's Unmap 8.5 ms (all threads)
+bridge_line	fr_p_2: window d3d11 bridge guard:    1146 regions opened by a write fault (6.8 ms in the handler), 1146 closed (9.0 ms), 0 import calls opened regions, 18420785152 bytes of open regions listed
+bridge_line	fr_p_2: window import sites:          328 (import, call site) pairs of the main thread, 0 calls not kept; calls, ms in the shim, of it the thread's processor ms (time-stamp counter 3190778552 Hz)
+bridge_line	fr_p_3: window:                       from frame 116, 11.870 s, 145 frames, 12.22 fps
+bridge_line	fr_p_3: window instructions:          main thread 5109760248 (430.5 M/s), all threads 16320118849 (1375.0 M/s)
+bridge_line	fr_p_3: window d3d11 bridge copies:   Map fills 2628 (367293952 bytes), Unmap whole 43431 (1550785792 bytes), Unmap written pages 67573 (876512384 bytes)
+bridge_line	fr_p_3: window d3d11 bridge Unmap:    GetWriteWatch 142.8 ms, copies 118.9 ms, the host's Unmap 8.5 ms (all threads)
+bridge_line	fr_p_3: window d3d11 bridge guard:    1228 regions opened by a write fault (6.3 ms in the handler), 1229 closed (9.3 ms), 0 import calls opened regions, 19133472768 bytes of open regions listed
+bridge_line	fr_p_3: window import sites:          328 (import, call site) pairs of the main thread, 0 calls not kept; calls, ms in the shim, of it the thread's processor ms (time-stamp counter 3190693682 Hz)
+# pool: role (main; worker: inside its model tick; pool: another pool thread), job, runs a frame, wall ms a frame, processor ms a frame
+pool	pool	vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32	106.82	236.481	233.616
+pool	pool	vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update	103.55	86.498	85.103
+pool	pool	vtable 11765bcc: vfn 4 102f82f0 (no inventory function) calls 1030fbd0 (no inventory function)	0.82	47.725	46.138
+pool	pool	vtable 1177de28: vfn 4 1048c920 subobject_dtor_off_0x20_1048c920 calls 1043ddb0 job_range_call_104ab350_on_unit_tables_1043ddb0	39.96	24.766	24.463
+pool	pool	vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44	73.64	20.062	19.851
+pool	pool	vtable 11750658: vfn 4 10185a20 subobject_dtor_off_0x20_10185a20 calls 1015e3f0 job_range_refresh_entity_cached_frame_pos_1015e3f0	44.37	19.371	19.230
+pool	pool	vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890	42.93	19.277	18.742
+pool	pool	vtable 118bf9c8: vfn 4 114145f0 (no inventory function)	2.00	18.277	17.589
+pool	main	vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32	9.18	10.533	9.773
+pool	pool	vtable 118df5d8: vfn 4 114e0a80 subobject_dtor_off_0x20_114e0a80 calls 1149c720 range_body_call_11540f30_per_0x38_record_1149c720	32.80	9.610	9.393
+pool	pool	vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640	104.17	9.248	8.995
+pool	pool	vtable 118c0054: vfn 4 11414580 subobject_dtor_off_0x20_11414580 calls 113e1af0 image_rg16_downsample_2x2_box_rows_113e1af0	15.99	5.125	5.106
+pool	main	vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update	6.45	4.130	3.757
+pool	pool	vtable 118e9bf4: vfn 4 11584120 subobject_dtor_off_0x20_11584120 calls 1156acb0 task_range_body_call_1159f510_stride50_1156acb0	67.00	3.904	3.778
+pool	pool	vtable 118e7a40: vfn 4 11584190 (no inventory function)	1.00	3.103	0.385
+pool	pool	vtable 118e9bfc: vfn 4 115840e0 subobject_dtor_off_0x20_115840e0 calls 11568db0 task_range_body_call_115711b0_stride38_11568db0	1.00	2.614	2.580
+pool	pool	vtable 118e9be4: vfn 4 11584160 subobject_dtor_off_0x20_11584160 calls 1156b2e0 weather_particle_job_advance_and_frustum_cull_1156b2e0	8.22	1.986	1.960
+pool	main	vtable 1177de28: vfn 4 1048c920 subobject_dtor_off_0x20_1048c920 calls 1043ddb0 job_range_call_104ab350_on_unit_tables_1043ddb0	2.70	1.134	1.045
+pool	pool	vtable 11781d44: vfn 4 10541bb0 subobject_dtor_off_0x20_10541bb0 calls 10521670 parallel_range_body_query_elems_0x30_10521670	100.23	1.077	1.017
+pool	main	vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890	3.30	1.070	0.976
+pool	main	vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44	6.35	0.967	0.925
+pool	worker	vtable 11750658: vfn 4 10185a20 subobject_dtor_off_0x20_10185a20 calls 1015e3f0 job_range_refresh_entity_cached_frame_pos_1015e3f0	2.35	0.936	0.920
+pool	pool	vtable 11781d4c: vfn 4 10541bd0 subobject_dtor_off_0x20_10541bd0 calls 105218a0 parallel_range_body_query_elems_0x54_105218a0	44.37	0.642	0.620
+pool	main	vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640	5.83	0.628	0.586
+pool	main	vtable 118df5d8: vfn 4 114e0a80 subobject_dtor_off_0x20_114e0a80 calls 1149c720 range_body_call_11540f30_per_0x38_record_1149c720	2.20	0.561	0.507
+pool	main	vtable 118e9bf4: vfn 4 11584120 subobject_dtor_off_0x20_11584120 calls 1156acb0 task_range_body_call_1159f510_stride50_1156acb0	5.33	0.239	0.231
+pool	pool	vtable 1177ddd8: vfn 4 1048c860 subobject_dtor_off_0x20_1048c860 calls 1043d6f0 job_range_submit_rec28_subentries_1043d6f0	56.90	0.205	0.172
+pool	main	vtable 118e9be4: vfn 4 11584160 subobject_dtor_off_0x20_11584160 calls 1156b2e0 weather_particle_job_advance_and_frustum_cull_1156b2e0	0.77	0.186	0.177
+pool	main	vtable 11781d44: vfn 4 10541bb0 subobject_dtor_off_0x20_10541bb0 calls 10521670 parallel_range_body_query_elems_0x30_10521670	9.74	0.137	0.124
+pool	main	vtable 11781d4c: vfn 4 10541bd0 subobject_dtor_off_0x20_10541bd0 calls 105218a0 parallel_range_body_query_elems_0x54_105218a0	5.63	0.075	0.070
+pool	main	vtable 11750658: vfn 4 10185a20 subobject_dtor_off_0x20_10185a20 calls 1015e3f0 job_range_refresh_entity_cached_frame_pos_1015e3f0	0.05	0.019	0.018
+pool	main	vtable 1177ddd8: vfn 4 1048c860 subobject_dtor_off_0x20_1048c860 calls 1043d6f0 job_range_submit_rec28_subentries_1043d6f0	6.10	0.015	0.014
+pool	main	vtable 118c0054: vfn 4 11414580 subobject_dtor_off_0x20_11414580 calls 113e1af0 image_rg16_downsample_2x2_box_rows_113e1af0	0.01	0.009	0.009
+pool	worker	vtable 118e9be4: vfn 4 11584160 subobject_dtor_off_0x20_11584160 calls 1156b2e0 weather_particle_job_advance_and_frustum_cull_1156b2e0	0.00	0.001	0.001
+pool	worker	vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44	0.00	0.001	0.001
+pool	worker	vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640	0.01	0.000	0.000
+pool	worker	vtable 11781d44: vfn 4 10541bb0 subobject_dtor_off_0x20_10541bb0 calls 10521670 parallel_range_body_query_elems_0x30_10521670	0.03	0.000	0.000
+pool	worker	vtable 118e9bf4: vfn 4 11584120 subobject_dtor_off_0x20_11584120 calls 1156acb0 task_range_body_call_1159f510_stride50_1156acb0	0.01	0.000	0.000
+# site: SITE_PROBES' call, role, calls a frame, wall ms a frame, processor ms a frame (386 frames of the runs whose build has them)
+site	blend_rows	pool	2.00	19.516	18.764
+site	tile_acc	main	1.00	17.636	17.111
+# submit: role, caller, its function, submits a frame
+submit	main	1145584e	114557d0 job_slot_restart_task_vtbl_118bf9c8_and_submit_114557d0	2.00
+submit	main	115b9d9b	115b9ce0 render_node_update_async_task_118e7a40_or_inline_115b9ce0	1.00
+submit	main	103073a5	10307220 battle_scene_begin_tick_decide_run_and_dispatch_job_10307220	0.82
+# waited: the main thread's waits in 0x11386310: caller, its function, the task at the wait's start, the thread that ran it, its job, waits a frame, wall ms a frame, processor ms a frame
+waited	11583816	11583800 obj_wait_pending_job_then_update_rect_11583800	done before the wait	pool	vtable 118e7a40: vfn 4 11584190 (no inventory function)	1.00	0.003	0.002
+waited	1030fa05	1030f9e0 battle_scene_tick_step_inline_or_join_worker_1030f9e0	done before the wait	pool	vtable 11765bcc: vfn 4 102f82f0 (no inventory function) calls 1030fbd0 (no inventory function)	0.82	0.002	0.002
+waited	11458cc1	11458b90 water_surface_view_update_sim_textures_and_scroll_11458b90	done before the wait	pool	vtable 118bf9c8: vfn 4 114145f0 (no inventory function)	1.00	0.001	0.001
+waited	11458d02	11458b90 water_surface_view_update_sim_textures_and_scroll_11458b90	running on pool at the wait	pool	vtable 118bf9c8: vfn 4 114145f0 (no inventory function)	0.00	0.001	0.000
+waited	11458d02	11458b90 water_surface_view_update_sim_textures_and_scroll_11458b90	done before the wait	pool	vtable 118bf9c8: vfn 4 114145f0 (no inventory function)	1.00	0.001	0.001
+# category, function: the main thread's processor time in 384 frames of the profiled runs, ms a frame (category: ms, share of the main thread's sampled time)
+category	lifted code, hot list (/O2)	42.386	60.95
+category	used before a wait it was found blocked in (where is not seen)	5.947	8.55
+category	runtime helpers in lifted.dll	5.137	7.39
+category	transfers: dispatch loop (run, find_fn, guest_call)	5.112	7.35
+category	lifted code, cold (/Od)	3.987	5.73
+category	Direct3D 11 bridge	3.336	4.80
+category	import shims	1.837	2.64
+category	transfers: linked calls (live_link_call, live_link_icall)	1.805	2.60
+# function: entry, ms a frame, own, helpers, runner (R lines below it), before a wait, the form that ran, its source, its inventory function
+function	11357e10	13.399	10.820	2.579	0.000	0.000	lifted code, hot list (/O2)	live_hot_129.c	11357e10 layer_blend_rows_to_packed_u32
+function	1156d710	10.672	10.634	0.038	0.000	0.000	lifted code, hot list (/O2)	live_hot_170.c	1156d710 render_tile_readback_ring_accumulate_1156d710
+function	116bd8d0	1.961	1.662	0.253	0.045	0.000	lifted code, hot list (/O2)	live_hot_193.c	116bd8d0 crt_memmove_generic
+function	104e5ec0	1.017	0.945	0.072	0.000	0.000	lifted code, hot list (/O2)	live_hot_58.c	104e5ec0 audio_emitter_master_4e5ec0
+function	11448aa0	0.996	0.936	0.061	0.000	0.000	lifted code, hot list (/O2)	live_hot_144.c	11448aa0 render_multi_frustum_classify_swept_bounds_11448aa0
+function	11450ea0	0.974	0.785	0.189	0.000	0.000	lifted code, hot list (/O2)	live_hot_146.c	11450ea0 unknown_calls_abs
+function	113e1550	0.748	0.678	0.070	0.000	0.000	lifted code, hot list (/O2)	live_hot_137.c	113e1550 unknown_calls_concat44
+function	1138ecf0	0.586	0.301	0.285	0.000	0.000	lifted code, hot list (/O2)	live_hot_135.c	1138ecf0 render_cull_obb_or_offset_aabb_with_shadow_baker_1138ecf0
+function	114b3860	0.576	0.499	0.077	0.000	0.000	lifted code, hot list (/O2)	live_hot_158.c	114b3860 unknown_calls_round
+function	1147c6a0	0.559	0.559	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_151.c	1147c6a0 crt_opaque_helper_no_xref
+function	11481d90	0.509	0.509	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_153.c	11481d90 crt_opaque_helper_no_xref
+function	104ab350	0.508	0.508	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_54.c	104ab350 unit_record_array_insert_heading
+function	1043de30	0.422	0.384	0.038	0.000	0.000	lifted code, hot list (/O2)	live_hot_45.c	1043de30 battle_unit_dist_field_update
+function	1159f510	0.420	0.420	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_177.c	1159f510 math_round_heavy_compute
+function	114802e0	0.419	0.419	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_152.c	114802e0 crt_opaque_helper_no_xref
+function	11484e20	0.404	0.328	0.076	0.000	0.000	lifted code, hot list (/O2)	live_hot_154.c	11484e20 unknown_calls_concat31
+function	10465900	0.390	0.358	0.032	0.000	0.000	lifted code, hot list (/O2)	live_hot_49.c	10465900 anim_unit_state_id_resolve_update
+function	113f8520	0.329	0.217	0.112	0.000	0.000	lifted code, hot list (/O2)	live_hot_138.c	113f8520 render_view_cull_obb_with_swept_and_baker_frusta_113f8520
+function	114f88a0	0.318	0.285	0.033	0.000	0.000	lifted code, hot list (/O2)	live_hot_165.c	114f88a0 render_collect_active_element_7c_pairs_114f88a0
+function	11464310	0.310	0.310	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_150.c	11464310 render_d3d11_build_shader_resource_bind_list
+function	114c90b0	0.283	0.283	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_160.c	114c90b0 (no inventory function)
+function	11464040	0.269	0.269	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_149.c	11464040 render_d3d11_shader_update_and_collect_cbuffers
+function	11416540	0.236	0.236	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_141.c	11416540 obj_tailcall_member_10_8_vfn78_11416540
+function	100ef2c0	0.236	0.236	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_01.c	100ef2c0 ca_string_construct_from_range
+function	11456d10	0.234	0.234	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_147.c	11456d10 frustum_classify_aabb
+function	1135df70	0.229	0.229	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_131.c	1135df70 math_sqrt_heavy_compute
+function	11458040	0.220	0.191	0.029	0.000	0.000	lifted code, hot list (/O2)	live_hot_148.c	11458040 vector_u32_merge_pending_batches_11458040
+function	1138fce0	0.212	0.174	0.037	0.000	0.000	lifted code, hot list (/O2)	live_hot_136.c	1138fce0 render_cull_aabb_vs_view_frustums_1138fce0
+function	1149c090	0.208	0.184	0.024	0.000	0.000	lifted code, hot list (/O2)	live_hot_156.c	1149c090 math_atan2_heavy_compute
+function	114633d0	0.203	0.203	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_149.c	114633d0 render_d3d11_context_map
+function	114e4cb0	0.190	0.190	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_161.c	114e4cb0 render_texture_get_slot_resource_or_default_114e4cb0
+function	11463170	0.185	0.185	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_149.c	11463170 render_d3d11_context_set_vertex_buffers
+function	114dcad0	0.184	0.184	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_160.c	114dcad0 slot54_dispatch_on_kind_0x218_114dcad0
+function	11385f50	0.180	0.180	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_135.c	11385f50 math_sqrt_heavy_compute
+function	11568910	0.170	0.094	0.076	0.000	0.000	lifted code, hot list (/O2)	live_hot_169.c	11568910 render_texture_param_set_texture_or_placeholder
+function	1153cc40	0.164	0.134	0.030	0.000	0.000	lifted code, hot list (/O2)	live_hot_167.c	1153cc40 shared_ptr_vec1c_swap_remove_flagged_children_1153cc40
+function	1168baca	0.159	0.159	0.000	0.000	0.000	lifted code, cold (/Od)	batch_f210.c	1168baca write_stored_string_tchar
+function	114f66e0	0.159	0.159	0.000	0.000	0.000	lifted code, hot list (/O2)	live_hot_164.c	114f66e0 render_shader_select_fallback_variant_index_114f66e0
+function	115326f0	0.156	0.078	0.079	0.000	0.000	lifted code, hot list (/O2)	live_hot_167.c	115326f0 render_material_bind_textures_by_pass_mode_115326f0
+function	102947b0	0.156	0.111	0.046	0.000	0.000	lifted code, cold (/Od)	batch_f021.c	102947b0 obj_flag_328_gate_check_102947b0
+# item: category, item, ms a frame
+item	lifted code, hot list (/O2)	lifted 11357e10 (live_hot_129.c)	10.820
+item	lifted code, hot list (/O2)	lifted 1156d710 (live_hot_170.c)	10.634
+item	used before a wait it was found blocked in (where is not seen)	NtWaitForMultipleObjects <- sh_WaitForSingleObject	5.532
+item	transfers: dispatch loop (run, find_fn, guest_call)	run	4.686
+item	lifted code, hot list (/O2)	lifted 116bd8d0 (live_hot_193.c)	1.662
+item	Direct3D 11 bridge	b11_guard_list	1.298
+item	Direct3D 11 bridge	m_ID3D11DeviceContext_Map	1.205
+item	transfers: linked calls (live_link_call, live_link_icall)	live_link_icall (live_rt.obj)	1.099
+item	lifted code, hot list (/O2)	lifted 104e5ec0 (live_hot_58.c)	0.945
+item	lifted code, hot list (/O2)	lifted 11448aa0 (live_hot_144.c)	0.936
+item	lifted code, hot list (/O2)	lifted 11450ea0 (live_hot_146.c)	0.785
+item	transfers: linked calls (live_link_call, live_link_icall)	live_link_call (live_rt.obj)	0.706
+item	lifted code, hot list (/O2)	lifted 113e1550 (live_hot_137.c)	0.678
+item	import shims	sh_CreateSemaphoreA	0.663
+item	import shims	sh_ReleaseSemaphore	0.637
+item	runtime helpers in lifted.dll	ls_0f5bc0_x (batch.obj)+4f	0.576
+item	lifted code, hot list (/O2)	lifted 1147c6a0 (live_hot_151.c)	0.559
+item	lifted code, hot list (/O2)	lifted 11481d90 (live_hot_153.c)	0.509
+item	lifted code, hot list (/O2)	lifted 104ab350 (live_hot_54.c)	0.508
+item	runtime helpers in lifted.dll	ls_0f5bc0_x (batch.obj)	0.504
+item	lifted code, hot list (/O2)	lifted 114b3860 (live_hot_158.c)	0.499
+item	transfers: dispatch loop (run, find_fn, guest_call)	find_fn	0.426
+item	Direct3D 11 bridge	m_ID3D11DeviceContext_Unmap	0.422
+item	lifted code, hot list (/O2)	lifted 1159f510 (live_hot_177.c)	0.420
+item	lifted code, hot list (/O2)	lifted 114802e0 (live_hot_152.c)	0.419
+item	used before a wait it was found blocked in (where is not seen)	NtWaitForAlertByThreadId <- cs_enter	0.415
+item	runtime helpers in lifted.dll	lift_r32 (live_rt.obj)	0.397
+item	lifted code, hot list (/O2)	lifted 1043de30 (live_hot_45.c)	0.384
+item	lifted code, hot list (/O2)	lifted 10465900 (live_hot_49.c)	0.358
+item	lifted code, hot list (/O2)	lifted 11484e20 (live_hot_154.c)	0.328
+item	lifted code, hot list (/O2)	lifted 11464310 (live_hot_150.c)	0.310
+item	lifted code, hot list (/O2)	lifted 1138ecf0 (live_hot_135.c)	0.301
+item	lifted code, hot list (/O2)	lifted 114f88a0 (live_hot_165.c)	0.285
+item	lifted code, hot list (/O2)	lifted 114c90b0 (live_hot_160.c)	0.283
+item	lifted code, hot list (/O2)	lifted 11464040 (live_hot_149.c)	0.269
+item	lifted code, hot list (/O2)	lifted 11416540 (live_hot_141.c)	0.236
+item	lifted code, hot list (/O2)	lifted 100ef2c0 (live_hot_01.c)	0.236
+item	lifted code, hot list (/O2)	lifted 11456d10 (live_hot_147.c)	0.234
+item	lifted code, hot list (/O2)	lifted 1135df70 (live_hot_131.c)	0.229
+item	runtime helpers in lifted.dll	ls_0f5bc0_x (batch.obj)+59	0.229
+# segfn: the samples by the segment their look fell in (segment table's labels): segment, category or lifted function, ms a frame (at least 0.2)
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	transfers: dispatch loop (run, find_fn, guest_call)	3.055
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	Direct3D 11 bridge	1.588
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11450ea0 unknown_calls_abs	1.502
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	transfers: linked calls (live_link_call, live_link_icall)	1.358
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 116bd8d0 crt_memmove_generic	0.769
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	runtime helpers in lifted.dll	0.548
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11464040 render_d3d11_shader_update_and_collect_cbuffers	0.475
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	used before a wait it was found blocked in (where is not seen)	0.474
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11464310 render_d3d11_build_shader_resource_bind_list	0.465
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 113f8d70 crt_opaque_helper_no_xref	0.436
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11385f50 math_sqrt_heavy_compute	0.418
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 114802e0 crt_opaque_helper_no_xref	0.401
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11484e20 unknown_calls_concat31	0.380
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1147c6a0 crt_opaque_helper_no_xref	0.357
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1157b780 vtblcheck_bool_small	0.342
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11479390 render_d3d11_resource_unmap_res20_11479390	0.323
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1149c090 math_atan2_heavy_compute	0.251
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11458040 vector_u32_merge_pending_batches_11458040	0.250
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 114f66e0 render_shader_select_fallback_variant_index_114f66e0	0.246
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11484510 crt_opaque_helper_no_xref	0.243
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11481d90 crt_opaque_helper_no_xref	0.241
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, cold (/Od): 1153a2b0 render_mesh_select_id_with_vcall144_1153a2b0	0.241
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 114e4cb0 render_texture_get_slot_resource_or_default_114e4cb0	0.241
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11453b90 render_shadow_pass_bind_targets_and_shader_constants_11453b90	0.238
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1168cad5 unknown_calls_concat44	0.237
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11416540 obj_tailcall_member_10_8_vfn78_11416540	0.232
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, cold (/Od): 114f6920 render_shader_dispatch_by_mode_0x44_114f6920	0.232
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1159f510 math_round_heavy_compute	0.229
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, cold (/Od): 11576310 render_shader_program_bind_stages	0.229
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11461b90 render_d3d11_context_unbind_all_shader_resources	0.228
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11453000 render_set_shader_constants_from_param_block_11453000	0.226
+segfn	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11364570 euler_angles_to_direction_vec3	0.223
+segfn	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 11357e10 layer_blend_rows_to_packed_u32	13.442
+segfn	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	runtime helpers in lifted.dll	3.261
+segfn	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 1156d710 render_tile_readback_ring_accumulate_1156d710	0.419
+segfn	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	used before a wait it was found blocked in (where is not seen)	0.220
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	used before a wait it was found blocked in (where is not seen)	3.709
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	import shims	1.675
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	Direct3D 11 bridge	0.969
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	transfers: dispatch loop (run, find_fn, guest_call)	0.622
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	runtime helpers in lifted.dll	0.580
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11481d90 crt_opaque_helper_no_xref	0.355
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11540f30 unknown_calls_round	0.322
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 113e1550 unknown_calls_concat44	0.267
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 100d9e40 facefx_ctrl_record_array_push	0.242
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, cold (/Od): 1141d0e0 getter_off_0x71690_1141d0e0	0.234
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 11357e10 layer_blend_rows_to_packed_u32	0.224
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, cold (/Od): 10410410 thread_pool_parallel_for_jobs_1177de30_10410410	0.218
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	transfers: linked calls (live_link_call, live_link_icall)	0.217
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 100fcc50 core_heap_free	0.205
+segfn	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1026c890 interp_buffer2_sample_pos_heading_1026c890	0.201
+segfn	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 1156d710 render_tile_readback_ring_accumulate_1156d710	9.353
+segfn	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	transfers: dispatch loop (run, find_fn, guest_call)	0.471
+segfn	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, cold (/Od): 11576670 unknown_calls_concat13	0.227
+segfn	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 1021f1e0 obj_get_vec3_at_0x14_1021f1e0	0.226
+segfn	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	transfers: dispatch loop (run, find_fn, guest_call)	0.748
+segfn	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	used before a wait it was found blocked in (where is not seen)	0.579
+segfn	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 11448aa0 render_multi_frustum_classify_swept_bounds_11448aa0	0.486
+segfn	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	transfers: linked calls (live_link_call, live_link_icall)	0.223
+segfn	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 1043de30 battle_unit_dist_field_update	0.206
+segfn	after join_async	lifted code, hot list (/O2): 104ab350 unit_record_array_insert_heading	0.723
+segfn	after join_async	runtime helpers in lifted.dll	0.242
+segfn	after join_async	lifted code, cold (/Od): 10d99eb0 land_unit_stat_0x48_plus_mod_rounded_10d99eb0	0.226
+segfn	after decide	lifted code, hot list (/O2): 1156d710 render_tile_readback_ring_accumulate_1156d710	0.546
+segfn	after decide	lifted code, hot list (/O2): 104e5ec0 audio_emitter_master_4e5ec0	0.326
+segfn	after decide	lifted code, cold (/Od): 113fd020 unknown_calls_round	0.233
+segfn	drain_run: vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, cold (/Od): 114192c0 type_guid_0aba1458_static_get_114192c0	0.396
+segfn	drain_run: vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 10465900 anim_unit_state_id_resolve_update	0.292
+segfn	lis_scene [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 1156d710 render_tile_readback_ring_accumulate_1156d710	0.417
+segfn	lis_scene [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	lifted code, hot list (/O2): 100f1800 ca_string_ctor_cstr	0.241
+segfn	after ml_m2c_done	lifted code, cold (/Od): 1168baca write_stored_string_tchar	0.242
+segfn	after ml_m2c_done	lifted code, hot list (/O2): 103a8430 core_critsec_spincount_mgr_init	0.235
+segfn	after ml_m2c_done	import shims	0.227
+segfn	drain_run: vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	lifted code, hot list (/O2): 113e1550 unknown_calls_concat44	0.354
+segfn	drain_run: vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	Direct3D 11 bridge	0.213
+segfn	drain_run: vtable 1177de28: vfn 4 1048c920 subobject_dtor_off_0x20_1048c920 calls 1043ddb0 job_range_call_104ab350_on_unit_tables_1043ddb0 [in after join_async]	runtime helpers in lifted.dll	0.244
+segfn	drain_run: vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	transfers: dispatch loop (run, find_fn, guest_call)	0.207
+segfn	outside the traced segments	transfers: dispatch loop (run, find_fn, guest_call)	0.222
+segfn	drain_run: vtable 118df5d8: vfn 4 114e0a80 subobject_dtor_off_0x20_114e0a80 calls 1149c720 range_body_call_11540f30_per_0x38_record_1149c720 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	used before a wait it was found blocked in (where is not seen)	0.207
+# segcheck: a segment's processor ms a frame from the trace's cycle counts and from the samples whose look fell in it (sampling's own placement; at least 0.5 either way)
+segcheck	lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	19.529	19.263
+segcheck	tile_acc [in lis_r34c [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	17.112	10.278
+segcheck	drain_run: vtable 118a2238: vfn 4 11364fa0 subobject_dtor_off_0x20_11364fa0 calls 11357e10 layer_blend_rows_to_packed_u32 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	12.193	17.454
+segcheck	lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	5.744	11.934
+segcheck	after join_async	3.846	2.139
+segcheck	after decide	3.491	1.666
+segcheck	drain_run: vtable 1177de20: vfn 4 1048c940 subobject_dtor_off_0x20_1048c940 calls 1043de30 battle_unit_dist_field_update [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	2.314	2.712
+segcheck	drain_run: vtable 1177de28: vfn 4 1048c920 subobject_dtor_off_0x20_1048c920 calls 1043ddb0 job_range_call_104ab350_on_unit_tables_1043ddb0 [in after join_async]	1.092	0.476
+segcheck	drain_run: vtable 118c004c: vfn 4 11414540 subobject_dtor_off_0x20_11414540 calls 113e1550 unknown_calls_concat44 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	1.058	0.639
+segcheck	drain_run: vtable 1177de30: vfn 4 1048c8c0 subobject_dtor_off_0x20_1048c8c0 calls 1043d890 job_range_call_104894c0_on_unit_table_1043d890 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.928	1.152
+segcheck	lis_scene [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]	0.618	0.776
+segcheck	drain_run: vtable 1177ddd0: vfn 4 1048c840 subobject_dtor_off_0x20_1048c840 calls 1043d640 job_range_call_104758c0_on_item_sublists_1043d640 [in lis_views [in ml_lis: vtable 1173dbc0: vfn 4 100d6e30 (no inventory function) [in after ml_r360_1_done]]]	0.582	0.436
+segcheck	after ml_m2c_done	0.382	0.705
+thread	fr_t_1: host thread 25608, guest thread 1169b4e1: 1922 instructions (0.0 M/s), ended before the report
+thread	fr_t_1: host thread 26204, guest thread 1169b4e1: 324614888 instructions (28.7 M/s), ended before the report
+thread	fr_t_1: host thread 31672, guest thread 1169b4e1: 2308777259 instructions (203.9 M/s), ended before the report
+thread	fr_t_1: host thread 31368, guest thread 1169b4e1: 262891403 instructions (23.2 M/s), ended before the report
+thread	fr_t_1: host thread 12556, guest thread 1169b4e1: 167422531 instructions (14.8 M/s), ended before the report
+thread	fr_t_1: host thread 2868, guest thread 1169b4e1: 196316575 instructions (17.3 M/s), ended before the report
+thread	fr_t_1: host thread 6732, guest thread 11637800: 2540 instructions (0.0 M/s), ended before the report
+thread	fr_t_1: host thread 31560, guest thread 1167c9e0: 2247206 instructions (0.2 M/s), ended before the report
+thread	fr_t_1: host thread 27304, guest thread 1169b4e1: 220781722 instructions (19.5 M/s), ended before the report
+thread	fr_t_1: host thread 32092, guest thread 1169b4e1: 171837493 instructions (15.2 M/s), ended before the report
+thread	fr_t_1: host thread 29112, guest thread 1169b4e1: 185625788 instructions (16.4 M/s), ended before the report
+thread	fr_t_1: host thread 5112, guest thread 1169b4e1: 315482289 instructions (27.9 M/s), ended before the report
+thread	fr_t_1: host thread 28964, guest thread 1169b4e1: 184659967 instructions (16.3 M/s), ended before the report
+thread	fr_t_1: host thread 25932, guest thread 1169b4e1: 164762801 instructions (14.5 M/s), ended before the report
+thread	fr_t_1: host thread 6804, guest thread 11649160: 3542504381 instructions (312.8 M/s), ended before the report
+thread	fr_t_1: host thread 26312, guest thread 1169b4e1: 179530994 instructions (15.9 M/s), ended before the report
+thread	fr_t_1: host thread 7992, guest thread 1169b4e1: 684151101 instructions (60.4 M/s), ended before the report
+thread	fr_t_1: host thread 31088, guest thread 1169b4e1: 224493419 instructions (19.8 M/s), ended before the report
+thread	fr_t_1: host thread 9316, guest thread 1169b4e1: 277260566 instructions (24.5 M/s), ended before the report
+thread	fr_t_1: host thread 29348, guest thread 1169b4e1: 169762191 instructions (15.0 M/s), ended before the report
+thread	fr_t_1: host thread 12868, guest thread 1169b4e1: 163376996 instructions (14.4 M/s), ended before the report
+thread	fr_t_1: host thread 28996, guest thread 1169b4e1: 177270438 instructions (15.7 M/s), ended before the report
+thread	fr_t_1: host thread 24480, guest thread 1169b4e1: 171279909 instructions (15.1 M/s), ended before the report
+thread	fr_t_1: host thread 31980, guest thread 1169b4e1: 170340185 instructions (15.0 M/s), ended before the report
+thread	fr_t_1: host thread 7416, guest thread 1169b4e1: 184839630 instructions (16.3 M/s), ended before the report
+thread	fr_t_1: host thread 15388, guest thread 1169b4e1: 168422563 instructions (14.9 M/s), ended before the report
+thread	fr_t_1: host thread 32208, guest thread 1169b4e1: 192268592 instructions (17.0 M/s), ended before the report
+thread	fr_p_1: host thread 20688, guest thread 1169b4e1: 1566 instructions (0.0 M/s), ended before the report
+thread	fr_p_1: host thread 24828, guest thread 1169b4e1: 206169516 instructions (16.3 M/s), ended before the report
+thread	fr_p_1: host thread 27016, guest thread 1169b4e1: 191208866 instructions (15.2 M/s), ended before the report
+thread	fr_p_1: host thread 15392, guest thread 1169b4e1: 202054661 instructions (16.0 M/s), ended before the report
+thread	fr_p_1: host thread 27860, guest thread 1169b4e1: 189710744 instructions (15.0 M/s), ended before the report
+thread	fr_p_1: host thread 17804, guest thread 1169b4e1: 2269754551 instructions (179.9 M/s), ended before the report
+thread	fr_p_1: host thread 12368, guest thread 1167c9e0: 2501737 instructions (0.2 M/s), ended before the report
+thread	fr_p_1: host thread 28504, guest thread 1169b4e1: 308554182 instructions (24.5 M/s), ended before the report
+thread	fr_p_1: host thread 27584, guest thread 1169b4e1: 191162706 instructions (15.2 M/s), ended before the report
+thread	fr_p_1: host thread 29356, guest thread 1169b4e1: 199788305 instructions (15.8 M/s), ended before the report
+thread	fr_p_1: host thread 25692, guest thread 1169b4e1: 192594877 instructions (15.3 M/s), ended before the report
+thread	fr_p_1: host thread 5348, guest thread 1169b4e1: 319708371 instructions (25.3 M/s), ended before the report
+thread	fr_p_1: host thread 5708, guest thread 1169b4e1: 190970714 instructions (15.1 M/s), ended before the report
+thread	fr_p_1: host thread 24292, guest thread 1169b4e1: 196596967 instructions (15.6 M/s), ended before the report
+thread	fr_p_1: host thread 27736, guest thread 1169b4e1: 214816264 instructions (17.0 M/s), ended before the report
+thread	fr_p_1: host thread 27160, guest thread 1169b4e1: 203172365 instructions (16.1 M/s), ended before the report
+thread	fr_p_1: host thread 28476, guest thread 1169b4e1: 188332143 instructions (14.9 M/s), ended before the report
+thread	fr_p_1: host thread 664, guest thread 1169b4e1: 371311917 instructions (29.4 M/s), ended before the report
+thread	fr_p_1: host thread 14372, guest thread 11637800: 2440 instructions (0.0 M/s), ended before the report
+thread	fr_p_1: host thread 31520, guest thread 1169b4e1: 185821466 instructions (14.7 M/s), ended before the report
+thread	fr_p_1: host thread 31960, guest thread 1169b4e1: 186726162 instructions (14.8 M/s), ended before the report
+thread	fr_p_1: host thread 29692, guest thread 1169b4e1: 247165750 instructions (19.6 M/s), ended before the report
+thread	fr_p_1: host thread 24392, guest thread 1169b4e1: 767319463 instructions (60.8 M/s), ended before the report
+thread	fr_p_1: host thread 4700, guest thread 1169b4e1: 274727499 instructions (21.8 M/s), ended before the report
+thread	fr_p_1: host thread 30420, guest thread 1169b4e1: 184189716 instructions (14.6 M/s), ended before the report
+thread	fr_p_1: host thread 2624, guest thread 1169b4e1: 204706478 instructions (16.2 M/s), ended before the report
+thread	fr_p_1: host thread 25172, guest thread 11649160: 4010485424 instructions (317.9 M/s), ended before the report
+thread	fr_t_2: host thread 32684, guest thread 1169b4e1: 1922 instructions (0.0 M/s), ended before the report
+thread	fr_t_2: host thread 24964, guest thread 11649160: 3754484033 instructions (315.9 M/s), ended before the report
+thread	fr_t_2: host thread 32544, guest thread 1169b4e1: 180890922 instructions (15.2 M/s), ended before the report
+thread	fr_t_2: host thread 5056, guest thread 1169b4e1: 202326356 instructions (17.0 M/s), ended before the report
+thread	fr_t_2: host thread 29504, guest thread 1169b4e1: 593835948 instructions (50.0 M/s), ended before the report
+thread	fr_t_2: host thread 27224, guest thread 1169b4e1: 208775419 instructions (17.6 M/s), ended before the report
+thread	fr_t_2: host thread 24520, guest thread 1169b4e1: 176173604 instructions (14.8 M/s), ended before the report
+thread	fr_t_2: host thread 32644, guest thread 1167c9e0: 2420687 instructions (0.2 M/s), ended before the report
+thread	fr_t_2: host thread 24024, guest thread 1169b4e1: 196284717 instructions (16.5 M/s), ended before the report
+thread	fr_t_2: host thread 23348, guest thread 1169b4e1: 171088575 instructions (14.4 M/s), ended before the report
+thread	fr_t_2: host thread 3468, guest thread 11637800: 2515 instructions (0.0 M/s), ended before the report
+thread	fr_t_2: host thread 15920, guest thread 1169b4e1: 192896731 instructions (16.2 M/s), ended before the report
+thread	fr_t_2: host thread 22424, guest thread 1169b4e1: 268153856 instructions (22.6 M/s), ended before the report
+thread	fr_t_2: host thread 26152, guest thread 1169b4e1: 186020882 instructions (15.7 M/s), ended before the report
+thread	fr_t_2: host thread 27904, guest thread 1169b4e1: 182217385 instructions (15.3 M/s), ended before the report
+thread	fr_t_2: host thread 6184, guest thread 1169b4e1: 2240582785 instructions (188.5 M/s), ended before the report
+thread	fr_t_2: host thread 27268, guest thread 1169b4e1: 170311655 instructions (14.3 M/s), ended before the report
+thread	fr_t_2: host thread 18388, guest thread 1169b4e1: 194163128 instructions (16.3 M/s), ended before the report
+thread	fr_t_2: host thread 20656, guest thread 1169b4e1: 181921301 instructions (15.3 M/s), ended before the report
+thread	fr_t_2: host thread 11444, guest thread 1169b4e1: 494123152 instructions (41.6 M/s), ended before the report
+thread	fr_t_2: host thread 15964, guest thread 1169b4e1: 162316613 instructions (13.7 M/s), ended before the report
+thread	fr_t_2: host thread 32380, guest thread 1169b4e1: 277051255 instructions (23.3 M/s), ended before the report
+thread	fr_t_2: host thread 11812, guest thread 1169b4e1: 348314212 instructions (29.3 M/s), ended before the report
+thread	fr_t_2: host thread 31256, guest thread 1169b4e1: 193465646 instructions (16.3 M/s), ended before the report
+thread	fr_t_2: host thread 17124, guest thread 1169b4e1: 182005183 instructions (15.3 M/s), ended before the report
+thread	fr_t_2: host thread 25476, guest thread 1169b4e1: 173478780 instructions (14.6 M/s), ended before the report
+thread	fr_t_2: host thread 29116, guest thread 1169b4e1: 224998203 instructions (18.9 M/s), ended before the report
+thread	fr_p_2: host thread 30016, guest thread 1169b4e1: 1566 instructions (0.0 M/s), ended before the report
+thread	fr_p_2: host thread 16672, guest thread 11649160: 3611748027 instructions (314.1 M/s), ended before the report
+thread	fr_p_2: host thread 27612, guest thread 1169b4e1: 191839069 instructions (16.7 M/s), ended before the report
+thread	fr_p_2: host thread 19740, guest thread 1169b4e1: 179051836 instructions (15.6 M/s), ended before the report
+thread	fr_p_2: host thread 18716, guest thread 1167c9e0: 2280076 instructions (0.2 M/s), ended before the report
+thread	fr_p_2: host thread 22864, guest thread 1169b4e1: 188661973 instructions (16.4 M/s), ended before the report
+thread	fr_p_2: host thread 17560, guest thread 1169b4e1: 172874276 instructions (15.0 M/s), ended before the report
+thread	fr_p_2: host thread 29144, guest thread 1169b4e1: 174313493 instructions (15.2 M/s), ended before the report
+thread	fr_p_2: host thread 2864, guest thread 1169b4e1: 175539461 instructions (15.3 M/s), ended before the report
+thread	fr_p_2: host thread 22408, guest thread 1169b4e1: 711782368 instructions (61.9 M/s), ended before the report
+thread	fr_p_2: host thread 23764, guest thread 1169b4e1: 2133853054 instructions (185.6 M/s), ended before the report
+thread	fr_p_2: host thread 11204, guest thread 1169b4e1: 156220335 instructions (13.6 M/s), ended before the report
+thread	fr_p_2: host thread 15376, guest thread 1169b4e1: 168792616 instructions (14.7 M/s), ended before the report
+thread	fr_p_2: host thread 18036, guest thread 1169b4e1: 173984717 instructions (15.1 M/s), ended before the report
+thread	fr_p_2: host thread 19012, guest thread 1169b4e1: 220940459 instructions (19.2 M/s), ended before the report
+thread	fr_p_2: host thread 11372, guest thread 1169b4e1: 234480558 instructions (20.4 M/s), ended before the report
+thread	fr_p_2: host thread 32368, guest thread 1169b4e1: 193294389 instructions (16.8 M/s), ended before the report
+thread	fr_p_2: host thread 21480, guest thread 11637800: 2520 instructions (0.0 M/s), ended before the report
+thread	fr_p_2: host thread 28184, guest thread 1169b4e1: 290183574 instructions (25.2 M/s), ended before the report
+thread	fr_p_2: host thread 18492, guest thread 1169b4e1: 295453172 instructions (25.7 M/s), ended before the report
+thread	fr_p_2: host thread 14236, guest thread 1169b4e1: 180541475 instructions (15.7 M/s), ended before the report
+thread	fr_p_2: host thread 25860, guest thread 1169b4e1: 431186180 instructions (37.5 M/s), ended before the report
+thread	fr_p_2: host thread 21772, guest thread 1169b4e1: 175605853 instructions (15.3 M/s), ended before the report
+thread	fr_p_2: host thread 18296, guest thread 1169b4e1: 190835430 instructions (16.6 M/s), ended before the report
+thread	fr_p_2: host thread 28340, guest thread 1169b4e1: 183993035 instructions (16.0 M/s), ended before the report
+thread	fr_p_2: host thread 30692, guest thread 1169b4e1: 176977169 instructions (15.4 M/s), ended before the report
+thread	fr_p_2: host thread 15864, guest thread 1169b4e1: 187981661 instructions (16.3 M/s), ended before the report
+thread	fr_p_3: host thread 23008, guest thread 1169b4e1: 1566 instructions (0.0 M/s), ended before the report
+thread	fr_p_3: host thread 30380, guest thread 1169b4e1: 177539891 instructions (15.0 M/s), ended before the report
+thread	fr_p_3: host thread 708, guest thread 1169b4e1: 196529399 instructions (16.6 M/s), ended before the report
+thread	fr_p_3: host thread 27364, guest thread 1169b4e1: 177986729 instructions (15.0 M/s), ended before the report
+thread	fr_p_3: host thread 30232, guest thread 1169b4e1: 170512773 instructions (14.4 M/s), ended before the report
+thread	fr_p_3: host thread 31392, guest thread 1169b4e1: 194432929 instructions (16.4 M/s), ended before the report
+thread	fr_p_3: host thread 23080, guest thread 1169b4e1: 242854340 instructions (20.5 M/s), ended before the report
+thread	fr_p_3: host thread 21532, guest thread 1169b4e1: 723600065 instructions (61.0 M/s), ended before the report
+thread	fr_p_3: host thread 27856, guest thread 1169b4e1: 177650679 instructions (15.0 M/s), ended before the report
+thread	fr_p_3: host thread 32376, guest thread 1169b4e1: 2150010030 instructions (181.1 M/s), ended before the report
+thread	fr_p_3: host thread 13004, guest thread 1169b4e1: 197986782 instructions (16.7 M/s), ended before the report
+thread	fr_p_3: host thread 14584, guest thread 1169b4e1: 268044925 instructions (22.6 M/s), ended before the report
+thread	fr_p_3: host thread 28348, guest thread 11637800: 2580 instructions (0.0 M/s), ended before the report
+thread	fr_p_3: host thread 20216, guest thread 1169b4e1: 191721528 instructions (16.2 M/s), ended before the report
+thread	fr_p_3: host thread 23760, guest thread 1169b4e1: 450920811 instructions (38.0 M/s), ended before the report
+thread	fr_p_3: host thread 3564, guest thread 1169b4e1: 174791941 instructions (14.7 M/s), ended before the report
+thread	fr_p_3: host thread 31528, guest thread 1169b4e1: 286909837 instructions (24.2 M/s), ended before the report
+thread	fr_p_3: host thread 27748, guest thread 1169b4e1: 211041058 instructions (17.8 M/s), ended before the report
+thread	fr_p_3: host thread 30668, guest thread 1169b4e1: 183641121 instructions (15.5 M/s), ended before the report
+thread	fr_p_3: host thread 16660, guest thread 1167c9e0: 2404310 instructions (0.2 M/s), ended before the report
+thread	fr_p_3: host thread 7288, guest thread 1169b4e1: 197791190 instructions (16.7 M/s), ended before the report
+thread	fr_p_3: host thread 29208, guest thread 1169b4e1: 196974429 instructions (16.6 M/s), ended before the report
+thread	fr_p_3: host thread 28392, guest thread 1169b4e1: 281978323 instructions (23.8 M/s), ended before the report
+thread	fr_p_3: host thread 7668, guest thread 1169b4e1: 207717862 instructions (17.5 M/s), ended before the report
+thread	fr_p_3: host thread 30724, guest thread 1169b4e1: 199508686 instructions (16.8 M/s), ended before the report
+thread	fr_p_3: host thread 26848, guest thread 1169b4e1: 198601782 instructions (16.7 M/s), ended before the report
+thread	fr_p_3: host thread 27736, guest thread 11649160: 3749203035 instructions (315.9 M/s), ended before the report
+# rank: the frame's 80.27 ms (mean) ranked: rank, ms a frame, share of the frame, item, calls a frame, source, the fix it implies (FIXES)
+rank	1	17.524	21.83	processor: lifted code, hot list (/O2): 1156d710 render_tile_readback_ring_accumulate_1156d710	0.00	the trace's processor ms of each segment, split as its samples split	native: the admitted stand-in port/native/tile_feedback.h, off by default (--native-on 1156d710); alone it puts the frame into the band that loses ticks (measured.json: 17.4-17.7 fps, 8.2-8.4 ticks/s), so together with 11357e10's
+rank	2	9.498	11.83	processor: lifted code, hot list (/O2): 11357e10 layer_blend_rows_to_packed_u32	0.00	the trace's processor ms of each segment, split as its samples split	native: the admitted stand-in port/native/layer_blend.h, off by default (--native-on 11357e10); the main thread drains about 9 of its row jobs a frame from the pool's queue and the pool threads run the other ~107, so on it also shortens the work ahead of the main thread's joins
+rank	3	4.748	5.92	processor: transfers: dispatch loop (run, find_fn, guest_call): run	0.00	the trace's processor ms of each segment, split as its samples split	runner: transfers through run() (most in the render frame 0x1140b350): linked calls on the main thread's render paths, as lane q-worker's linked build gave the worker
+rank	4	3.757	4.68	processor: used before a wait it was found blocked in (where is not seen): NtWaitForMultipleObjects <- sh_WaitForSingleObject	0.00	the trace's processor ms of each segment, split as its samples split	none to act on: processor time between a look and the wait it was found in, which sampling cannot place
+rank	5	2.614	3.26	wait: kernel object wait at 10410e10 thread_pool_parallel_for_jobs_1177de20_10410e10	2.01	import sites (blocked = wall - processor in the shim)	engine design: a parallel for's join, most of them under 0x100d7090 (the main thread drains its share of the jobs, then waits for the pool's); less work ahead in the pool's FIFO queue shortens it
+rank	6	1.891	2.36	not running outside import calls (preempted or ready, page and guard faults' kernel waits; trace frames less the window's blocked time)	0.00	trace and import sites	runner and bridge: preemption, page faults and the bridge's write-fault guards; not split further
+rank	7	1.568	1.95	wait: kernel object wait at 11395d30 job_pool_parallel_for_range_enqueue_11395d30	11.06	import sites (blocked = wall - processor in the shim)	engine design: a parallel for's join, most of them under 0x100d7090 (the main thread drains its share of the jobs, then waits for the pool's); less work ahead in the pool's FIFO queue shortens it
+rank	8	1.523	1.90	processor: lifted code, hot list (/O2): 11450ea0 unknown_calls_abs	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	9	1.300	1.62	processor: lifted code, hot list (/O2): 104ab350 unit_record_array_insert_heading	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	10	1.237	1.54	processor: transfers: linked calls (live_link_call, live_link_icall): live_link_icall (live_rt.obj)	0.00	the trace's processor ms of each segment, split as its samples split	runner: the linked calls' own cost (live_link_icall: calls through vtables)
+rank	11	0.970	1.21	processor: Direct3D 11 bridge: m_ID3D11DeviceContext_Map	0.00	the trace's processor ms of each segment, split as its samples split	bridge: about 770 Map/Unmap pairs a frame on the main thread (the shadows' fill and copy-back)
+rank	12	0.901	1.12	processor: Direct3D 11 bridge: b11_guard_list	0.00	the trace's processor ms of each segment, split as its samples split	bridge: GetWriteWatch over the guarded mirrors' open regions at each WRITE_NO_OVERWRITE Unmap
+rank	13	0.830	1.03	processor: transfers: linked calls (live_link_call, live_link_icall): live_link_call (live_rt.obj)	0.00	the trace's processor ms of each segment, split as its samples split	runner: the linked calls' own cost (live_link_icall: calls through vtables)
+rank	14	0.813	1.01	processor: transfers: dispatch loop (run, find_fn, guest_call): find_fn	0.00	the trace's processor ms of each segment, split as its samples split	runner: transfers through run() (most in the render frame 0x1140b350): linked calls on the main thread's render paths, as lane q-worker's linked build gave the worker
+rank	15	0.780	0.97	processor: lifted code, hot list (/O2): 116bd8d0 crt_memmove_generic	0.00	the trace's processor ms of each segment, split as its samples split	native library: the inventory's crt_memmove_generic, a candidate for the host's memmove through verify_native.py admission (linked, not reconstructed)
+rank	16	0.714	0.89	processor: lifted code, hot list (/O2): 113e1550 unknown_calls_concat44	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	17	0.694	0.86	processor: runtime helpers in lifted.dll: lift_imul32 (live_rt.obj)+1e	0.00	the trace's processor ms of each segment, split as its samples split	hot form: the helper's callers onto the hot list, or the helper inline (fast_inc)
+rank	18	0.684	0.85	processor: lifted code, hot list (/O2): 104e5ec0 audio_emitter_master_4e5ec0	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	19	0.655	0.82	wait: kernel object wait at 1040fc70 thread_pool_parallel_for_jobs_1177ddd0_1040fc70	2.01	import sites (blocked = wall - processor in the shim)	engine design: a parallel for's join, most of them under 0x100d7090 (the main thread drains its share of the jobs, then waits for the pool's); less work ahead in the pool's FIFO queue shortens it
+rank	20	0.591	0.74	processor: import shims: sh_ReleaseSemaphore	0.00	the trace's processor ms of each segment, split as its samples split	engine design: CreateSemaphoreA and ReleaseSemaphore, a semaphore made for each queued job (0x100f12c0) and the pool's wake-up (0x11386330), about 790 and 680 a frame
+rank	21	0.560	0.70	processor: runtime helpers in lifted.dll: lift_logic8 (live_rt.obj)+50	0.00	the trace's processor ms of each segment, split as its samples split	hot form: the helper's callers onto the hot list, or the helper inline (fast_inc)
+rank	22	0.527	0.66	processor: lifted code, hot list (/O2): 11385f50 math_sqrt_heavy_compute	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	23	0.489	0.61	processor: lifted code, cold (/Od): 113fd020 unknown_calls_round	0.00	the trace's processor ms of each segment, split as its samples split	hot list: the main thread's cold functions of this profile (hot_list.py)
+rank	24	0.482	0.60	processor: lifted code, hot list (/O2): 11464040 render_d3d11_shader_update_and_collect_cbuffers	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	25	0.472	0.59	processor: lifted code, hot list (/O2): 11464310 render_d3d11_build_shader_resource_bind_list	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	26	0.469	0.58	processor: lifted code, hot list (/O2): 1149c090 math_atan2_heavy_compute	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	27	0.453	0.56	processor: lifted code, hot list (/O2): 11448aa0 render_multi_frustum_classify_swept_bounds_11448aa0	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	28	0.442	0.55	processor: lifted code, hot list (/O2): 113f8d70 crt_opaque_helper_no_xref	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	29	0.434	0.54	wait: kernel object wait at 10410410 thread_pool_parallel_for_jobs_1177de30_10410410	1.48	import sites (blocked = wall - processor in the shim)	engine design: a parallel for's join, most of them under 0x100d7090 (the main thread drains its share of the jobs, then waits for the pool's); less work ahead in the pool's FIFO queue shortens it
+rank	30	0.425	0.53	processor: import shims: sh_CreateSemaphoreA	0.00	the trace's processor ms of each segment, split as its samples split	engine design: CreateSemaphoreA and ReleaseSemaphore, a semaphore made for each queued job (0x100f12c0) and the pool's wake-up (0x11386330), about 790 and 680 a frame
+rank	31	0.415	0.52	processor: lifted code, hot list (/O2): 11481d90 crt_opaque_helper_no_xref	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	32	0.407	0.51	processor: lifted code, hot list (/O2): 114802e0 crt_opaque_helper_no_xref	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	33	0.406	0.51	processor: lifted code, cold (/Od): 10d99eb0 land_unit_stat_0x48_plus_mod_rounded_10d99eb0	0.00	the trace's processor ms of each segment, split as its samples split	hot list: the main thread's cold functions of this profile (hot_list.py)
+rank	34	0.385	0.48	processor: lifted code, hot list (/O2): 11484e20 unknown_calls_concat31	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	35	0.378	0.47	processor: lifted code, cold (/Od): 11576670 unknown_calls_concat13	0.00	the trace's processor ms of each segment, split as its samples split	hot list: the main thread's cold functions of this profile (hot_list.py)
+rank	36	0.376	0.47	processor: lifted code, hot list (/O2): 1021f1e0 obj_get_vec3_at_0x14_1021f1e0	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	37	0.372	0.46	wait: kernel object wait at 11487c80 thread_pool_parallel_for_enqueue_jobs_0x38_record_11487c80	1.01	import sites (blocked = wall - processor in the shim)	engine design: a parallel for's join, most of them under 0x100d7090 (the main thread drains its share of the jobs, then waits for the pool's); less work ahead in the pool's FIFO queue shortens it
+rank	38	0.362	0.45	processor: lifted code, hot list (/O2): 1147c6a0 crt_opaque_helper_no_xref	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	39	0.346	0.43	processor: lifted code, hot list (/O2): 1157b780 vtblcheck_bool_small	0.00	the trace's processor ms of each segment, split as its samples split	
+rank	40	0.340	0.42	processor: runtime helpers in lifted.dll: lift_r32 (live_rt.obj)	0.00	the trace's processor ms of each segment, split as its samples split	hot form: the helper's callers onto the hot list, or the helper inline (fast_inc)

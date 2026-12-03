@@ -1964,6 +1964,152 @@ give the same C4883 (only `atomic_10465900`, in both forms). What costs the 2 ms
 profiled window of the main thread from `decide` to `dispatch` in both builds
 would show it.
 
+#### Where the main thread's battle frame goes (lane q-frame)
+
+`scripts/lift/frame_profile.py` cuts the main thread's battle frames into
+their parts from a probe trace (`probes`: pace_trace.py's probes, the main
+loop's, its battle listener's, the global pool's and two call sites; `table`
+sums runs into `port/lifted_live/frame_profile.tsv`, its rows described in the
+script). live.exe gained, for measuring only: `--import-times-at ADDR:N` (the
+`--import-times` window starts at the N-th hit of probe ADDR: `102060de:280`
+is the pop of tick 280), `--import-sites 1` (the main thread's import calls in
+the window by call site, with the thread's processor time inside each:
+`[import-site]` lines), the two dwords at the guest's ESP on each probe line
+(`s0`, `s1`: a callee's return address and first argument) and a flags column
+on the trace's Present lines (1 occluded, 2 in the background).
+`scripts/test_frame_profile.py` checks every probe against the image.
+
+Eight Pydna replays, each with the machine to itself, ticks 280-387. Every run
+388 of 388 ticks identical to fr_base_1, 0 Presents occluded, every Present
+made in the background: Windows kept the foreground with a steamwebhelper
+window and refused it to the game's in all eight, so there are no runs in
+front. No cl.exe or link.exe at any run's start or end; a 5-second poll saw one
+during each profiled run (profile_live.py builds its own live.exe before it
+starts the game). Base: live.exe `2b34e6e8`, lifted.dll `ad053e24` (eb7d816).
+The probe builds add this stage's probes (live.exe `6ad701b6`; lifted.dll
+`dc55ca4d`, then `7ea3984f` with the listener's and the call sites' probes,
+then `4eb245a7` with the probes inside the listener). Frames a second from
+`battle_ticks.py bench` (live.exe's `[fps]` lines), the frame from the trace:
+
+| run | build | live.exe arguments | ticks/s | frames/s | frame ms (trace), Presents/s |
+|---|---|---|---:|---:|---|
+| fr_base_1 | base | | 10.243 | 13.11 | |
+| fr_t_1 | probes 1 | trace, import sites | 10.222 | 12.78 | 78.63, 12.71 |
+| fr_p_1 | probes 1, profiled | the same | 10.266 | 12.54 | 80.72, 12.38 |
+| fr_u_1 | probes 1 | | 10.221 | 12.77 | |
+| fr_base_2 | base | | 10.265 | 13.31 | |
+| fr_t_2 | probes 2 | trace, import sites | 10.218 | 12.57 | 79.85, 12.51 |
+| fr_p_2 | probes 2, profiled | the same | 10.211 | 12.49 | 81.13, 12.31 |
+| fr_p_3 | probes 3, profiled | the same | 10.217 | 12.73 | 81.09, 12.32 |
+
+The probes cost 0.3-0.5 frames a second (fr_u_1's 12.77 against 13.11-13.31);
+the trace and the import sites cost nothing more (fr_t_1's 12.78). Over the
+five traced runs (646 frames, 10.226 ticks a second) the main thread's frame is
+80.27 ms (median 80.8, p10-p90 70.0-85.2): 69.26 ms running, 11.01 ms not. One
+frame of fr_p_3 (81.09 ms) by the calls the probes bracket (wall / processor
+ms, nested work included):
+
+| part | wall | processor |
+|---|---:|---:|
+| the battle listener (vtable `0x1173dbc0`, vfn 4 `0x100d6e30`, called by the main loop at `0x100dce8b`, once a frame) | 71.28 | 61.44 |
+| of it the renderer's vfn `0x34c` (`0x1140b350`, the inventory's render-frame function) | 38.88 | 37.06 |
+| of that `0x115c0940`'s call of `0x1156d710` (the tile read-back counts, one a frame) | 17.57 | 17.11 |
+| of the listener `0x100d7090` (the inventory's app_update_views) | 31.52 | 23.54 |
+| of that the pool jobs the main thread drains from the queue (`0x101865d0`) | 19.16 | 17.79 |
+| of those `0x11357e10`'s row jobs (vtable `0x118a2238`) | 13.17 | 12.19 |
+| of the listener the battle mode's vfn `0x34` (`0x10207250`) and `0x100d7040` | 0.87 | 0.83 |
+| the tick loop (pop, join, decide, dispatch: lane q-worker's "main") | 9.14 | 8.52 |
+| the rest (main loop, Present through `0x11432250`, frame limiter) | 0.67 | 0.64 |
+
+Not running, by the main thread's import calls (`--import-sites`, 732 window
+frames; blocked = the wall time in the shim less the thread's processor time):
+kernel object waits 6.60 ms a frame, all in the joins of the pool's parallel
+fors (`0x10410e10`, jobs `0x1177de20` running `0x1043de30`: 2.61;
+`0x11395d30` 1.57; `0x1040fc70` 0.66; `0x10410410` 0.43; `0x11487c80` 0.37;
+the rest under 0.3); Direct3D calls 1.10 and other imports 0.95 (about 0.2 us
+a call: the measurement's own QueryThreadCycleTime pair, not waiting); critical
+sections 0.30; file I/O 0.15; Present 0.006 (behind, it returns in 0.07 ms);
+Sleep 0.005; `0x11386310` (a wait for one pool task) 0.002: its 3.8 waits a
+frame all found their task done. The other 1.9 ms not running are outside
+import calls (preemption, page and guard faults). The main thread does not wait
+for a slow pool task; it waits at the end of parallel fors whose rest the pool
+threads run (8.0 of fr_p_3's 10.5 ms not running are under `0x100d7090`). The
+sampler's "used before a wait" (processor time it finds spent just before a
+wait) is 5.9 ms a frame, 8.6% of the main thread's sampled time.
+
+The pool (five runs, a frame): the main thread drains 9.2 of `0x11357e10`'s
+row jobs (10.5 ms), 6.5 of `0x1043de30`'s (4.1 ms) and 48 others (5.0 ms).
+The pool threads run 107 row jobs of `0x11357e10` (236 ms of their time a
+frame), 104 of `0x1043de30` (86 ms), the model tick (47.7 ms) and the rest
+(about 140 ms; a job that drains the queue itself is counted with what it
+drains). The row jobs are queued by `0x1134ecc0` (called by `0x1135aeb0`,
+twice a frame, on pool threads only: 19.5 ms), each with its own semaphore
+(`0x100f12c0`: 790 CreateSemaphoreA a frame on the main thread, and 680
+ReleaseSemaphore from the pool's wake-up `0x11386330`). In fr_p_3 the guest
+thread started at `0x11649160` (the inventory's Wwise event-manager thread)
+ran 316 M guest instructions a second over the window, more than any thread
+but the main one (430-454 M in the five runs).
+
+Processor time by the sampler (three profiled runs, 384 frames, ms a frame):
+lifted code `/O2` 42.4, used before a wait 5.9, runtime helpers 5.1, the
+dispatch loop (`run`, `find_fn`) 5.1, lifted code `/Od` 4.0, the Direct3D
+bridge 3.3, import shims 1.8, linked calls 1.8. The sampler places time badly
+where the pool is busy: in fr_p_3 its looks put 10.3 ms a frame in the call of
+`0x1156d710` against 17.1 by the trace's cycle counts, and 17.5 in the row
+jobs against 12.2 (`segcheck` rows). In fr_p_2 only 76 looks fell in that
+call where its 2592 ms called for 162 at the 16 ms interval (47%; fr_p_3: 72
+of 165), against 625 of 823 (76%) for the main thread over the stretch from
+its first call to its last, and a missed look's cycles go to the next one. Why
+the looks thin out there is not established. The ranked table therefore takes
+each segment's processor time from the trace and splits it as the samples in
+that segment split (`rank` rows, fr_p_3's segments: an item under about 1 ms
+rests on a few looks).
+
+The Direct3D bridge, a frame of the main thread: Map 767 and Unmap 767 (1.83
+and 2.11 ms, of it 1.56 and 1.84 processor), IASetVertexBuffers 1166,
+DrawIndexedInstanced 543, PSSetShaderResources 492, DrawIndexed 72,
+PSSetShader 65, RSSetViewports 62, OMSetRenderTargets 60, VSSetShader 57,
+Draw 26, GetData 14, CopyResource 10, CopySubresourceRegion 7,
+UpdateSubresource 1, Present 1; no CreateBuffer or CreateTexture2D in the
+window. All threads (fr_t_2, 148 frames): Map fills 18 a frame (2.5 MB),
+Unmaps copying the whole shadow 300 (10.7 MB), Unmaps copying written pages
+468 (6.1 MB); GetWriteWatch 0.78 ms a frame, the copies 0.78, the host's Unmap
+0.05; 8.6 guarded regions a frame opened by a write fault. The sampler's
+bridge items on the main thread: Map 1.0, `b11_guard_list` 0.9.
+
+The ranked table (`rank` rows of `frame_profile.tsv`, of the 80.27 ms):
+
+| rank | ms | item | the fix it implies |
+|---|---:|---|---|
+| 1 | 17.5 | `0x1156d710` (one call a frame from `0x115c0940`, in the render frame) | native: the admitted stand-in `tile_feedback.h`, off by default |
+| 2 | 9.5 | `0x11357e10` (the row jobs the main thread drains) | native: the admitted stand-in `layer_blend.h`, off by default; it also shortens the pool's queue |
+| 3 | 4.7 | the dispatch loop `run` (mostly in the render frame) | runner: linked calls on the render paths |
+| 4 | 3.8 | used before a wait | none (not placed by sampling) |
+| 5 | 2.6 | the join of `0x10410e10` | engine design (a parallel for's join); less work ahead in the queue |
+| 6 | 1.9 | not running outside import calls | runner and bridge; not split |
+| 7 | 1.6 | the join in `0x11395d30` | engine design |
+| 8-40 | 0.34-1.52 each | lifted functions (`0x11450ea0` 1.5, `0x104ab350` 1.3), linked calls (1.2 and 0.8), `find_fn` 0.8, the bridge's Map (1.0) and `b11_guard_list` (0.9), the CRT memmove `0x116bd8d0` (0.8), helpers (`lift_imul32`, `lift_logic8`, `lift_r32`), the semaphore shims (0.6 and 0.4) | hot list, inline helpers, the bridge, the host's memmove through admission, engine design |
+
+The rule (`pace_trace.py rule`, these traces' R: 64.0-64.2 ms at the median)
+says what a shorter frame does to the ticks. Every frame 73.5 ms: 9.97 ticks a
+second; 63: 8.94-9.13; 57: 8.38-8.46; 50: 9.55; 46: 9.98; 40: 9.98; 33.3:
+9.98 (the traces' own frames give their measured 10.216-10.222). A frame
+between about 48 ms and R takes two frames a tick and loses ticks.
+`0x1156d710`'s stand-in alone puts the frame there: port/native/measured.json
+has 17.38-17.73 frames a second (about 57 ms) and 8.25-8.44 ticks a second
+for it (the rule at 57 ms: 8.38-8.46); `0x11357e10`'s alone has 13.50-13.75
+frames and 9.58-10.23 ticks a second. Together they take the main thread past
+the band: lane q-worker's qw_x_1 and qw_x_2 (both on, on that lane's build,
+behind; its own subsection) had 20.98 and 21.36 Presents a second (47-48 ms)
+at 10.095 and 10.190 ticks a second. That pair, turned on together, is the
+change these measurements point to first; it changes live.exe's defaults,
+which `verify_native.py` admission and a measured pair decide, not this stage.
+After it about 47 ms remain: the render frame's own 20 ms (the dispatch loop
+and linked calls 4.4 ms of it, the bridge 1.6, the rest spread over many
+render functions, none over 1.5 ms), `0x100d7090`'s own 5.7 ms, its other
+drained jobs (about 6 ms) and joins, and the tick loop's 9 ms. 30 frames a
+second (33.3 ms) keeps 9.98 ticks a second by the rule.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by
