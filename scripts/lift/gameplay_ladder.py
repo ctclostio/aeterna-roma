@@ -110,6 +110,10 @@ QUIT = (r"\[quit\] PostQuitMessage\(0\) called from [0-9a-f]{8} ",
 CLOSES = (r"\[wm\] WM_CLOSE for the game's window ", r"\[input\] frame=\d+ msg=0x10 ")
 # The campaign rung's rule lines: a campaign world is created (WorldCreated), then its first tick runs.
 CAMPAIGN_WORLD = (probe(0x106BA23E, 0x106BC09B), probe(0x106C3A92))
+# The campaign_from_menu rung's rule lines: the front end, the Grand Campaign screen's faction and Start Campaign, the
+# new campaign, its world and its first tick.
+CAMPAIGN_FROM_MENU = (probe(0x11056DBA), probe(0x111CA43C), probe(0x111C9C6E), probe(0x106BC068), probe(0x106BC09B),
+                      probe(0x106C3A5E))
 # (id, name, what it shows, rule lines in order, absent lines, run conditions)
 RUNGS = (
     # The banner alone is not the front end: a battle or battle_logger start-up mode logs it too and never loads a
@@ -180,6 +184,26 @@ RUNGS = (
      "Continue (0x110a4ca6), and the front end takes its Quit (0x11049c35), with no STOP",
      (probe(0x11056DBA), probe(0x1018583F), probe(0x102224D8, 0x10222516), probe(0x110A47C9), probe(0x110A4CA6),
       probe(0x11049C35)), (STOP,), ("mode=front_end",)),
+    # A campaign started as a player starts one: the Grand Campaign screen (the SPGrandCampaign panel, whose handler
+    # 0x111c9960 keeps the faction chosen by a click at its +0xf0 and starts the campaign with it from its Start
+    # Campaign: port/lifted_live/probes.tsv), not user.script.txt's game_startup_mode. A front_end run passes neither
+    # NewCampaignStarted nor a campaign's first tick unless a campaign is started from it (m_fe_sess: 106bc09b=0,
+    # 106c3a92=0; manual_load loads one and has no NewCampaignStarted).
+    ("campaign_from_menu", "campaign from the menu", "in a front_end run, after the front end (FrontendScreenTransition: "
+     "probe 0x11056dba) a faction is chosen on the Grand Campaign screen (0x111ca43c) and its Start Campaign is taken "
+     "(0x111c9c6e); a new campaign starts (NewCampaignStarted: 0x106bc068), its world is created (WorldCreated: "
+     "0x106bc09b) and its first tick runs (FirstTickAfterNewCampaignStarted: 0x106c3a5e), with no STOP",
+     CAMPAIGN_FROM_MENU, (STOP,), ("mode=front_end",)),
+    # The turn ended from the campaign map's UI and the next one reached, in the run of the rung above: the End Turn's
+    # warning dialog (0x111b2a20 builds it when 0x107aa0d0 finds something left to do), FactionTurnEnd, and the game's
+    # own "***ROUND TIME for AI was" line (0x106c3d21), which 0x106c3c80 logs once the AI's round is over; in lane
+    # m-campaign's t4_next_turn it came once, after FactionTurnEnd, with the map then at the player's second turn
+    # (271 BC, End Turn); the other campaign runs of lanes m-campaign, p-csave and p-cbattle have none (c1_main_rome,
+    # t1_end_turn, cs3_save and cb7_route passed no FactionTurnEnd; t2_end_turn ended 89 s after its FactionTurnEnd).
+    ("next_turn", "next turn", "in the run of the rung above (its rule lines first), the campaign map's End Turn brings "
+     "up the end-turn warning dialog (probe 0x111b2a4a), a faction's turn ends (FactionTurnEnd: 0x107b34ba) and the game "
+     "logs the AI's round time (0x106c3d21): the AI's turns are over and the turn is the player's again, with no STOP",
+     (*CAMPAIGN_FROM_MENU, probe(0x111B2A4A), probe(0x107B34BA), probe(0x106C3D21)), (STOP,), ("mode=front_end",)),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")

@@ -72,6 +72,15 @@ frontend_load (front_end start-up mode, from a copy of the profile of the run la
 screen (its list: the copy's saves); the save's row, then Load (the LoadGame callback 0x1125f440's button_load branch,
 probe 0x1125f65e); LoadingGame (probe 0x107e4301) and the loaded world's first tick (probe 0x106c3a92). The run ends
 20 s after that tick. A front-end run that loads nothing has neither LoadingGame nor a first tick (m_fe_sess).
+
+campaign_from_menu (front_end start-up mode): a campaign started as a player starts one, and its first turn ended. The
+Campaigns panel's Grand Campaign opens the New Campaign screen (the SPGrandCampaign panel: Cultures, Factions, Start
+Campaign); a click on House of Junia, the second faction coin, is the panel's choice (probe 0x111ca43c, which keeps
+what the click names at the panel's +0xf0) and its Start Campaign starts the campaign with it (0x111c9c6e, then
+NewCampaignStarted 0x106bc068, WorldCreated 0x106bc09b, FirstTickAfterNewCampaignStarted 0x106c3a5e). On the map the
+steps of lane m-campaign's t4_next_turn: the objective dialog's tick, End Turn, the end-turn warning's tick (0x111b2a4a,
+FactionTurnEnd 0x107b34ba); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
+"***ROUND TIME for AI was"), with the map at the player's next turn.
 """
 from __future__ import annotations
 
@@ -338,6 +347,47 @@ ROUTES: dict[str, Route] = {
         ),
         limit=1500, stall=600, screenshots="450,560,700", profile_from="manual_save", stop_after="106c3a92+20",
         last_frame=True),
+    # The positions are those of the screenshots of this lane's runs (generated/lifted/battle_ticks/<run>/shots,
+    # onK+F: F frames after the K-th on: line came) and of the runs named.
+    "campaign_from_menu": Route(
+        about="from the front end, Campaigns > Grand Campaign, the New Campaign screen's House of Junia (not the House of "
+              "Julia it shows first) and its Start Campaign; on the new campaign's map the objective dialog's tick, End "
+              "Turn and the end-turn warning's tick; the run ends once the AI's round is over",
+        mode="front_end", mode_arg=None, force_exit=False, ticks=None,
+        steps=(
+            Step("campaigns panel", ("on:TIME TO FIRST FRAME", f"250:move:35,917{CLIENT}", f"290:move:150,917{CLIENT}"),
+                 "the eagle, first of the front end's round buttons at the left: hovering opens its Campaigns panel "
+                 "(frontend_load's step; cs4_fe frame_400)"),
+            Step("grand campaign", (f"310:click:220,967{CLIENT}",),
+                 "Grand Campaign, the panel's third entry, under Load Campaign and Prologue (cs4_fe frame_400): the New "
+                 "Campaign screen, its culture Rome and its faction House of Julia chosen (nc1_explore frame_on1+380)"),
+            Step("house of junia", (f"500:click:1916,1075{CLIENT}",),
+                 "the second of the screen's three faction coins under Factions, Julia, Junia, Cornelia (nc1_explore "
+                 "frame_on1+600)"),
+            Step("start campaign", (f"600:click:1933,1508{CLIENT}",), "the screen's Start Campaign (nc1_explore "
+                                                                       "frame_on1+600)"),
+            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
+                 "rom_politics_rome_council (the step of t4_next_turn, lane m-campaign, campaign start-up mode)"),
+            Step("end turn", (f"250:click:3723,2123{CLIENT}",),
+                 "End Turn at the bottom right (t4_next_turn: the end-turn warning dialog, probe 111b2a4a, followed)"),
+            Step("end-turn warning", (f"300:click:1883,1038{CLIENT}",),
+                 "the warning dialog's tick (t2_end_turn, t4_next_turn: FactionTurnEnd followed)"),
+        ),
+        markers=(
+            Marker("front end", probe(0x11056DBA)),
+            Marker("faction chosen", probe(0x111CA43C)),
+            Marker("Start Campaign", probe(0x111C9C6E)),
+            Marker("new campaign", probe(0x106BC068)),
+            Marker("campaign world", probe(0x106BC09B)),
+            Marker("first tick", probe(0x106C3A5E)),
+            Marker("end-turn warning", probe(0x111B2A4A)),
+            Marker("turn end", probe(0x107B34BA)),
+            Marker("AI's round over", probe(0x106C3D21)),
+        ),
+        limit=2700, stall=900,
+        screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+150,on2+230,on2+280,on2+330,on2+400,on2+600",
+        stop_after="106c3d21+20", last_frame=True),
 }
 
 
