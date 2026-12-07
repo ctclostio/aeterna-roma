@@ -928,6 +928,83 @@ evidence: `port/lifted_live/milestones.json`.
     second, frames 150-200 13.00 against 11.07 a second (`br_windowed`,
     `base_windowed`, one run each); frames made behind another window,
     which `fps_report.py` does not take as a timing figure).
+- [x] Lane q-worker (2026-12-02): how the 32-bit game keeps its battle pace
+  at any frame rate, and the worker's model tick W made shorter. On
+  `lane/q-worker` from lane q-pace's `b19c530`, with `origin/main` merged
+  (`65080a4`, `7e290eb`: main's `0258ba9`, the phase-4 integration):
+  - The original's pace (`3cad892`, `67e7f15`; `pace_trace.py original`
+    and `rule`, from its records on disk, the game not launched): it runs
+    the same rule as `live.exe` (a tick is due when T >= N, N += 100 ms; the
+    next model tick dispatched only at a frame boundary, at most one a
+    frame) and keeps 10.16 and 10.12 ticks a second over ticks 280-387 at
+    30 and 213 Presents a second (records `20261201_212129`,
+    `20261202_000213`) because its R, the pop to the end of the worker's
+    model tick, is short, not because of its frames: its own tick logs bound
+    R at 11.0 ms at tick 280 and at most 104.8 ms at every tick (213
+    Presents a second), at most 33.5 ms at ticks 280-281 (30 a second).
+    Replayed over the original's own 30-a-second Presents, the lifted R
+    gives 9.41 ticks a second, so matching its frame rate alone would not
+    hold the pace.
+  - Where W goes (`scripts/lift/worker_profile.py`,
+    `port/lifted_live/worker_profile.tsv`, `worker_calls.tsv`): 58.84 ms of
+    the worker's processor time a model tick on the lane's base build;
+    the serial per-entity walks of `0x101b5d90` call vfn 8 (`0x103ec120`,
+    4,428 calls a tick, 28.1 ms; `0x105f8100`, 1,029, 6.8 ms) and vfn 0xc
+    (`0x103a1990`, 4,428, 6.5 ms; `0x1059e630`, 1,029, 3.6 ms), about 46 ms
+    of a 69.7 ms W; the parallel-for `0x1012eac0` costs the tick's own
+    thread about 1.2 ms.
+  - Linked calls and the worker's cold functions `/O2` (`054a6c5`): a hot
+    call site calls its target directly instead of returning to `run()`
+    (`live_ops.linked()`, `live_link_call`, `--link 0|1`; `live_verify.py
+    hot` 1,026 of 1,026 verified then), and the 89 functions of the worker's
+    attribution that ran cold are on the hot list (`hot_list.py --worker`):
+    transfers through `run()` 3.39e9 to 0.46e9-0.60e9 over the replay, W
+    64.0-65.0 ms to 54.4-54.5 (8 interleaved exclusive runs).
+  - `0x103c0230` native (`3419279`, the terrain grid's bilinear sample, the
+    first stand-in that returns): admitted (20,000 randomised calls per
+    harness and 16,384 recorded, 0 mismatches; 388 of 388 ticks identical
+    off and on), on by default; W 54.1-54.5 ms off, 53.0-53.1 on.
+  - Why `0x1156d710` lengthened W: the worker drains queued render tasks
+    (mostly `0x11357e10`) inside its parallel-for (`0x101865d0` from
+    `0x1012eac0`), and its second walk ran more on efficiency cores (146,981
+    of 626,304 vfn 0xc calls against 3,596). Both stand-ins on: W below the
+    default's, ticks 10.095-10.190 a second against 10.231-10.268, so both
+    stay off.
+  - The integration (stage integrate): `origin/main` held the phase-4
+    integration at the stage's start (`HEAD..origin/main` empty, nothing to
+    merge); the default build (live.exe `f246b091`, lifted.dll `f4cb4879`,
+    1,315 hot), the step 16 tests (202, OK), `gate.py --quick` passed,
+    `scripts/run_public_tests.py` 1,687 tests OK, 239 skipped (this
+    worktree has no `src_canonical_out`, `out` or
+    `work\indirect_call_cache` junction), `verify_native.py check` passed
+    (seven admitted; every measured effect NOT CHECKED, of other sources
+    than its admission). Records made again for this build:
+    the windowed Pydna replay against the original's run `20261201_212129`
+    (`a86f571`, 388 of 388 ticks identical, and identical to the reference
+    replay) and a watched run to the menu in the original's conditions from
+    the lane's game mirror (records `20261202_182001`, the game folder
+    unchanged; TIME TO FIRST FRAME at 98.970 s by the `[stop-after]` line,
+    one run). `gate.py --record` at `a86f571`, inside one exclusive hold:
+    every step passed, about 11 min 50 s; 8 of 9 rungs compared, first
+    Present reached and not compared; TIME TO FIRST FRAME 105 s; the battle
+    probe at 229.888 s; the display mode the same before and after
+    (`f6ab0e3`; run log `20261202-185804-a86f571407`). An earlier
+    `--record` at `a86f571` passed too but recorded `source_changed` true
+    (uncommitted doc edits) and was discarded; it ran outside one hold, so
+    its harness and build steps compiled during lane q-frame's exclusive
+    runs `fc_B_1` and `fc_C_1`.
+    Final figures, the lane against main's `0258ba9`, both built with the
+    pace probes, one exclusive hold, interleaved, one run each, every run
+    388 of 388 ticks identical to the reference, no compiler at any run's
+    start or end or in its 5-second polls, every window behind another
+    (frame rates not a timing figure): at default W 52.3 ms (median, p10-p90
+    50.3-55.6) against 64.5 (62.0-69.6), R 62.7 against 73.3 ms, ticks
+    280-387 10.281 against 10.242 a second, Presents 13.08 against 12.75 a
+    second (one frame a tick on both); with `--native-on 1156d710
+    --native-on 11357e10` W 49.9 (47.5-55.1) against 67.3 (63.7-72.9) ms,
+    ticks 10.116 against 9.763 a second, Presents 21.12 against 20.65 (two
+    frames a tick). The targets are not reached: 10 ticks a second at 30
+    frames needs W at most about 25 ms, at 60 frames about 8.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
@@ -987,6 +1064,9 @@ evidence: `port/lifted_live/milestones.json`.
     because it gives frames and costs ticks as `0x1156d710` does
     (`013248e`, `5748d6a`); six in all, four on by default. Why faster
     frames cost ticks is established (lane q-pace, "Six lanes" above).
+    Lane q-worker (2026-12-02) added `0x103c0230` (the terrain grid's
+    bilinear sample, the first stand-in that returns), on by default
+    (`3419279`); seven in all, five on by default.
     Not started: structure headers, the adapter generator and a status axis
     for native functions.
   - M5, scale-out: not started in `live.exe`. The method is proposed in

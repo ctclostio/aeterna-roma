@@ -252,9 +252,10 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
             name = f"{prefix}_{fn.addr:08x}"
         elif lifted.unsupported:
             bad.append(fn.addr)
-        if fn.addr in live_ops.NATIVE:
+        if fn.addr in live_ops.NATIVE and fn.addr not in live_ops.NATIVE_RETURNS:
             # A native stand-in hands calls to this form and is not returned to (live_native.c): the form leaves through
-            # lift_leave itself, called as (lift_leave)(c), which live_only.h's macro does not take.
+            # lift_leave itself, called as (lift_leave)(c), which live_only.h's macro does not take. A stand-in of
+            # NATIVE_RETURNS returns, and so does its form (live_only.h).
             if text.count(LEAVE) != 1:
                 raise toolchain.BuildError(f"atomic_{fn.addr:08x}: not one '{LEAVE!r}' to keep for live_native.c")
             text = text.replace(LEAVE, LEAVE.replace("lift_leave(c)", "(lift_leave)(c)"))
