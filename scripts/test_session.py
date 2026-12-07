@@ -220,6 +220,30 @@ class RouteTests(unittest.TestCase):
         self.assertEqual([m.pattern for m in route.markers], list(rungs["next_turn"]),
                          "the route's markers are the next_turn rung's rule")
 
+    def test_custom_battle(self) -> None:
+        route = session.ROUTES["custom_battle"]
+        events = session.events_of(route).split(";")
+        ons = [k for k, e in enumerate(events) if e.startswith("on:")]
+        self.assertEqual([events[k] for k in ons], ["on:TIME TO FIRST FRAME", "on:Imposter quality"])
+        for part in (events[1:ons[1]], events[ons[1] + 1:]):
+            frames = [int(e.split(":", 1)[0]) for e in part]
+            self.assertEqual(frames, sorted(frames))
+            self.assertTrue(all(e.endswith(session.CLIENT) or ":key:" in e for e in part))
+        pydna = session.events_of(session.ROUTES["frontend_pydna"]).split(";")
+        self.assertEqual(events[:3], pydna[:3], "the Battles panel as frontend_pydna opens it")
+        self.assertEqual(events[ons[1]:], ["on:Imposter quality", *(e for s in session.CONCEDE for e in s.events)],
+                         "the battle conceded and ended as in frontend_pydna")
+        self.assertEqual(events[ons[1]:], pydna[pydna.index("on:Imposter quality"):][:len(events) - ons[1]])
+        args = session.command("s", route)
+        for flag, value in (("--mode", "front_end"), ("--stop-after", "102224d8+40")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        for flag in ("--mode-arg", "--profile-from", "--ticks"):
+            self.assertNotIn(flag, args)
+        self.assertIn("--no-force-exit", args)
+        rungs = {r[0]: r[3] for r in session.gameplay_ladder.RUNGS}
+        self.assertEqual([m.pattern for m in route.markers], list(rungs["custom_battle_from_menu"]),
+                         "the route's markers are the custom_battle_from_menu rung's rule")
+
     def test_phases_are_checked(self) -> None:
         route = session.ROUTES["pydna_concede"]
         _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)

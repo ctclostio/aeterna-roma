@@ -204,6 +204,15 @@ RUNGS = (
      "up the end-turn warning dialog (probe 0x111b2a4a), a faction's turn ends (FactionTurnEnd: 0x107b34ba) and the game "
      "logs the AI's round time (0x106c3d21): the AI's turns are over and the turn is the player's again, with no STOP",
      (*CAMPAIGN_FROM_MENU, probe(0x111B2A4A), probe(0x107B34BA), probe(0x106C3D21)), (STOP,), ("mode=front_end",)),
+    # A battle set up as a player sets one up: the Custom Battle screen (the MPBattleSetup panel, whose component handler
+    # 0x111cc510 takes the click on its button_ready: port/lifted_live/probes.tsv), not the Historical Battles screen
+    # frontend_pydna and battle_results start Pydna from, nor a battle_logger run's battle.
+    ("custom_battle_from_menu", "custom battle from the menu", "in a front_end run, after the front end "
+     "(FrontendScreenTransition: probe 0x11056dba) the battle set-up screen's button_ready is taken (0x111cc53f), the "
+     "battle's conflict phase starts (0x1018583f) and the battle is over (the battle script's Complete: 0x102224d8 or "
+     "0x10222516), with no STOP",
+     (probe(0x11056DBA), probe(0x111CC53F), probe(0x1018583F), probe(0x102224D8, 0x10222516)), (STOP,),
+     ("mode=front_end",)),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")

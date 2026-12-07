@@ -388,6 +388,39 @@ ROUTES: dict[str, Route] = {
         limit=2700, stall=900,
         screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+150,on2+230,on2+280,on2+330,on2+400,on2+600",
         stop_after="106c3d21+20", last_frame=True),
+    # The set-up screen's positions are those of cbx1's screenshots (this lane; up by frame_on1+400, its map's preview
+    # loaded by frame_on1+700); the battle's are frontend_pydna's, counted from the same loading line.
+    "custom_battle": Route(
+        about="from the front end, Battles > Custom Battle; on its set-up screen a general and a melee infantry unit for "
+              "each side (the player's army, then the computer's, chosen by its portrait), and Start Battle; the battle "
+              "started and conceded as in frontend_pydna; the run ends once the battle is over",
+        mode="front_end", mode_arg=None, force_exit=False, ticks=None,
+        steps=(
+            Step("battles menu", ("on:TIME TO FIRST FRAME", f"250:move:35,985{CLIENT}", f"290:move:150,964{CLIENT}"),
+                 "frontend_pydna's step"),
+            Step("custom battle", (f"310:click:220,1014{CLIENT}",),
+                 "Custom Battle, the Battles panel's entry under Historical Battle: the Custom Battle screen, Armenia "
+                 "against CPU 1, Armenia, no units on either side, its Start Battle greyed (cbx1 frame_on1+400, "
+                 "frame_on1+700)"),
+            Step("player's army", (f"600:click:1408,1000{CLIENT}", f"660:click:1408,1136{CLIENT}"),
+                 "the first cards of the Unit Roster's Generals and Melee Infantry (cbx1 frame_on1+700)"),
+            Step("computer's army", (f"730:click:2082,732{CLIENT}", f"800:click:1408,1000{CLIENT}",
+                                     f"860:click:1408,1136{CLIENT}"),
+                 "CPU 1's portrait under Defenders, then the same two cards (cbx1 frame_on1+700)"),
+            Step("start battle", (f"950:click:1980,1526{CLIENT}",), "the screen's Start Battle (cbx1 frame_on1+700)"),
+            Step("battle loading", ("on:Imposter quality",), "frontend_pydna's step"),
+            *CONCEDE,
+        ),
+        markers=(
+            Marker("front end", probe(0x11056DBA)),
+            Marker("set-up's Ready", probe(0x111CC53F)),
+            Marker("conflict", probe(0x1018583F)),
+            Marker("battle over", probe(0x102224D8, 0x10222516)),
+        ),
+        limit=1800, stall=900,
+        screenshots="on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,on2+540,"
+                    "on2+610,on2+680,on2+800",
+        stop_after="102224d8+40", last_frame=True),
 }
 
 
