@@ -104,6 +104,13 @@ class Form(unittest.TestCase):
         self.assertEqual(save_compare.runs(a.model, tail.model, 16, 16 + len(RECORDS), 16 + len(RECORDS) + 2),
                          [(16 + len(RECORDS), 0, 16 + len(RECORDS), 2)])
 
+    def test_a_zero_byte_past_the_size_is_not_the_model_s(self) -> None:
+        inner = model(RECORDS, {1: "x"})
+        self.assertEqual(save_compare.unpack(packed(inner + b"\x00", declared=len(inner))).model, inner)
+        for extra in (b"\x01", b"\x00\x00"):  # not zero, or more than EXCESS bytes
+            with self.subTest(extra), self.assertRaises(save_compare.Refused):
+                save_compare.unpack(packed(inner + extra, declared=len(inner)))
+
     def test_what_is_refused(self) -> None:
         good = packed(model(RECORDS, {}))
         for name, data in (("magic", b"\xcb" + good[1:]), ("padding", good[:-1] + b"\x01"),

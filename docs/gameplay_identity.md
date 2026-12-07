@@ -225,3 +225,43 @@ byte the same except for:
 All 477 record names, all 193 wide strings and the other 7736 strings are the same. So the lifted build's campaign,
 from the same start and input, reached the same state at the first turn's end in two runs, apart from wall-clock
 values and that one swap. `t3_load`'s copy of t2's save is t2's byte for byte: the load wrote no save.
+
+## The campaign identity check (lane r-campaign, 2026-12-02)
+
+`scripts/lift/campaign_identity.py` checks a change meant to leave the game's behaviour as it was in a campaign: a run
+of the changed build through `scripts/lift/session.py`'s route `campaign_end_turn` is compared with runs of the base
+build through the same route, which must agree with each other first. The route is lane m-campaign's `t4_next_turn`:
+the Rome campaign from the start-up mode (`constant_random_seed true`, `show_cpu_moves_level 0`, a fresh profile),
+the objective dialog's tick, End Turn and the end-turn warning's tick, every other faction's turn, and Rome's second
+turn; `live.exe --probe-trace` keeps every hit of the probes built into `lifted.dll` with the guest's eight registers
+(`port/lifted_live/live_main.c`, `probe_each_hit`), which costs a few hundred hits in a run. Compared, each the
+engine's own (the tool's docstring has the details):
+
+1. **Turn checksums.** The probe `0x10774150` is the sync-logger call of `0x107740f0`
+   (`CAMPAIGN_MODEL::advance_turn_after_all_end_turn_phases_handled`, LINE `0xc56`). The value it logs is in `ebx`
+   there (pushed at `0x10774145`): the logger's mix of `0x107d1df0`'s checksum of the object at the model's `+0x1b98`
+   (a walk over its list at `+0x54`/`+0x50` and each element's list at `+0x7a4`/`+0x7a0`, mixing the positions read
+   through `0x107274c0` and `0x10799ee0` of each element) and `0x10742760`'s of the object at `+0x1ba4`. What those
+   objects are is not established. It is logged once per faction turn (b17af8d), so the end turn gives one checksum
+   after each faction's turn, the AI's moves among what they cover.
+2. **Campaign events.** The hits of the campaign probes in order (LoadingGame, NewCampaignStarted, WorldCreated, the
+   first ticks, FactionTurnStart, FactionTurnEnd, the turn checksum, SavingGame, ...), with the faction of
+   FactionTurnStart (`ebp` at `0x107c3faf`) and FactionTurnEnd (`ebx` at `0x107b34ba`) numbered by first appearance:
+   the factions are guest heap addresses, which differ between two runs of one build.
+3. **The game's log.** Its lines (stderr, `guest: ...`, from the run's `line_times.tsv`) up to the line of Rome's
+   second turn, every 8-digit hexadecimal word masked as a guest address, without the lines that report a time
+   (five patterns, each named in `TIMED`). It holds, among others, each faction's party loyalty lines
+   (`Current Polit party loyalty modifier: <faction> - <party>(<value>)`) of the AI's turns and the politics traits
+   assigned at the campaign's start.
+4. **The saves.** The end turn's autosave (SavingGame comes once, as Rome's turn ends; no save is written at Rome's
+   second turn), unpacked by `save_compare.py` and compared record by record and string by string, excusing only the
+   wall-clock values of the section above, each by a rule that names it: the clock-seeded alternation (a value after
+   `0x08` whose two values are one of the eight pairs of `campaign_historic_char_names` `0x107c9f30`'s statics, read
+   from the image and checked by `scripts/test_campaign_identity.py`), the wall-clock date (eight `0x03`-prefixed
+   16-bit values ending in the year of each model's write time), and the GUID and time string.
+
+Not compared: the campaign tick's own sums (no probe reads memory), anything after Rome's second turn begins, and a
+save after the AI's turns (none is written).
+
+`t2_end_turn` and `t4_next_turn` (build `2b35d78`) agree on observables 3 (to `t2`'s end, 1112 lines) and 4 with
+these rules: the alternation 3 times, the date and the string once each.

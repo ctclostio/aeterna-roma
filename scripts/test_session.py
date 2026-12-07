@@ -180,6 +180,24 @@ class RouteTests(unittest.TestCase):
         self.assertEqual([m.name for m in route.markers], ["first tick", "save panel's OK", "saving"])
         self.assertEqual(route.markers[1].pattern, session.probe(0x111CE72D))
 
+    def test_campaign_end_turn(self) -> None:
+        route = session.ROUTES["campaign_end_turn"]
+        events = session.events_of(route).split(";")
+        self.assertEqual(events, ["on:rom_politics_rome_council", f"200:click:1920,1298{session.CLIENT}",
+                                  f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}",
+                                  "on:rom_politics_carthage_council", "on:rom_politics_rome_julia",
+                                  f"150:move:100,100{session.CLIENT}"])
+        args = session.command("s", route)
+        for flag, value in (("--mode", "campaign"), ("--mode-arg", "main_rome"), ("--set", "show_cpu_moves_level=0"),
+                            ("--stop-on-line", r"client=\(100,100\) of"),
+                            ("--live-args", f"--probe-trace {RUNS / 's' / session.PROBE_TRACE}")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertNotIn(" ", str(RUNS / "s" / session.PROBE_TRACE), "battle_ticks.py splits --live-args at spaces")
+        self.assertNotIn("--stop-after", args)
+        self.assertNotIn("--ticks", args)
+        self.assertEqual([m.pattern for m in route.markers][:5],
+                         [session.probe(a) for a in (0x106C3A92, 0x111B2A4A, 0x107E6DA0, 0x10774150, 0x107B34BA)])
+
     def test_frontend_load(self) -> None:
         route = session.ROUTES["frontend_load"]
         events = session.events_of(route).split(";")

@@ -1567,6 +1567,17 @@ its one run to the menu, because the stop note `run_original.blocked` stands.
 Two lifted runs, or one side alone, never count for the battle rung
 (`milestones.battle_check`).
 
+A campaign has no such file (`docs/gameplay_identity.md`). For a change
+meant to leave a campaign's behaviour as it was,
+`scripts/lift/campaign_identity.py compare <run A> <run B>` compares two runs
+of `session.py`'s route `campaign_end_turn` (Rome's first turn ended, every
+faction's turn, Rome's second turn begun, `live.exe --probe-trace`) on the
+engine's own observables: the checksum the turn advance logs after each
+faction's turn (`ebx` at the probe `0x10774150`), the campaign events in
+order, the game's log to Rome's second turn without its timed lines, and the
+autosave with its wall-clock values excused by named rules
+(`docs/gameplay_identity.md`, "The campaign identity check").
+
 ### Battle pace: frames versus ticks
 
 Why a faster frame can make the battle tick slower (lane q-pace, 2026-12-02).
@@ -1963,6 +1974,53 @@ hot functions compile to 1-4% larger objects with the markers than without and
 give the same C4883 (only `atomic_10465900`, in both forms). What costs the 2 ms is not established; a
 profiled window of the main thread from `decide` to `dispatch` in both builds
 would show it.
+
+#### A campaign end turn (lane r-campaign)
+
+Two exclusive `profile_live.py` runs of `eb7d816` (lane q-worker's `65080a4`
+on main's `0258ba9`; stand-ins off, `profile_live.py`'s default), Rome's
+first turn ended by the clicks of lane m-campaign's `t4_next_turn` from a
+fresh profile with its switches, a probe trace on (2026-12-02): from the
+end-turn warning's tick to Rome's second turn 272.17 s with linked calls on
+(the default; `live.exe` reports `linked calls: on`) and 272.36 s with
+`--link 0`, run after it (`***ROUND TIME for AI was` 229.1 and 229.7), against
+306.6 s in `97e7fd5`'s profile of lane q-lua's `7b29024` (one run each; the
+first run's window had other lanes' compilers and a link for its first two
+minutes, the second a link in its last 20 s; 18 and 17 of their frames were
+made with the game's window behind another). Both runs agree with each other
+and with `ce_id2` on the campaign identity check above. Linked calls change
+the main thread's dispatch little in this window (dispatch loop and linked
+calls 4.71% of its processor time on, 4.85% off): the call sites linked are
+the battle worker's.
+
+Where the main thread goes (`port/lifted_live/campaign_end_turn_profile_linked.tsv`,
+the run with linked calls on; the main thread ran 97.0% of the window, so it
+is the end turn's critical path): lifted code at `/Od` 52.8% of its processor
+time, the runtime helpers that code calls 27.5% (`lift_r32` 7.9%,
+`lift_sub32` 2.9%, `lift_add32` 1.7%, `lift_push32` 1.3%, `lift_pop32` 1.2%),
+lifted code at `/O2` (the hot list) 13.0%, the dispatch loop 4.4%, the
+Direct3D 11 bridge 1.4%, linked calls 0.4%, time before a wait 0.4%. It is
+flat: the busiest function is 3.2% (`0x1156d710`, hot), and the main thread's
+`/Od` functions with their helpers, 79.0% of it, spread over 1,758 functions:
+the busiest 10 hold 15.4% of the main thread, 50 hold 41.3%, 100 hold 53.6%,
+400 hold 72.2%. The lifted Lua (the functions of
+`docs/lua_binding_audit_functions.tsv` but `0x116d1f30`) is 12.03% of the
+main thread (13.93% in the AI's turns, Carthage's turn start to Rome's second
+turn), against 13.95% and 15.83% in `97e7fd5`'s profile.
+
+The first 45.6 s of the window, from the tick to Carthage's turn, are the
+autosave (SavingGame at 471.8 s): 47.9% of the main thread's processor time
+there is in the eleven functions sampled there that the inventory names
+`lzfind_*` and `lzma_*` (the image's LZMA SDK encoder: its hash-chain match
+finder, range coder and length and literal coders), and 20.8% more in
+`0x10f57120` and `0x10f56480`, whose callers are only the encoder's
+(`0x10f57120` is called from `lzma_enc_encode2` `0x10f57d00` at `0x10f57d1e`
+and `0x10f57d87`, `0x10f56480` from `0x10f57120` at `0x10f5725f`) and which
+call its functions; their names are not established. Together 30.5 s of processor time, 11.6% of the
+main thread's in the whole end turn, and none in the AI's turns. The LZMA SDK
+is third-party code: its route is the upstream release built natively, as
+Lua's is, and the autosave's bytes are what the identity check would hold it
+to.
 
 ## Mutation audit
 
