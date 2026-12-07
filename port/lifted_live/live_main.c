@@ -6357,8 +6357,11 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
  * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
  * the frustums walked, those tested against planes and the planes tested; for 0x1038a6a0 (whose entries are its entry
  * and the returns of its calls) where its runs ended, the entries walked, the ids appended and the pairs resumed. */
-#define LIVE_NATIVE_N 6
-static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0"};
+#define LIVE_NATIVE_N 8
+static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0",
+                                                          "100ff8f0", "100f28a0"};
+/* Stand-ins that leave by returning (live_ops.NATIVE_RETURNS, port/native/live_native.c), so a linked call can call them. */
+static const uint32_t g_native_returns[] = {0x100ff8f0u, 0x100f28a0u};
 void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
 void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
 void live_native_tiles_stats(uint64_t out[6]);
@@ -6371,7 +6374,8 @@ static int g_link = 1;                /* --link 0|1: linked calls (live_link_set
 #define LINK_ROOM (4u << 20)          /* host stack a linked call leaves free below it */
 
 /* The dispatch loop's entry into each function as live_link_set takes it: run()'s choice of function (find_fn), its
- * coverage and its entry count; the native stand-ins stay with run(), since a stand-in leaves by lift_leave. Then
+ * coverage and its entry count; the native stand-ins stay with run(), since a stand-in leaves by lift_leave, except
+ * those of g_native_returns, which return as a lifted function does. Then
  * links are on unless --link 0, or a feature of run() sees every transfer: --trace, --profile-top, a call record. */
 static void link_init(void) {
     static live_link_rec *recs;
@@ -6392,7 +6396,14 @@ static void link_init(void) {
         recs[i].entered = &g_entered[i];
         for (k = 0u; k < LIVE_NATIVE_N; ++k) {
             if (g_core->fns[i].entry == native[k]) {
-                recs[i].fn = NULL;
+                size_t j;
+                int returns = 0;
+                for (j = 0u; j < sizeof g_native_returns / sizeof g_native_returns[0]; ++j) {
+                    returns |= g_native_returns[j] == native[k];
+                }
+                if (!returns) {
+                    recs[i].fn = NULL;
+                }
             }
         }
     }
@@ -6409,7 +6420,7 @@ static void link_init(void) {
     live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, why == NULL);
     printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
 }
-static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+static char g_native_skip[128];       /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
  * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
  * bench, means of 2 exclusive runs each); why faster frames give fewer ticks is not known (lane p-perf's guarded
@@ -6418,8 +6429,8 @@ static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those
  * 11.27 but 7.10 ticks/s against 7.80 and 7.84 (exclusive runs qn2_all_1 against qn2_noblend_1 and qn2_noblend_2, the
  * pair's spread 0.5%), so it stays off by the same rule. */
 static const uint32_t g_native_default_off[] = {0x1156d710u, 0x11357e10u};
-static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
-static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
+static char g_native_on_list[128];    /* --native-on ENTRY (repeatable): default-off stand-ins run */
+static char g_native_off_default[128]; /* the default-off stand-ins left off in this run, for the report */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
 
 static void report(int stopped) {
@@ -6759,7 +6770,7 @@ int main(int argc, char **argv) {
             g_link = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 100ff8f0, 100f28a0)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }

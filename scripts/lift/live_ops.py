@@ -94,7 +94,10 @@ INLINE_LEAFS = {
 FORCE_RELIFT = frozenset({0x112DDEE0})
 # Inventory functions whose row of the live function table is hand-written C: live_native_<entry> in
 # port/native/live_native.c. build_live.py still lifts each as atomic_<entry>, the stand-in's fallback.
-NATIVE = frozenset({0x1156A650, 0x1018CE70, 0x1156D710, 0x11357E10, 0x11448AA0, 0x1038A6A0})
+NATIVE = frozenset({0x1156A650, 0x1018CE70, 0x1156D710, 0x11357E10, 0x11448AA0, 0x1038A6A0, 0x100FF8F0, 0x100F28A0})
+# Of those, the stand-ins that leave by returning, as a lifted function of the core objects does (live_only.h), and whose
+# lifted form does too (build_live.py keeps its lift_leave as live_only.h's macro): live.exe links calls to them.
+NATIVE_RETURNS = frozenset({0x100FF8F0, 0x100F28A0})
 
 LOCKED = {"xadd": _xadd, "inc": _unary("inc"), "dec": _unary("dec"), "or": _logic("or"), "and": _logic("and"),
           "cmpxchg": _cmpxchg}

@@ -125,13 +125,17 @@ def identity(**over) -> dict:
                                "1156d710": {"ran": 3 if name == "on" else 0, "handed_back": 0},
                                "11357e10": {"ran": 4 if name == "on" else 0, "handed_back": 0},
                                "11448aa0": {"ran": 6 if name == "on" else 0, "handed_back": 0},
-                               "1038a6a0": {"ran": 7 if name == "on" else 0, "handed_back": 0}},
+                               "1038a6a0": {"ran": 7 if name == "on" else 0, "handed_back": 0},
+                               "100ff8f0": {"ran": 8 if name == "on" else 0, "handed_back": 0},
+                               "100f28a0": {"ran": 9 if name == "on" else 0, "handed_back": 0}},
                     "capture": {"1156a650": {"calls": 5, "recorded": 5, "not_recorded": 0},
                                 "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0},
                                 "1156d710": {"calls": 3, "recorded": 3, "not_recorded": 0},
                                 "11357e10": {"calls": 4, "recorded": 4, "not_recorded": 0},
                                 "11448aa0": {"calls": 6, "recorded": 6, "not_recorded": 0},
-                                "1038a6a0": {"calls": 7, "recorded": 7, "not_recorded": 0}} if name == "off" else None}
+                                "1038a6a0": {"calls": 7, "recorded": 7, "not_recorded": 0},
+                                "100ff8f0": {"calls": 8, "recorded": 8, "not_recorded": 0},
+                                "100f28a0": {"calls": 9, "recorded": 9, "not_recorded": 0}} if name == "off" else None}
              for name in ("off", "on")}
     r = {"ticks": {"a": vn.TICKS, "b": vn.TICKS, "both": vn.TICKS, "identical": vn.TICKS, "one_side_only": [], "differing": 0},
          "conditions": {"same": True, "different": [], "not_recorded": []}, "sides": sides}

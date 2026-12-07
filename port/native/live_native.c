@@ -16,6 +16,12 @@
  * scripts/lift/verify_native.py admits a stand-in (port/native/admitted.json): its lifted function's ledger row,
  * the original bytes and the lifted function on randomised calls and on calls recorded from a real battle run
  * (live.exe --native-capture, below), and the Pydna replay's ticks with the stand-ins on and off.
+ *
+ * 0x100ff8f0 (string_find.h) and 0x100f28a0 (string_equals.h) are the stand-ins that leave by returning, as a lifted
+ * function of the core objects does (port/lifted_live/live_only.h), and so do their lifted forms (build_live.py keeps
+ * their lift_leave as the macro, live_ops.NATIVE_RETURNS): a linked call (live_link_call) can call them from a hot
+ * caller and go on at the return address, which it cannot do with a stand-in that leaves through lift_leave
+ * (live_main.c link_init).
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -32,6 +38,8 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "string_equals.h"
+#include "string_find.h"
 #include "tile_feedback.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
@@ -40,9 +48,11 @@ LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
 LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
 LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
 LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
+void atomic_100ff8f0(lift_ctx *c); /* these two return (live_ops.NATIVE_RETURNS) */
+void atomic_100f28a0(lift_ctx *c);
 
-#define NATIVE_N 6u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                      0x11448aa0, 0x1038a6a0 */
+#define NATIVE_N 8u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                      0x11448aa0, 0x1038a6a0, 0x100ff8f0, 0x100f28a0 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -71,7 +81,8 @@ int live_native_set(int on) {
 /* live.exe --native-skip ENTRY: that stand-in hands every call to its lifted function while the others run, so one
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
-    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u};
+    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
+                                               0x100ff8f0u, 0x100f28a0u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] == entry) {
@@ -85,8 +96,9 @@ int live_native_skip(uint32_t entry) {
 /* Calls at a stand-in's entry while the stand-ins are on: [2k] ran natively, [2k+1] handed to the lifted
  * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
- * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h) and 5 (0x1038a6a0, whose "entries" are its
- * entry and the returns of its three calls, cell_pairs.h). live.exe prints them in its report. */
+ * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
+ * entry and the returns of its three calls, cell_pairs.h), 6 (0x100ff8f0) and 7 (0x100f28a0). live.exe prints them in
+ * its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -129,6 +141,10 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_PAIRS_FIRST 256u
 #define CAP_PAIRS_EVERY 1024u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
+#define CAP_STR_FIRST 256u             /* 0x100ff8f0 and 0x100f28a0: many calls, each small */
+#define CAP_STR_EVERY 4096u
+#define CAP_STR_BYTES 0x4000000ull     /* 64 MiB each */
+#define CAP_STR_CASE_BYTES 0x40000u    /* 256 KiB: a call with a longer string is not recorded */
 #define CAP_PAIRS_RANGES 16384u
 #define CAP_PAIRS_PTRS 16384u
 #define CAP_CASES 16384u
@@ -239,11 +255,13 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 3u ? CAP_BLEND_FIRST
                      : idx == 4u ? CAP_FRUSTUM_FIRST
                      : idx == 5u ? CAP_PAIRS_FIRST
+                     : idx >= 6u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
                      : idx == 3u ? CAP_BLEND_EVERY
                      : idx == 4u ? CAP_FRUSTUM_EVERY
                      : idx == 5u ? CAP_PAIRS_EVERY
+                     : idx >= 6u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
@@ -321,7 +339,8 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
     ok = cap_bytes + size + data <= CAP_BYTES && (uint64_t)cap_written[idx] < CAP_CASES &&
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
-         (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES);
+         (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
+         (idx < 6u || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
@@ -811,6 +830,98 @@ done:
     free(k);
 }
 
+/* 0x100ff8f0 at its entry (string_find.h): the frame [esp0 - 20, esp0 + 12), the two strings' fields [ECX, ECX + 12)
+ * and [arg1, arg1 + 12), the string's bytes [hay, hay + hay_len) (the core checks them all) and the needle [needle,
+ * needle + len) when the search reads it; a call whose lengths the core declines, or with more than
+ * CAP_STR_CASE_BYTES of either, is not recorded. Pointers: ESP, ECX, [esp0 + 4] = arg1, ECX + 8 = the string's bytes,
+ * arg1 + 8 = the needle's. Its calls are many (every lookup of a name of the start-up's tables), so the sample is thin
+ * and has a budget of its own (CAP_STR_*). */
+static void cap_100ff8f0(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[6]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], ecx = c->r[LM_ECX], arg1, len, hay_len, hay, pos, start, end;
+    cap_case k;
+    if (!cap_wanted(6u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, esp0 - 20u, 32u, 0u);
+    cap_range(&k, c->pt, ecx, 12u, 0u);
+    if (k.bad) {
+        cap_write(c, 6u, call, &k);
+        return;
+    }
+    arg1 = native_rd32(esp0 + 4u);
+    cap_range(&k, c->pt, arg1, 12u, 0u);
+    if (k.bad) {
+        cap_write(c, 6u, call, &k);
+        return;
+    }
+    len = native_rd32(arg1);
+    hay_len = native_rd32(ecx);
+    hay = native_rd32(ecx + 8u);
+    pos = native_rd32(esp0 + 8u);
+    if (hay_len >= 0x80000000u || len >= 0x80000000u || hay_len > CAP_STR_CASE_BYTES || len > CAP_STR_CASE_BYTES) {
+        k.bad = 1;
+        cap_write(c, 6u, call, &k);
+        return;
+    }
+    start = hay + (pos < hay_len ? pos : hay_len);
+    end = hay + hay_len;
+    cap_range(&k, c->pt, hay, hay_len, 0u);
+    if (end - start >= len) {
+        cap_range(&k, c->pt, native_rd32(arg1 + 8u), len, 0u);
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ECX);
+    cap_ptr(&k, NATIVE_PTR_MEM, esp0 + 4u);
+    cap_ptr(&k, NATIVE_PTR_MEM, ecx + 8u);
+    cap_ptr(&k, NATIVE_PTR_MEM, arg1 + 8u);
+    cap_write(c, 6u, call, &k);
+}
+
+/* 0x100f28a0 at its entry (string_equals.h): the frame [esp0 - 4, esp0 + 12), the two strings' fields [a, a + 12) and
+ * [b, b + 12), and, when their lengths are equal, their bytes [pa, pa + len) and [pb, pb + len); a call whose length
+ * the core declines, or with more than CAP_STR_CASE_BYTES, is not recorded. Pointers: ESP, [esp0 + 4] = a,
+ * [esp0 + 8] = b, and a + 8, b + 8 when their bytes are recorded. Sampled as 0x100ff8f0 is (CAP_STR_*). */
+static void cap_100f28a0(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[7]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], a, b, len;
+    cap_case k;
+    if (!cap_wanted(7u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, esp0 - 4u, 16u, 0u);
+    if (k.bad) {
+        cap_write(c, 7u, call, &k);
+        return;
+    }
+    a = native_rd32(esp0 + 4u);
+    b = native_rd32(esp0 + 8u);
+    cap_range(&k, c->pt, a, 12u, 0u);
+    cap_range(&k, c->pt, b, 12u, 0u);
+    if (k.bad) {
+        cap_write(c, 7u, call, &k);
+        return;
+    }
+    len = native_rd32(a);
+    if (len == native_rd32(b) && len != 0u) {
+        if (len > CAP_STR_CASE_BYTES) {
+            k.bad = 1;
+            cap_write(c, 7u, call, &k);
+            return;
+        }
+        cap_range(&k, c->pt, native_rd32(a + 8u), len, 0u);
+        cap_range(&k, c->pt, native_rd32(b + 8u), len, 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, a + 8u);
+        cap_ptr(&k, NATIVE_PTR_MEM, b + 8u);
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_MEM, esp0 + 4u);
+    cap_ptr(&k, NATIVE_PTR_MEM, esp0 + 8u);
+    cap_write(c, 7u, call, &k);
+}
+
 /* ---- x87 -------------------------------------------------------------------------------------------------
  * The host x87 unit holds the guest's x87 state (as for the lifted code's own x87 thunks). */
 LIFT_THUNK(native_x87_fld_m32) = {0xd9, 0x01, 0xc3};   /* fld dword [rcx] */
@@ -1116,4 +1227,63 @@ void live_native_1038a6a0(lift_ctx *c) {
         ((_JUMP_BUFFER *)c->jb)->MxCsr = o.mx_call;
     }
     atomic_1038a6a0(c);
+}
+
+/* ---- 0x100ff8f0: the first place a counted byte string holds another (string_find.h) ----------------------------
+ * The stand-in runs the whole function from its entry; anywhere else (no call leaves it, so only a resumed fault or
+ * stop would enter it there), while the stand-ins are off and when the core declines, the lifted function runs. It
+ * returns instead of leaving through lift_leave, and so does that lifted form (live_ops.NATIVE_RETURNS): live.exe
+ * links calls to it (link_init). */
+void live_native_100ff8f0(lift_ctx *c) {
+    native_find_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    if (c->eip == NATIVE_FIND_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_100ff8f0(c);
+    }
+    if (c->eip != NATIVE_FIND_ENTRY || !native_on_k(6u)) {
+        atomic_100ff8f0(c);
+        return;
+    }
+    if (!native_find_run(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(13u);
+        atomic_100ff8f0(c);
+        return;
+    }
+    native_count(12u);
+    c->r[LM_EAX] = o.eax;               /* 0x100ffa01 cmove eax, edx */
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = 0xffffffffu;         /* 0x100ff9f6 or edx, -1 */
+    (void)lift_add32(c, esp0 - 8u, 8u); /* 0x100ffa05 add esp, 8: the flags at the ret */
+    c->eip = native_rd32(esp0);         /* 0x100ffa08 ret 8: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 12u;
+}
+
+/* ---- 0x100f28a0: whether two counted byte strings hold the same bytes (string_equals.h) ------------------------
+ * As 0x100ff8f0: the whole function from its entry, else the lifted function; both return. */
+void live_native_100f28a0(lift_ctx *c) {
+    native_eq_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    if (c->eip == NATIVE_EQ_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_100f28a0(c);
+    }
+    if (c->eip != NATIVE_EQ_ENTRY || !native_on_k(7u)) {
+        atomic_100f28a0(c);
+        return;
+    }
+    if (!native_eq_run(c->pt, esp0, &o)) {
+        native_count(15u);
+        atomic_100f28a0(c);
+        return;
+    }
+    native_count(14u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    if (o.equal) {
+        (void)lift_sub32(c, o.eax, o.eax); /* 0x100f28b8 / 0x100f28c9 cmp eax, esi: equal */
+    } else {
+        (void)lift_logic8(c, 0u); /* 0x100f28ae / 0x100f28d1 xor al, al */
+    }
+    c->eip = native_rd32(esp0); /* 0x100f28b0 / 0x100f28d0 / 0x100f28d4 ret: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 4u;
 }
