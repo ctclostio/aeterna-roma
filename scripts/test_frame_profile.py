@@ -16,16 +16,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
-import frame_profile  # noqa: E402
-import test_pace_trace  # noqa: E402
+try:
+    import frame_profile  # noqa: E402
+    import test_pace_trace  # noqa: E402
+except ImportError as error:  # frame_profile imports profile_live, which needs capstone (the CI Python jobs install no packages)
+    frame_profile = None
+    test_pace_trace = None
+    IMPORT_ERROR = str(error)
+else:
+    IMPORT_ERROR = ""
+NEEDS_FRAME_PROFILE = unittest.skipIf(frame_profile is None, f"frame_profile needs capstone: {IMPORT_ERROR}")
 
 try:
     import capstone
     from image import IMAGE_BASE, IMAGE_PATH, load_image
 except ImportError:  # capstone is not installed everywhere
     capstone = None
+    IMAGE_PATH = Path("")
 
-OWN = {**frame_profile.FRAME_PROBES, **frame_profile.POOL_PROBES, **frame_profile.SITE_PROBES}
+OWN = {**frame_profile.FRAME_PROBES, **frame_profile.POOL_PROBES, **frame_profile.SITE_PROBES} if frame_profile else {}
 # probe -> the instruction there as capstone prints it (the calls the descriptions name)
 CALLS = {
     0x100DCE61: "call dword ptr [eax + 0x360]",
@@ -93,6 +102,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(self.insns(0x11386310)[0x1138632B][1], "ret")  # jwait_end: 0x11386310's only exit
 
 
+@NEEDS_FRAME_PROFILE
 class TextTests(unittest.TestCase):
     def test_probes_line_lists_every_probe_once(self):
         listed = [int(a, 16) for a in ",".join(f"{a:08x}" for a in frame_profile.PROBES).split(",")]

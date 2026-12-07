@@ -1003,7 +1003,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`), and runs REP STOS and REP MOVS with DF clear (`lift_stos`, `lift_movs`) as `lift_rt.c`'s loop with whole-page blocks between its iterations |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 1,315 (1,300 inventory, 42 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 15 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); and 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv` | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 1,456 (1,440 inventory, 49 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 16 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv`; and 141 the main thread's battle-frame rows (140 inventory, 1 extra; `hot_list.py --share 0.0002 --extra` over the three windows of `frame_windows/` summed, lane q-frame) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)` |
 | native stand-ins (`live_ops.NATIVE`) | 6 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `11448aa0` and `1038a6a0` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` and `11357e10` are admitted but off unless live.exe is given `--native-on <entry>` (`live_main.c` `g_native_default_off`, `b03b7c2`, `013248e`) |
@@ -2109,6 +2109,115 @@ and linked calls 4.4 ms of it, the bridge 1.6, the rest spread over many
 render functions, none over 1.5 ms), `0x100d7090`'s own 5.7 ms, its other
 drained jobs (about 6 ms) and joins, and the tick loop's 9 ms. 30 frames a
 second (33.3 ms) keeps 9.98 ticks a second by the rule.
+
+#### Cutting the main thread's frame (lane q-frame, stage frame-cut)
+
+Three changes down that table, each measured against the build without it.
+Pydna replays, ticks 280-387, each run with the machine to itself, in this
+order (one exclusive hold each, `battle_ticks.py run --exclusive`), every
+run 388 of 388 ticks identical to fc_A_1. Every Present was made with the
+game's window behind another one (Windows kept the foreground with
+steamwebhelper's window in six runs, Windows Terminal's in fc_B_2), so these
+are behind figures. Both builds carry `frame_profile.py`'s probes and write a trace:
+base (HEAD `da735a3`, the stage before's probe build 3: lifted.dll
+`4eb245a7`, live.exe `6ad701b6`) and new (lifted.dll `3d6039de`, live.exe
+`e7b7e145`: the main thread's hot additions and the linked import calls,
+which `--link-imports 0` turns off in the same build). Presents a second
+and the main loop's own measure of its frame (its `timeGetTime`
+milliseconds) from `pace_trace.py report` over the ticks; `battle_ticks.py
+bench`'s frames a second over its `[fps]` span in brackets; T - N the game
+clock's lead over the next tick at tick 280's pop (`pace_trace.py rule
+--own`); cut: frames whose time the provider dropped (T held at N plus the
+300 ms cap).
+
+| run | build | live.exe arguments | ticks/s | Presents/s (bench) | frame ms, median (p10-p90) | frames a tick (p90) | W ms | R ms | T - N at 280 | cut | compilers |
+|---|---|---|---:|---|---|---|---:|---:|---:|---|---|
+| fc_A_1 | base | | 10.219 | 12.62 (12.77) | 81.0 (69-83) | 1 (2) | 54.5 | 64.9 | 294 | 0 of 132 | none |
+| fc_B_1 | new | `--link-imports 0` | 10.231 | 13.11 (13.14) | 77.0 (67-81) | 1 (2) | 53.9 | 63.8 | 289 | 0 of 137 | one in a poll |
+| fc_C_1 | new | | 10.240 | 13.31 (13.21) | 76.0 (66-81) | 1 (2) | 52.9 | 62.5 | 284 | 0 of 139 | one at its end |
+| fc_D_1 | new | `--native-on 1156d710 --native-on 11357e10` | 10.216 | 21.90 (22.18) | 43.0 (38-53) | 2 (3) | 50.9 | 60.9 | 255 | 0 of 229 | none |
+| fc_D_2 | new | the same | 10.217 | 21.90 (22.21) | 44.0 (38-53) | 2 (3) | 50.3 | 60.1 | 255 | 0 of 229 | none |
+| fc_C_2 | new | | 10.263 | 13.44 (13.49) | 76.0 (65-79) | 1 (2) | 51.9 | 61.5 | 287 | 0 of 140 | none |
+| fc_B_2 | new | `--link-imports 0` | 10.251 | 13.43 (13.61) | 75.5 (65-80) | 1 (2) | 52.5 | 62.2 | 291 | 0 of 140 | one at its end |
+| fc_A_2 | base | | not a measurement: from its 41st Present (132.7 s into the run) every one answered DXGI_STATUS_OCCLUDED (274 of 314), its run took 271 s against 168-173, and 7 compilers ran at its end | | | | | | | | |
+| fc_A_3 | base | | not a measurement either (its replacement, the ninth exclusive run): another lane's build was running at its end (31 compilers), Windows gave the game's window the foreground for 16 of 29 looks, and 36 of 116 frames were cut; 9.210 ticks a second, 9.99 Presents a second, frame 99.0 ms | | | | | | | | |
+
+The main thread's frame by `frame_profile.py table` over each run's trace
+(ms a frame, wall / processor; "own" is a region's time without the calls
+nested in it):
+
+| run | frame, mean / median | processor | not running | render frame `0x1140b350` own | `0x1156d710` | `0x11357e10`'s drained row jobs | `0x100d7090` own | `0x1043de30`'s drained jobs | tick loop: after join, after decide |
+|---|---|---:|---:|---|---|---|---|---|---|
+| fc_A_1 | 79.25 / 80.6 | 68.56 | 10.69 | 19.93 / 18.62 | 17.80 / 17.09 | 13.09 / 11.98 | 11.46 / 5.25 | 2.46 / 2.29 | 4.25, 3.59 |
+| fc_B_1 | 76.25 / 77.5 | 66.70 | 9.55 | 18.66 / 17.58 | 17.64 / 17.11 | 11.22 / 10.51 | 11.10 / 5.07 | 4.15 / 3.88 | 3.64, 3.29 |
+| fc_B_2 | 74.46 / 75.6 | 65.62 | 8.84 | 18.70 / 17.79 | 17.67 / 17.14 | 9.87 / 9.32 | 10.87 / 5.02 | 4.25 / 4.07 | 3.58, 3.19 |
+| fc_C_1 | 75.13 / 76.0 | 65.36 | 9.77 | 18.80 / 17.85 | 17.71 / 17.23 | 10.43 / 9.45 | 11.14 / 5.02 | 3.97 / 3.73 | 3.74, 3.23 |
+| fc_C_2 | 74.39 / 75.7 | 64.55 | 9.84 | 18.59 / 17.44 | 17.74 / 17.07 | 10.21 / 9.46 | 10.89 / 4.93 | 3.75 / 3.48 | 3.59, 3.21 |
+| fc_D_1 | 45.67 / 43.8 | 36.37 | 9.30 | 18.30 / 17.29 | 1.56 / 1.50 | 0.02 / 0.02 | 11.55 / 4.93 | 4.41 / 3.69 | 2.27, 1.98 |
+| fc_D_2 | 45.67 / 43.5 | 36.45 | 9.22 | 18.30 / 17.30 | 1.52 / 1.47 | 0.02 / 0.02 | 11.69 / 4.94 | 4.37 / 3.80 | 2.24, 1.98 |
+
+1. The main thread's cold functions on the hot list (`213e841`, kept). The
+   three profiled windows of the stage before (`frame_windows/`, 1,407 look
+   rounds together; `hot_list.py` now sums several) gave 141 functions at
+   `--share 0.0002 --extra`, 10.9% of the main thread's lifted cycles in
+   them; all 1,456 hot functions verified in their `/O2` form. fc_B against
+   fc_A_1: 13.11-13.43 Presents a second against 12.62 (the stage before's
+   traced runs of the probe builds: 12.31-12.71), the frame 75.5-77.0 ms against 81.0, the
+   main thread's processor 65.6-66.7 ms a frame against 68.6, and 10.231-10.251
+   ticks a second against 10.219: frames up beyond what fc_A_1 and the
+   stage before's five traced runs of the probe builds spread over, ticks
+   held. The render frame's own time fell 1.2 ms and the tick loop's 1 ms.
+2. Linked import calls (`5681f9e`, reverted by `562efe9`). A linked site
+   that called an import left to `run()`, and every linked caller around it
+   returned too and was re-entered by `run()` at its return address; the
+   main thread makes about 9,200 import calls a frame. With the site making
+   the import's call itself (`run()`'s own code, moved into `import_call`),
+   the run's transfers through `run()` fell from 436-460 M to 367-369 M, but
+   fc_C against fc_B stayed within the spread: 13.31-13.44 against
+   13.11-13.43 Presents a second, the frame 76.0 against 75.5-77.0 ms,
+   10.240-10.263 against 10.231-10.251 ticks a second, W 51.9-52.9 against
+   52.5-53.9 ms. The render frame's own time did not move (17.44-17.85 ms
+   processor against 17.58-17.79), so the import calls' trips through
+   `run()` are not where its time in `run()` goes. Reverted; the commit keeps
+   the code.
+3. Both admitted stand-ins on (`--native-on 1156d710 --native-on 11357e10`,
+   on build new with item 2 on). fc_D against fc_C: 21.90 Presents a second
+   against 13.31-13.44 (+63%), the frame 43-44 ms against 76, the main
+   thread's processor 36.4 ms against 64.6-65.4; W 50.3-50.9 against
+   51.9-52.9. Ticks: 10.216-10.217 a second
+   against 10.240-10.263, below that spread, so by the rule they stay off
+   by default (`g_native_default_off` unchanged). A tick took two frames at
+   the median and three at the p90; every tick had a busy poll among the
+   frames before it (107 of 107, against 9 of 107 in the other runs); no
+   frame's time was cut (0 of 229): within the window the battle kept its
+   clock. The difference in the
+   window's rate is the lead it starts with: T - N at tick 280's pop was 255
+   ms in both fc_D runs against 284-294 in all the others, and
+   `pace_trace.py rule` over fc_D_1's R with every frame 43.5 ms gives 10.207
+   ticks a second from a lead of 255 ms and 10.249 from 285, the same as over
+   fc_C_1's R. Why the stand-ins' runs reach tick 280 with less lead is not
+   established.
+
+The rule over these runs' R (median 60.1-64.9 ms), every frame of one
+length, ticks a second from a lead of 0 / 300 ms at tick 280: 76 ms 9.985 /
+10.277; 63 ms 8.450-9.991 / 8.450-10.231 (at R itself: one frame a tick or
+two, as each tick's R falls); 57 ms 8.42-9.03; 50 ms 9.554; 46 ms 9.983 /
+10.247; 43.5 ms 9.999 / 10.249; 40 ms 9.981 / 10.288; 38 ms 9.985 / 10.277;
+33.3 ms 9.979 / 10.266; 25 ms 10.000 / 10.288; 16.7 ms 9.996 / 10.284. So
+frames between about 48 ms and R lose ticks, frames longer than R keep one a
+tick, and frames of 46 ms or less keep ten a second. With the hot additions
+alone the frame (75.5-77 ms) is still longer than R (62-64 ms): one frame a
+tick. With the stand-ins on it is 43-44 ms, two frames a tick.
+
+The cumulative table (Presents a second and ticks a second over ticks
+280-387, the frame's median in ms):
+
+| step | runs | Presents/s | ticks/s | frame ms | outcome |
+|---|---|---|---|---|---|
+| base (`da735a3`) | fc_A_1 (fc_A_2 and fc_A_3 void) | 12.62 | 10.219 | 81.0 | one base run in this stage; the stage before's traced probe-build runs 12.31-12.71 Presents/s |
+| + the main thread's hot additions | fc_B_1, fc_B_2 | 13.11-13.43 | 10.231-10.251 | 75.5-77.0 | kept (`213e841`) |
+| + linked import calls | fc_C_1, fc_C_2 | 13.31-13.44 | 10.240-10.263 | 76.0 | within the spread of the step before: reverted (`562efe9`) |
+| + both stand-ins on (on the step before) | fc_D_1, fc_D_2 | 21.90 | 10.216-10.217 | 43.0-44.0 | ticks below the step before's spread: off by default |
 
 ## Mutation audit
 
