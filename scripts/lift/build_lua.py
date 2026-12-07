@@ -12,6 +12,12 @@ sources are copied to generated/lua_native/src with that file in it; the copy is
 luaconf.h routes four things through hooks (port/lua_native/luaimg.h): numbers to text, text to numbers, the float
 pow and the error longjmp. The library leaves them undefined; luaimg_host.c defines them with the host's C runtime for
 the test (port/lua_native/test_lua_native.c), and a binding in the live runner can define them with the image's own.
+lbaselib.c, liolib.c, lmathlib.c and loslib.c are compiled with port/lua_native/luaimg_libs.h forced in (FORCED), which
+sends their printing, file-creating, process, random-number, clock and pow calls to more hooks of luaimg.h
+(luaimg_host.c's call the host's functions).
+
+build_live.py links the library into live.exe (port/lifted_live/lua_bind.c, live.exe --lua-native 1) through ensure(),
+which builds it only when its inputs changed (the stamp generated/lua_native/.stamp) and does not run the test.
 
 Compiled as C (the image's OP_MOD floors in double after a float divide, 0x10f4c946-0x10f4c99f: C's floor, not
 C++'s float overload), x64, /W3 /O2, without the interpreter and compiler programs (lua.c, luac.c, print.c).
@@ -42,6 +48,11 @@ PORT = ROOT / "port" / "lua_native"
 OUT = ROOT / "generated" / "lua_native"
 PROGRAMS = ("lua.c", "luac.c", "print.c")  # the release's stand-alone programs, not the library
 CFLAGS = ["/nologo", "/std:c17", "/TC", "/W3", "/O2", "/Z7", "/guard:cf-", "/GS-", "/D_CRT_SECURE_NO_WARNINGS"]
+# The release's sources compiled with luaimg_libs.h forced in: the libraries whose C runtime calls print, create or
+# change files, or start or end processes.
+FORCED = ("lbaselib.c", "liolib.c", "lmathlib.c", "loslib.c")
+HOOK_HEADERS = ("luaconf.h", "luaimg.h", "luaimg_libs.h")  # port/lua_native/, copied beside the sources
+STAMP = OUT / ".stamp"
 # A compiler or linker warning line: "<file>(<line>[,<column>]): warning C<code>: <text>" from cl,
 # "<where> : warning LNK<code>: <text>" from link or lib.
 WARNING = re.compile(r"^(?P<where>.*?)\s*:\s*warning (?P<code>(?:C|LNK)\d+)\s*:\s*(?P<text>.*)$")
@@ -87,14 +98,41 @@ def build() -> tuple[Path, list[str]]:
     for path in sorted((UPSTREAM / "src").iterdir()):
         if path.suffix in (".c", ".h") and path.name not in PROGRAMS:
             shutil.copyfile(path, src / path.name)
-    shutil.copyfile(PORT / "luaconf.h", src / "luaconf.h")
-    shutil.copyfile(PORT / "luaimg.h", src / "luaimg.h")
-    sources = sorted(str(p) for p in src.glob("*.c"))
+    for name in HOOK_HEADERS:
+        shutil.copyfile(PORT / name, src / name)
+    sources = sorted(str(p) for p in src.glob("*.c") if p.name not in FORCED)
+    forced = sorted(str(src / name) for name in FORCED)
     warnings = warnings_of(run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/Fo{obj}\\", *sources], cwd=OUT))
+    warnings += warnings_of(run_tool(["cl", *CFLAGS, "/c", f"/I{src}", f"/FI{src / 'luaimg_libs.h'}", f"/Fo{obj}\\",
+                                      *forced], cwd=OUT))
     lib = OUT / "lua51img.lib"
     warnings += warnings_of(run_tool(["lib", "/nologo", "/Brepro", f"/OUT:{lib}", *sorted(str(p) for p in obj.glob("*.obj"))],
                                      cwd=OUT))
     return lib, warnings
+
+
+def stamp() -> str:
+    """The SHA-256 of what the library is built from: the release's sources, the hook headers, the flags."""
+    h = hashlib.sha256(json.dumps([CFLAGS, FORCED, PROGRAMS]).encode())
+    for path in sorted((UPSTREAM / "src").iterdir()) + [PORT / name for name in HOOK_HEADERS]:
+        h.update(path.name.encode() + b"\0" + path.read_bytes())
+    return h.hexdigest()
+
+
+def ensure() -> Path:
+    """generated/lua_native/lua51img.lib, built when it is missing or its inputs changed since it was (no test run);
+    for build_live.py. Raises BuildError when the sources are not the release's or a tool fails."""
+    problems = check_sources()
+    if problems:
+        raise BuildError("third_party/lua-5.1: " + "; ".join(problems))
+    lib, want = OUT / "lua51img.lib", stamp()
+    if lib.is_file() and STAMP.is_file() and STAMP.read_text(encoding="ascii").strip() == want:
+        return lib
+    STAMP.unlink(missing_ok=True)
+    lib, warnings = build()
+    print(f"lua51img.lib built: /W3, {warning_counts(warnings)} in the release's sources (build_lua.py prints them)")
+    STAMP.write_text(want + "\n", encoding="ascii", newline="\n")
+    return lib
 
 
 def build_test(lib: Path) -> tuple[Path, list[str]]:
@@ -124,7 +162,9 @@ def main(argv=None) -> int:
     if args.check:
         return 0
     try:
+        STAMP.unlink(missing_ok=True)
         lib, lib_warnings = build()
+        STAMP.write_text(stamp() + "\n", encoding="ascii", newline="\n")
         exe, test_warnings = build_test(lib)
     except BuildError as error:
         print(str(error)[-4000:], file=sys.stderr)

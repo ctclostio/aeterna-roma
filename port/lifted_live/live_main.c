@@ -6409,6 +6409,49 @@ static void link_init(void) {
     live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, why == NULL);
     printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
 }
+/* --lua-native 0|1 (port/lifted_live/lua_bind.c, docs/lua_binding_audit.md section 12): the native x64 Lua bound at the
+ * image's Lua API entries, off unless 1; with 0 g_core stays lifted.dll's table and nothing of lua_bind.c runs.
+ * build_live.py compiles live.exe with LIVE_LUA_BIND and links lua_bind.obj and lua51img.lib; a live.exe built
+ * without them (live_private.py's) refuses 1. */
+static int g_lua_native = 0;
+/* --lua-trace PATH: each call at the adapted Lua API entries written to PATH (lua_bind.c), with either --lua-native;
+ * off unless given. LUA_TRACE_MAX calls at most. */
+static const char *g_lua_trace = NULL;
+#define LUA_TRACE_MAX 4000000u
+#ifdef LIVE_LUA_BIND
+#include "lua_bind.h"
+static int lua_host_call(uint32_t entry, uint32_t nargs, const uint32_t *args) { return guest_call(entry, nargs, args); }
+static lift_ctx *lua_host_ctx(void) { return g_c; }
+static void *lua_host_level_get(void) { return g_level; }
+static void lua_host_level_set(void *level) { g_level = (run_level *)level; }
+static uint32_t lua_host_galloc(uint32_t size) { return galloc(size, 0); }
+static int lua_host_write_allowed(const char *what, const char *path) { return write_allowed(what, path, NULL); }
+static void lua_native_init(void) {
+    static const lua_bind_host host = {lua_host_call, lua_host_ctx, lua_host_level_get, lua_host_level_set, stop,
+                                       lift_leave, lua_host_galloc, lua_host_write_allowed};
+    const live_core *core = lua_bind_core(g_core, &host);
+    if (core == NULL) {
+        die("--lua-native 1: the function table has no row for a Lua API entry");
+    }
+    g_core = core;
+    printf("lua-native: on: %u Lua API entries call the native Lua (port/lifted_live/lua_bind.c)\n", lua_bind_entries());
+}
+static void lua_native_report(void) { lua_bind_report(stdout); }
+static void lua_trace_init(void) {
+    const live_core *core = lua_bind_trace(g_core, g_lua_trace, LUA_TRACE_MAX);
+    if (core == NULL) {
+        die("--lua-trace: the trace cannot be written, or the function table has no row for a Lua API entry");
+    }
+    g_core = core;
+    printf("lua-trace: on: the calls at %u Lua API entries are written to %s\n", lua_bind_entries(), g_lua_trace);
+}
+static void lua_trace_report(void) { lua_bind_trace_end(stdout); }
+#else
+static void lua_native_init(void) { die("--lua-native 1: this live.exe was built without the native Lua (build_live.py links it)"); }
+static void lua_native_report(void) {}
+static void lua_trace_init(void) { die("--lua-trace: this live.exe was built without the native Lua's binding (build_live.py links it)"); }
+static void lua_trace_report(void) {}
+#endif
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
  * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
@@ -6587,6 +6630,12 @@ static void report(int stopped) {
             printf("; %s\n", g_native_capture);
         }
     }
+    if (g_lua_native) {
+        lua_native_report();
+    }
+    if (g_lua_trace != NULL) {
+        lua_trace_report();
+    }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),
@@ -6757,6 +6806,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--link") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--link: 0 (off) or 1 (on, the default)");
             g_link = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--lua-native") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--lua-native: 0 (off, the default) or 1 (on)");
+            g_lua_native = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--lua-trace") == 0) {
+            g_lua_trace = argv[i + 1];
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0)");
@@ -6847,6 +6901,9 @@ int main(int argc, char **argv) {
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
             "  --link 0|1             a hot function's call sites call their target's function themselves (1, the\n"
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
+            "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
+            "                        the default): port/lifted_live/lua_bind.c\n"
+            "  --lua-trace <path>     write each call at those entries (lifted or native) to path, at most 4000000\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
             "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
@@ -6861,6 +6918,12 @@ int main(int argc, char **argv) {
     }
 
     g_core = live_core_get();
+    if (g_lua_native) {
+        lua_native_init();
+    }
+    if (g_lua_trace != NULL) {
+        lua_trace_init();
+    }
     live_native_set(g_native_on);
     {
         size_t k;
