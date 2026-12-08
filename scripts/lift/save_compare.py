@@ -16,7 +16,10 @@ The file's records hold a record named COMPRESSED_DATA (the image's string 0x117
 first item is a byte array (0x46, then its length as a 7-bit varint, high group first) of a raw LZMA stream, followed
 by a record named COMPRESSED_DATA_INFO (0x11792e14, pushed at 0x10de4395) of 12 bytes: 0x08 and the u32 size
 unpacked, then 0x46 05 and the 5 LZMA property bytes. A record starts with 0x80 and its name's index, then its size
-as such a varint. The model is that stream unpacked; it must have the size COMPRESSED_DATA_INFO gives.
+as such a varint. The model is that stream unpacked, to the size COMPRESSED_DATA_INFO gives. The raw stream has no
+end mark, and it may unpack to EXCESS zero bytes more, which are not the model's: the autosave of lane r-campaign's
+profiled end turn (2026-12-02, generated/lifted/live_profile) unpacks to one 0x00 byte past the size given, and its
+model's tables end exactly at that size; t2_end_turn's and t4_next_turn's unpack to it exactly.
 
 The comparison lists the records' differing byte runs (a run ends where 64 equal bytes follow, at shifts of up to 16
 bytes on either side, so a value whose length changed does not make the rest differ), and the tables' entries that
@@ -36,6 +39,7 @@ from pathlib import Path
 MAGIC = b"\xca\xab\x00\x00"
 PACKED, INFO = "COMPRESSED_DATA", "COMPRESSED_DATA_INFO"
 SHIFT, RESYNC = 16, 64  # a differing run ends at RESYNC equal bytes, found at shifts of up to SHIFT bytes
+EXCESS = 1  # zero bytes the stream may unpack to past the size COMPRESSED_DATA_INFO gives (r-campaign's autosave)
 
 
 class Refused(ValueError):
@@ -139,11 +143,13 @@ def unpack(raw: bytes) -> Save:
         raise Refused(f"LZMA property byte {d:#x}")
     lzma1 = {"id": lzma.FILTER_LZMA1, "lc": d % 9, "lp": d // 9 % 5, "pb": d // 45, "dict_size": u32(props, 1)}
     try:
-        model = lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[lzma1]).decompress(raw[data:data + n], max_length=size + 1)
+        model = lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[lzma1]).decompress(raw[data:data + n], max_length=size + EXCESS + 1)
     except lzma.LZMAError as error:
         raise Refused(f"the {PACKED} stream does not unpack: {error}") from None
-    if len(model) != size:
-        raise Refused(f"the stream unpacks to {len(model)} bytes, {INFO} says {size}")
+    if not size <= len(model) <= size + EXCESS or any(model[size:]):
+        raise Refused(f"the stream unpacks to {len(model)} bytes, {INFO} says {size}"
+                      + (" (the bytes past it are not all zero)" if size <= len(model) <= size + EXCESS else ""))
+    model = model[:size]
     inner = tables(model)
     if inner.end != len(model):
         raise Refused(f"the model's tables end at {inner.end:#x}, its size is {len(model):#x}")

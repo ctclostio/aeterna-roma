@@ -67,6 +67,14 @@ procedure 0x100ed860 hands to 0x100d6580); the panel's OK (probe 0x111ce72d) sav
 profile, named after the box. The run ends 40 s after SavingGame (--stop-after). cs3_save, the same steps with RETURN for
 the OK: csave.save, 6780888 bytes, SavingGame at 548.3 s.
 
+campaign_end_turn (campaign start-up mode, main_rome, show_cpu_moves_level 0): a campaign end turn with every probe
+hit traced. Rome's first turn is ended (End Turn, then the tick of the end-turn warning dialog, probe 0x111b2a4a);
+SavingGame writes the autosave; every faction's turn runs (FactionTurnEnd 0x107b34ba, the turn advance's sync-logger
+call 0x10774150 once per faction turn: b17af8d); the game's line rom_politics_rome_julia after Carthage's is Rome's
+second turn, and a mouse move 150 frames later ends the run (--stop-on-line), as lane m-campaign's t4_next_turn did.
+live.exe --probe-trace writes every probe hit with the guest registers to probe_trace.tsv in the run's folder, for
+scripts/lift/campaign_identity.py, which compares two such runs on the engine's own observables.
+
 frontend_load (front_end start-up mode, from a copy of the profile of the run labelled manual_save, battle_ticks.py
 --profile-from): that save loaded through the front end. The Campaigns panel's Load Campaign opens the Load Campaign
 screen (its list: the copy's saves); the save's row, then Load (the LoadGame callback 0x1125f440's button_load branch,
@@ -118,9 +126,13 @@ class Route:
     profile_from: str | None = None  # battle_ticks.py --profile-from: the run whose profile (its saves) the run starts from
     stop_after: str | None = None    # live.exe --stop-after SPEC[+S]: the run's end once it has shown what it is for
     last_frame: bool = False         # battle_ticks.py --last-frame
+    sets: tuple[str, ...] = ()       # battle_ticks.py --set NAME=VALUE: more switch lines of user.script.txt
+    stop_on_line: str | None = None  # battle_ticks.py --stop-on-line REGEX: the run's end, by a line of live.exe's output
+    probe_trace: bool = False        # live.exe --probe-trace <run folder>/probe_trace.tsv: every probe hit with registers
 
 
 probe = gameplay_ladder.probe
+PROBE_TRACE = "probe_trace.tsv"  # in the run's folder, with probe_trace set (scripts/lift/campaign_identity.py reads it)
 QUIT_MARKERS = tuple(Marker(name, pattern) for name, pattern in zip(
     ("PostQuitMessage(0)", "entry_point returned 0", "DLL_PROCESS_DETACH", "process exit code 0"), gameplay_ladder.QUIT))
 
@@ -314,6 +326,39 @@ ROUTES: dict[str, Route] = {
             Marker("saving", probe(0x107E6DA0)),
         ),
         limit=1500, stall=600, screenshots="560,620,900,950,1000", stop_after="107e6da0+40", last_frame=True),
+    "campaign_end_turn": Route(
+        about="the Rome campaign started (campaign start-up mode, main_rome, show_cpu_moves_level 0), Rome's first turn "
+              "ended through End Turn and the end-turn warning dialog's tick, every other faction's turn, and Rome's "
+              "second turn begun; every probe hit traced (live.exe --probe-trace) for scripts/lift/campaign_identity.py",
+        mode="campaign", mode_arg="main_rome", force_exit=False, ticks=None,
+        steps=(
+            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
+                 "rom_politics_rome_council (commit b17af8d: t1_end_turn frame 537)"),
+            Step("end turn", (f"250:click:3723,2123{CLIENT}",),
+                 "End Turn at the bottom right (b17af8d: t1_end_turn frame 587); the end-turn warning dialog comes up "
+                 "(probe 111b2a4a; t1_end_turn frame 625)"),
+            Step("warning's tick", (f"300:click:1883,1038{CLIENT}",),
+                 "the warning dialog's tick, measured on t1_end_turn's frame 625 (b17af8d: t2_end_turn); the turn "
+                 "ends: the autosave (SavingGame), then the factions' turns (t2_end_turn, t4_next_turn)"),
+            Step("carthage", ("on:rom_politics_carthage_council",),
+                 "a line of the AI factions' turns (lane m-campaign's t4_next_turn: frame 644)"),
+            Step("rome's turn 2", ("on:rom_politics_rome_julia", f"150:move:100,100{CLIENT}"),
+                 "the game's line rom_politics_rome_julia after Carthage's: Rome's second turn (t4_next_turn: frame "
+                 "1160; the profile of 97e7fd5's window ends at it); the mouse moved to 100,100 150 frames later "
+                 "ends the run (stop_on_line), as t4_next_turn's did"),
+        ),
+        markers=(
+            Marker("first tick", probe(0x106C3A92)),
+            Marker("end-turn warning", probe(0x111B2A4A)),
+            Marker("saving", probe(0x107E6DA0)),
+            Marker("turn advance", probe(0x10774150)),
+            Marker("faction turn end", probe(0x107B34BA)),
+            Marker("carthage's turn", r"\[input\] on:rom_politics_carthage_council came at frame \d+"),
+            Marker("rome's turn 2", r"\[input\] on:rom_politics_rome_julia came at frame \d+"),
+        ),
+        limit=1800, stall=600, last_frame=True, sets=("show_cpu_moves_level=0",),
+        stop_on_line=r"client=\(100,100\) of", probe_trace=True),
     "frontend_load": Route(
         about="the front end of a copy of the profile of the run labelled manual_save (route campaign_save), its "
               "Campaigns panel's Load Campaign, the save in its list and Load: the saved campaign loads and its first "
@@ -367,6 +412,12 @@ def command(label: str, route: Route, limit: float | None = None, lock_wait: flo
         cmd += ["--stop-after", route.stop_after]
     if route.last_frame:
         cmd.append("--last-frame")
+    for item in route.sets:
+        cmd += ["--set", item]
+    if route.stop_on_line is not None:
+        cmd += ["--stop-on-line", route.stop_on_line]
+    if route.probe_trace:  # battle_ticks.py splits --live-args at spaces: the run folder's path has none
+        cmd += ["--live-args", f"--probe-trace {battle_ticks.OUT / label / PROBE_TRACE}"]
     if lock_wait is not None:
         cmd += ["--lock-wait", str(int(lock_wait))]
     if exclusive:
