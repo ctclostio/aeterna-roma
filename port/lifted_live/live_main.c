@@ -6434,12 +6434,12 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
  * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
  * the frustums walked, those tested against planes and the planes tested; for 0x1038a6a0 (whose entries are its entry
  * and the returns of its calls) where its runs ended, the entries walked, the ids appended and the pairs resumed. */
-#define LIVE_NATIVE_N 7
+#define LIVE_NATIVE_N 9
 static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0",
-                                                          "103c0230"};
+                                                          "103c0230", "100ff8f0", "100f28a0"};
 /* The stand-ins that leave by returning, as a lifted function does (scripts/lift/live_ops.py NATIVE_RETURNS; live_native.c):
  * a linked call reaches them. The others leave through lift_leave and stay with run(). */
-static const uint32_t g_native_returns[] = {0x103c0230u};
+static const uint32_t g_native_returns[] = {0x103c0230u, 0x100ff8f0u, 0x100f28a0u};
 void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
 void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
 void live_native_tiles_stats(uint64_t out[6]);
@@ -6479,7 +6479,14 @@ static void link_init(void) {
         recs[i].entered = &g_entered[i];
         for (k = 0u; k < LIVE_NATIVE_N; ++k) {
             if (g_core->fns[i].entry == native[k]) {
-                recs[i].fn = NULL;
+                size_t j;
+                int returns = 0;
+                for (j = 0u; j < sizeof g_native_returns / sizeof g_native_returns[0]; ++j) {
+                    returns |= g_native_returns[j] == native[k];
+                }
+                if (!returns) {
+                    recs[i].fn = NULL;
+                }
             }
         }
     }
@@ -6496,7 +6503,7 @@ static void link_init(void) {
     live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, why == NULL);
     printf("linked calls: %s%s\n", why == NULL ? "on" : "off: ", why == NULL ? "" : why);
 }
-static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+static char g_native_skip[128];       /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 /* Admitted stand-ins that stay off unless --native-on names them; 0 ends the list (C17 has no empty initializer), and
  * none is off now. 0x1156d710 and 0x11357e10 were off because on the builds before lane q-worker they bought frames
  * with ticks (main 0258ba9, both on: 9.763 ticks/s, the 300 ms catch-up cap reached at 23 of 226 frames). Lane
@@ -6506,8 +6513,8 @@ static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those
  * records), 21.12 frames a second against 13.08 (window behind at every look, not a timing figure), and the replay's
  * 388 ticks identical. The owner switched both on, 2026-12-02. */
 static const uint32_t g_native_default_off[] = {0u};
-static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
-static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
+static char g_native_on_list[128];    /* --native-on ENTRY (repeatable): default-off stand-ins run */
+static char g_native_off_default[128]; /* the default-off stand-ins left off in this run, for the report */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
 
 static void report(int stopped) {
@@ -6847,7 +6854,7 @@ int main(int argc, char **argv) {
             g_link = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230, 100ff8f0, 100f28a0)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }
