@@ -22,9 +22,9 @@
       "verified_functions_fully_covered": 11436
     },
     "live_form": {
-      "same": 11666,
+      "same": 11665,
       "atomic": 146,
-      "hot": 15,
+      "hot": 16,
       "-": 0
     },
     "functions_by_seeds": {
@@ -39,38 +39,38 @@
   },
   "hot": {
     "list": "port/lifted_live/hot_functions.tsv",
-    "list_sha256": "6ed3f5d15ebc4ff76a362c28a387e401d4ff16f723441403c832d046dd81c6b7",
-    "functions": 1315,
+    "list_sha256": "adab79efca9beb5faf745167905958364c1abe39e18dc8671e0f6a76b2d7b4d9",
+    "functions": 1456,
     "status_counts": {
-      "verified": 1315,
+      "verified": 1456,
       "mismatch": 0,
       "unsupported": 0,
       "uncomparable": 0,
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 20585,
-      "matched": 20585
+      "comparable": 22751,
+      "matched": 22751
     },
     "instructions": {
-      "total": 265151,
-      "covered_in_verified": 219800,
-      "verified_functions_fully_covered": 829
+      "total": 280992,
+      "covered_in_verified": 234471,
+      "verified_functions_fully_covered": 937
     },
     "form": {
-      "exact": 1196,
-      "no-atomic": 119,
+      "exact": 1328,
+      "no-atomic": 128,
       "-": 0
     },
     "functions_by_seeds": {
-      "16": 1314,
+      "16": 1455,
       "64": 1
     },
-    "reach_what_their_od_row_reaches": 1314,
+    "reach_what_their_od_row_reaches": 1455,
     "sources": {
       "port/lifted_live/fast_inc/lift_rt.h": "260bbdf5402e3175648216bfed1cc99f4f8cf1c2a3203a990951bfc770d5778f",
       "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
-      "scripts/lift/live_ops.py": "4d02a8a0d86eacdbe1757eb4ec47dd1e0f91cf6c5b8ded7c5fe50797356c97a7",
+      "scripts/lift/live_ops.py": "ebdf66eb6e22a045eaad2d496cce0ae5ebf81a0bf65e07d2a7e78542a23f2502",
       "LIVE_GEN_CFLAGS": "/nologo /std:c17 /TC /W0 /O2 /guard:cf- /GS- /bigobj"
     }
   },
@@ -91,15 +91,15 @@
   "files": {
     "live_extra_ledger.tsv": {
       "rows": 11827,
-      "sha256": "f8433b25a5468fb5789b760b6e98b7094dd8ff396e7be12837e6825ffd5e00d1"
+      "sha256": "1e1f7e232af26cde4d250cfd06bb7c3ae3421d8dec70822caf52ff35d26f8bd8"
     },
     "live_extra_trials.tsv": {
       "rows": 3225,
       "sha256": "c6638c89d2da636313895cb7b40b32942351f9ca8b52e0218e34358dcf16b73a"
     },
     "live_hot_ledger.tsv": {
-      "rows": 1315,
-      "sha256": "6e46834d7ad875c9a7824bd8eb860bf1f03893c2e3aa0f09c53ecd028e9a671e"
+      "rows": 1456,
+      "sha256": "db0b6774045651c3b6c05afbbac2f1e660984d5fba38a273a4fa6620f4fefcfe"
     }
   }
 }

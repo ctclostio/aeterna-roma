@@ -160,6 +160,7 @@ static char g_stop_after_what[192];
 /* Each Present's QueryPerformanceCounter, by frame (the first FRAME_STAMPS frames): [fps] lines and report(). */
 #define FRAME_STAMPS (1u << 18)
 static LONG64 g_frame_qpc[FRAME_STAMPS];
+static uint8_t g_frame_flags[FRAME_STAMPS]; /* --probe-trace's F lines: 1 answered DXGI_STATUS_OCCLUDED, 2 made in the background */
 static RECT g_client_first; /* the game window's client area at the first Present */
 
 /* ---- the desktop's display mode ----
@@ -5092,6 +5093,43 @@ static struct {
     uint64_t steps;
 } g_window_ended[WORKERS_MAX]; /* the workers that ended in the window, with their instructions in it */
 static uint32_t g_window_nended;
+/* --import-times-at ADDR:N: the window starts at the N-th hit of the probe at ADDR instead (with --probe-trace; the
+ * probe's thread starts it). --import-sites 1: in the window, the main thread's import calls are also kept by call
+ * site (the guest's return address) with the thread's processor time in the shim (QueryThreadCycleTime before and
+ * after, at the time-stamp counter's rate over the window: what the shim did not spend waiting); report() prints one
+ * "[import-site]" line each. Both are for measuring: the cycle reads cost the main thread time of their own. */
+#define ISITE_MAX 8192u
+static uint32_t g_window_at_addr, g_window_at_n;
+static volatile LONG g_window_at_hits;
+static int g_isite_on;
+static unsigned long long g_window_tsc0;
+static struct {
+    uint32_t imp, site;
+    uint64_t calls, cycles;
+    LONG64 qpc;
+} g_isite[ISITE_MAX]; /* open addressing; written by the main thread only */
+static uint32_t g_isite_n, g_isite_lost;
+
+static void isite_add(uint32_t imp, uint32_t site, LONG64 qpc, uint64_t cycles) {
+    uint32_t h = ((imp * 2654435761u) ^ (site * 40503u)) & (ISITE_MAX - 1u), n;
+    for (n = 0u; n < ISITE_MAX; ++n, h = (h + 1u) & (ISITE_MAX - 1u)) {
+        if (g_isite[h].calls == 0u) {
+            if (g_isite_n == ISITE_MAX - 1u) {
+                break; /* one slot stays empty, so every search ends */
+            }
+            g_isite[h].imp = imp;
+            g_isite[h].site = site;
+            ++g_isite_n;
+        } else if (g_isite[h].imp != imp || g_isite[h].site != site) {
+            continue;
+        }
+        ++g_isite[h].calls;
+        g_isite[h].qpc += qpc;
+        g_isite[h].cycles += cycles;
+        return;
+    }
+    ++g_isite_lost;
+}
 
 /* Under g_workers_lock (worker_track), as a worker ends: keeps what it ran in the window. A stop ends them all. */
 static void window_worker_ended(const lift_ctx *c, DWORD tid, uint32_t start) {
@@ -5111,6 +5149,7 @@ static void window_worker_ended(const lift_ctx *c, DWORD tid, uint32_t start) {
 static void window_start(void) {
     uint32_t i;
     QueryPerformanceCounter(&g_window_t0);
+    g_window_tsc0 = __rdtsc();
     for (i = 0u; i < g_nimp; ++i) {
         g_imp_calls0[i] = g_imp[i].calls;
     }
@@ -5223,6 +5262,18 @@ static void report_window(void) {
                (unsigned long long)calls, main_ms, others_ms, calls != 0u ? (main_ms + others_ms) * 1000.0 / (double)calls : 0.0);
     }
     free(idx);
+    if (g_isite_on) {
+        const double tsc_ms = (double)(now.QuadPart - g_window_t0.QuadPart) * ms / (double)(__rdtsc() - g_window_tsc0);
+        printf("window import sites:          %u (import, call site) pairs of the main thread, %u calls not kept; calls, ms in "
+               "the shim, of it the thread's processor ms (time-stamp counter %.0f Hz)\n", g_isite_n, g_isite_lost, 1.0 / tsc_ms * 1000.0);
+        for (i = 0u; i < ISITE_MAX; ++i) {
+            if (g_isite[i].calls != 0u) {
+                printf("[import-site] %s!%s site=%08x calls=%llu ms=%.3f cpu_ms=%.3f\n", g_imp[g_isite[i].imp].dll,
+                       g_imp[g_isite[i].imp].name, g_isite[i].site, (unsigned long long)g_isite[i].calls, (double)g_isite[i].qpc * ms,
+                       (double)g_isite[i].cycles * tsc_ms);
+            }
+        }
+    }
 }
 
 /* [fps] after every 50th Present: the rate from frame a's Present to frame b's, and the run time. On a guest thread,
@@ -5383,10 +5434,16 @@ static int run(uint32_t ceil) {
             }
             {
                 LARGE_INTEGER q0 = {0}, q1;
+                ULONG64 y0 = 0u, y1 = 0u;
                 const LONG timed = g_window_on; /* --import-times */
+                const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
+                const uint32_t site = sited ? rd32(esp) : 0u;
                 d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
                 if (timed) {
                     QueryPerformanceCounter(&q0);
+                }
+                if (sited) {
+                    QueryThreadCycleTime(GetCurrentThread(), &y0);
                 }
                 if ((im->sh->flags & SH_FREE) != 0u) {
                     c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
@@ -5395,9 +5452,15 @@ static int run(uint32_t ceil) {
                     c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
                     LeaveCriticalSection(&g_lock);
                 }
+                if (sited) {
+                    QueryThreadCycleTime(GetCurrentThread(), &y1);
+                }
                 if (timed) {
                     QueryPerformanceCounter(&q1);
                     _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
+                }
+                if (sited) {
+                    isite_add(k, site, q1.QuadPart - q0.QuadPart, y1 - y0);
                 }
             }
             if (rec_at != 0xffffffffu && g_rec_res != NULL) {
@@ -5444,9 +5507,11 @@ static int run(uint32_t ceil) {
                 }
                 if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
                     _InterlockedIncrement64(&g_present_occluded);
+                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 1u;
                 }
                 if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
                     _InterlockedIncrement64(&g_present_background);
+                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 2u;
                 }
                 if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
                     _InterlockedExchange(&g_frame_limit_hit, 1);
@@ -6031,8 +6096,10 @@ static void probe_first_hit(lift_ctx *c, uint32_t i) {
  * QueryPerformanceCounter, Windows thread, whether that is the main guest thread, the guest's eight general
  * registers as the probed instruction starts (live_probe_hit runs right after LIFT_I, before the instruction's own
  * statements) and the thread's QueryThreadCycleTime (the processor time the thread has had, in time-stamp counter
- * ticks) and the processor it ran on (GetCurrentProcessorNumberEx: group << 8 | number). report() writes them and
- * every Present's QueryPerformanceCounter (g_frame_qpc) to <path> as text (scripts/lift/pace_trace.py reads it), with
+ * ticks), the processor it ran on (GetCurrentProcessorNumberEx: group << 8 | number) and the two dwords at the
+ * guest's ESP (columns s0 and s1: a probe at a function's entry sees its caller there). report() writes them and
+ * every Present's QueryPerformanceCounter (g_frame_qpc) and flags (g_frame_flags) to <path> as text
+ * (scripts/lift/pace_trace.py reads it), with
  * the time-stamp counter's rate over the run and each logical processor's efficiency class and core
  * (GetSystemCpuSetInformation; on a hybrid processor the performance cores have the higher class). Without the option
  * no hit costs more than its count. A lifted.dll without live_probe_set_each traces nothing. With --probe-trace-last
@@ -6045,6 +6112,7 @@ typedef struct {
     LONG64 qpc;
     ULONG64 cycles;
     uint32_t probe, tid, main, cpu, r[LM_GPR_COUNT];
+    uint32_t s[2]; /* the two dwords at the guest's ESP: at a function's entry, its return address and first argument */
 } ptrace_rec;
 static ptrace_rec *g_ptrace;
 static volatile LONG g_ptrace_n;
@@ -6055,7 +6123,14 @@ static unsigned long long g_ptrace_tsc0;
 static void probe_each_hit(lift_ctx *c, uint32_t i) {
     LARGE_INTEGER now;
     PROCESSOR_NUMBER pn;
-    LONG k = _InterlockedIncrement(&g_ptrace_n) - 1;
+    LONG k;
+    if (g_window_at_n != 0u && g_probe_addrs[i] == g_window_at_addr && g_window_on == 0
+        && (uint32_t)_InterlockedIncrement(&g_window_at_hits) == g_window_at_n) { /* --import-times-at */
+        g_window_from = (uint64_t)g_present_count != 0u ? (uint64_t)g_present_count : 1u;
+        printf("[window] probe %08x hit %u times, after frame %llu\n", g_window_at_addr, g_window_at_n, (unsigned long long)g_window_from);
+        window_start();
+    }
+    k = _InterlockedIncrement(&g_ptrace_n) - 1;
     if ((uint32_t)k >= g_ptrace_cap) {
         if (!g_ptrace_ring) {
             return;
@@ -6070,6 +6145,8 @@ static void probe_each_hit(lift_ctx *c, uint32_t i) {
     g_ptrace[k].tid = GetCurrentThreadId();
     g_ptrace[k].main = c == g_main_ctx;
     memcpy(g_ptrace[k].r, c->r, sizeof g_ptrace[k].r);
+    g_ptrace[k].s[0] = rd32(c->r[LM_ESP]);
+    g_ptrace[k].s[1] = rd32(c->r[LM_ESP] + 4u);
     g_ptrace[k].qpc = now.QuadPart;
 }
 
@@ -6128,21 +6205,21 @@ static void ptrace_write(void) {
         }
         free(sets);
     }
-    fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\n");
+    fprintf(out, "kind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\tcycles\tcpu\ts0\ts1\n");
     for (k = g_ptrace_ring && n > g_ptrace_cap ? n - g_ptrace_cap : 0u; k < n && (g_ptrace_ring || k < g_ptrace_cap); ++k) {
         const ptrace_rec *p = &g_ptrace[k % g_ptrace_cap];
         if (p->qpc == 0) {
             continue; /* a hit still being written as the run ended */
         }
-        fprintf(out, "P\t%lld\t%08x\t%lu\t%lu\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%llu\t%lu\n",
+        fprintf(out, "P\t%lld\t%08x\t%lu\t%lu\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%08x\t%llu\t%lu\t%08x\t%08x\n",
                 (long long)((p->qpc - g_started.QuadPart) * 1000000 / freq.QuadPart), g_probe_addrs[p->probe],
                 (unsigned long)p->tid, (unsigned long)p->main, p->r[0], p->r[1], p->r[2], p->r[3], p->r[4], p->r[5], p->r[6],
-                p->r[7], (unsigned long long)p->cycles, (unsigned long)p->cpu);
+                p->r[7], (unsigned long long)p->cycles, (unsigned long)p->cpu, p->s[0], p->s[1]);
     }
     for (f = 1u; f <= frames && f <= FRAME_STAMPS; ++f) {
         if (g_frame_qpc[f - 1u] != 0) {
-            fprintf(out, "F\t%lld\t%llu\n", (long long)((g_frame_qpc[f - 1u] - g_started.QuadPart) * 1000000 / freq.QuadPart),
-                    (unsigned long long)f);
+            fprintf(out, "F\t%lld\t%llu\t%u\n", (long long)((g_frame_qpc[f - 1u] - g_started.QuadPart) * 1000000 / freq.QuadPart),
+                    (unsigned long long)f, (unsigned)g_frame_flags[f - 1u]);
         }
     }
     fclose(out);
@@ -6787,6 +6864,13 @@ int main(int argc, char **argv) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
             g_window_from = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--import-times-at") == 0) {
+            char *colon = NULL;
+            g_window_at_addr = (uint32_t)strtoul(argv[i + 1], &colon, 16);
+            g_window_at_n = colon != NULL && *colon == ':' ? (uint32_t)strtoul(colon + 1, NULL, 0) : 0u;
+            if (g_window_at_n == 0u) die("--import-times-at: ADDR:N, a probe's guest address (hex) and a hit count from 1");
+        } else if (strcmp(argv[i], "--import-sites") == 0) {
+            g_isite_on = atoi(argv[i + 1]) != 0;
         } else if (strcmp(argv[i], "--d3d11-check-unmaps") == 0) {
             g_d3d11_check = atoi(argv[i + 1]) != 0;
             d3d11_bridge_check_unmaps(g_d3d11_check);
@@ -6864,6 +6948,8 @@ int main(int argc, char **argv) {
             "  --alloc-sites <path>   write the guest's VirtualAlloc and VirtualFree calls, with return addresses\n"
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
             "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
+            "  --import-times-at A:N  time import calls from the N-th hit of the probe at A (with --probe-trace) to the report\n"
+            "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
             INP_STOP_USAGE
             INP_USAGE);
     }
