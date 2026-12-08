@@ -157,13 +157,15 @@ class LiveLedgerTests(unittest.TestCase):
 
     def test_battle_profile_is_well_formed(self) -> None:
         """port/lifted_live/battle_profile.tsv, battle_profile_hot.tsv, battle_profile_hot2.tsv,
-        startup_windows/start_to_first_frame.tsv and campaign_end_turn_profile.tsv (scripts/lift/profile_live.py
-        --write-window; hot_list.py chose sections of hot_functions.tsv from the first four): a header naming the run
-        and the build, at least 1,000 look rounds in its window, and tables that add up: a thread's kinds to its
-        cycles, the threads to the categories, the lifted functions to the categories of lifted code, helpers and
-        lift_leave's transfers, heaviest function first."""
+        startup_windows/start_to_first_frame.tsv, campaign_end_turn_profile.tsv and
+        campaign_end_turn_profile_linked.tsv (scripts/lift/profile_live.py --write-window; hot_list.py chose
+        sections of hot_functions.tsv from the first four): a header naming the run and the build, at least 1,000
+        look rounds in its window, and tables that add up: a thread's kinds to its cycles, the threads to the
+        categories, the lifted functions to the categories of lifted code, helpers and lift_leave's transfers,
+        heaviest function first."""
         for name in ("battle_profile.tsv", "battle_profile_hot.tsv", "battle_profile_hot2.tsv",
-                     "startup_windows/start_to_first_frame.tsv", "campaign_end_turn_profile.tsv"):
+                     "startup_windows/start_to_first_frame.tsv", "campaign_end_turn_profile.tsv",
+                     "campaign_end_turn_profile_linked.tsv"):
             with self.subTest(name):
                 self.check_window_profile(LIVE / name)
 
