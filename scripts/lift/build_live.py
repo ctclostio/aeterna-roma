@@ -77,6 +77,7 @@ import sys
 import time
 from pathlib import Path
 
+import build_lua
 import capstone
 import live_deps
 import live_extra
@@ -398,9 +399,14 @@ def build_exe() -> None:
     # link updates a live.pdb that is there, and /Brepro's hash then takes in what the old one held: removed first, the
     # same sources give the same live.exe (the PDB itself still differs from build to build; live.exe names it by path).
     (OUT / "live.pdb").unlink(missing_ok=True)
-    toolchain.run_tool(["cl", *EXE_CFLAGS, LINK_REPRO, f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
+    # live.exe --lua-native 1: lua_bind.c (the runner's flags) and the native Lua (build_lua.py's, rebuilt only when its
+    # inputs change); with --lua-native 0, the default, neither is called.
+    lua_lib, lua_bind = build_lua.ensure(), OUT / "lua_bind.obj"
+    toolchain.run_tool(["cl", *toolchain.RUNTIME_CFLAGS, LINK_REPRO, "/c", f"/I{toolchain.RUNTIME_DIR}",
+                        f"/I{build_lua.OUT / 'src'}", f"/Fo{lua_bind}", str(LIVE_DIR / "lua_bind.c")], cwd=OUT)
+    toolchain.run_tool(["cl", *EXE_CFLAGS, LINK_REPRO, "/DLIVE_LUA_BIND", f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
                         f"/Fe{OUT / 'live.exe'}", str(LIVE_DIR / "live_main.c"), "/link", "/INCREMENTAL:NO", "/DEBUG", LINK_REPRO,
-                        f"/STACK:{STACK}", str(OUT / "lifted.lib")], cwd=OUT)
+                        f"/STACK:{STACK}", str(OUT / "lifted.lib"), str(lua_bind), str(lua_lib)], cwd=OUT)
 
 
 def _digest(path: Path) -> str:

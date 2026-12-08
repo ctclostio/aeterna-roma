@@ -635,7 +635,12 @@ at all; step 7 measures it.
 3. **Allocation** (section 7, option A). `lua_newstate(0x10102c60, NULL)` (`0x112ada49`) becomes native
    `lua_newstate` with an allocator that guest_calls `0x10102c60` with (ud, ptr, osize, nsize), each fitting 32
    bits. Every object then sits below 4 GiB, so each pointer the guest holds (L, threads, userdata, strings) fits.
-   TODO: what alignment `0x10102c60` returns; native objects need 8.
+   Alignment (settled on lane r-lua, 2026-12-02): `0x10102c60` returns 8-byte-aligned blocks, which native objects
+   need. Its pools (sizes up to 0x10, 0x18, 0x20 and 0x50: `0x10102e30`) carve blocks of 16, 24, 32 and 80 bytes
+   from the start of chunks whose link is at the end (`0x100f0647`, `0x100f073d`). The chunks come from the CRT's
+   malloc (`0x1168d0c3` -> `0x116a59a1` -> HeapAlloc), whose blocks are 8-aligned. Larger blocks go to a dlmalloc
+   (`0x100fcc80` -> `0x101254a0`) that rounds requests to 8 (`0x101254fd`-`0x10125500`). `lua_bind.c` counts every
+   block that is not 8-aligned; the runs found none (the status at the end of this section).
 4. **Guest C functions.** `lua_pushcclosure(L, f, n)` with a guest `f` pushes `lightuserdata(f)` below the n
    upvalues, then the native trampoline closure with n+1 upvalues. The trampoline guest_calls `f` with L.
    * `lua_tocfunction` returns upvalue 1 of a trampoline. For a native function (the standard libraries), the return
@@ -666,6 +671,17 @@ at all; step 7 measures it.
    shims, path mapping and `write_allowed`, as they do now. Host `fopen` would bypass them and could write into the
    game install. `luaL_loadfile` reads through the same path. The image's `.luac` chunks have a 4-byte `size_t`
    (section 11), so a native Lua cannot load them unconverted; whether the engine loads any is still open.
+
+   Done on lane r-lua: number to text and text to number go through the image's sprintf `0x10126cd0` with its
+   `"%.14g"` `0x11846f30`, and its strtod `0x1169f033`. These are the calls its own Lua makes at `0x10f4bea4`,
+   `0x10f4bf02`, `0x10f4de9e` and `0x10f4667d`. `0x10126cd0` is UCRT's inline sprintf, statically linked. Its first
+   call is `__local_stdio_printf_options` `0x100de0d0`. The host's UCRT rounds a tie in the last digit to even,
+   where an older UCRT may not, so the host's sprintf need not give the image's text. Also done: print (step 2),
+   math.random and math.randomseed (rand `0x1169ce21`, srand `0x1169ce42`), and os.clock and os.time (clock
+   `0x116a0850`; time `0x1168ca95`, a 64-bit `time_t` in EDX:EAX). The `^` operator and math.pow go through the
+   image's SSE2 powf `0x1169b981`: x goes in the guest's xmm0 and y in its xmm1, and the result comes back in xmm0
+   (`0x10f4ca5d`-`0x10f4ca6a`, `0x116d4fac`-`0x116d4fc4`). Not done: string.format's sprintf, os.date, os.getenv,
+   os.setlocale, os.difftime, and io's reads and writes. All of these still use the host's functions.
 7. **Proof.**
    1. Each adapter against the native API, in a TEST_LIVE test with guest memory.
    2. A trace. `--lua-trace PATH` writes each call at the 70 entries: the entry, the caller's return address, the scalar
@@ -673,6 +689,15 @@ at all; step 7 measures it.
       lifted run and a native run with the same input are compared up to their first difference, for start-up to the
       menu and for section 10's campaign recipe to Rome's turn 2. This replaces `verify_native.py`'s per-call capture:
       a Lua call's input is the whole Lua heap, which a capture does not hold.
+
+      As built on lane r-lua (`live.exe --lua-trace PATH`, `scripts/lift/lua_trace.py compare`), the trace leaves
+      out two things this plan named:
+      * Results. A lifted entry can return to the dispatch loop before its result exists, at a callee that is not
+        linked, so its row never sees the result. A wrong result still shows up in the arguments of later calls.
+      * Calls made from inside the image's two Lua blocks (section 2). A native Lua makes those calls internally,
+        so they never reach the function table.
+
+      Thread ids are also numbered by first sight.
    3. `battle_ticks.py` compare of the Pydna replay's 388 ticks with `--lua-native 1`, and `gate.py --quick`.
    4. Only then the measurement: interleaved exclusive A/B pairs of section 10's window, `--lua-native 0` against
       1, on one build.

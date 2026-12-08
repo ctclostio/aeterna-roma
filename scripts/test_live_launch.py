@@ -1883,7 +1883,8 @@ class ReproducibleLinkTest(unittest.TestCase):
     def test_both_links_and_the_exe_compile_are_reproducible(self):
         (self.tmp / "live.pdb").write_bytes(b"an earlier build's")
         with mock.patch.object(self.build_live, "OUT", self.tmp), \
-                mock.patch.object(self.build_live.toolchain, "run_tool", self.fake_tool):
+                mock.patch.object(self.build_live.toolchain, "run_tool", self.fake_tool), \
+                mock.patch.object(self.build_live.build_lua, "ensure", lambda: self.tmp / "lua51img.lib"):
             self.build_live.link_dll([])
             self.build_live.build_exe()
         self.assertEqual(self.build_live.LINK_REPRO, "/Brepro")
