@@ -23,6 +23,7 @@ import live_probes  # noqa: E402
 try:
     import capstone
     import lifter
+    import live_extra
     import meta
     from image import IMAGE_BASE, IMAGE_PATH, Function, load_functions, load_image
 except ImportError as error:  # capstone is not installed everywhere
@@ -120,9 +121,10 @@ class LifterTests(unittest.TestCase):
 @unittest.skipIf(capstone is None or not IMAGE_PATH.exists(), "needs capstone and the game's DLL")
 class ImageTests(unittest.TestCase):
     def test_default_probes_are_instructions_of_the_image(self) -> None:
-        """Each default probe is an instruction of every inventory function whose body holds it."""
+        """Each default probe is an instruction of every inventory function and every function of
+        port/lifted_live/extra_functions.tsv whose body holds it (build_live.py puts probes in both)."""
         probes = live_probes.load_defaults()
-        holders = live_probes.holders(probes, load_functions())
+        holders = live_probes.holders(probes, [*load_functions(), *live_extra.load_extra()])
         found: dict[int, int] = {}
         for fn in holders:
             _, held = live_probes.insert(lifter.lift_function(meta.build_meta(fn)).code, probes)
@@ -349,6 +351,107 @@ class ImageTests(unittest.TestCase):
             self.assertIn(f"0x{addr:08x}", rows["110a47c9"])
         for addr in (0x118696A4, 0x11867644, 0x110A44BE, 0x10CCC5A0, 0x110A4CA1, 0x110C9810):
             self.assertIn(f"0x{addr:08x}", rows["110a4ca6"])
+
+    def test_the_grand_campaign_and_round_probes_are_what_probes_tsv_says(self) -> None:
+        """111ca43c and 111c9c6e: 0x111e59d0 makes the panel it names SPGrandCampaign with the vtables 0x11884110 (at +0)
+        and 0x11884204 (at +0x44), whose second slots are 0x111c94b0 (it adds button_start_campaign to the panel's +0x44
+        list) and 0x111c9960, an entry of port/lifted_live/extra_functions.tsv. 111ca43c: 0x111c9960 keeps at
+        [edi+0xac] (the panel's +0xf0) what 0x111f2b20 finds for the clicked component's name, after naming it in
+        dy_family/faction name. 111c9c6e: past the button_start_campaign test and the legendary save's, the call of
+        0x11208b60, which hands the panel's +0xbc and the first dword of the entry at its +0xf0 to 0x10ed2c00, as
+        0x11048a60's start_campaign branch hands "main_rome" and "rom_rome". 106c3d21: the push of the game's line
+        "***ROUND TIME for AI was %.1f\\n" in 0x106c3c80, after the test of the byte at +0x730."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in [*load_functions(), *live_extra.load_extra()]}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        self.assertIn(0x111C9960, live_extra.load_rows(), "the handler is lifted as an extra function")
+        make = at(0x111E59D0)
+        self.assertEqual([make[a] for a in (0x111E59DB, 0x111E5AA1, 0x111E5AA8)],
+                         [("push", "0x11884474"), ("mov", "dword ptr [ebp], 0x11884110"),
+                          ("mov", "dword ptr [ebp + 0x44], 0x11884204")])
+        self.assertEqual(text(0x11884474), b"SPGrandCampaign")
+        self.assertEqual((dword(0x11884110 + 4), dword(0x11884204 + 4)), (0x111C94B0, 0x111C9960))
+        self.assertIn(("push", "0x1186070c"), at(0x111C94B0).values())
+        handler = at(0x111C9960)
+        self.assertEqual([handler[a] for a in (0x111C997C, 0x111C997E, 0x111C9982)],
+                         [("mov", "eax, dword ptr [esi]"), ("add", "eax, 0x70"), ("call", "0x100f1700")])
+        self.assertEqual([handler[a] for a in (0x111CA36C, 0x111CA375, 0x111CA38A, 0x111CA3A2)],
+                         [("mov", "esi, dword ptr [esi]"), ("push", "0x118605d8"), ("call", "0x11020900"), ("je", "0x111cad25")])
+        self.assertEqual([handler[a] for a in (0x111CA3F1, 0x111CA417, 0x111CA431, 0x111CA437, 0x111CA43C)],
+                         [("push", "0x1188786c"), ("call", "0x11039fe0"), ("mov", "ecx, dword ptr [edi + 0xa0]"),
+                          ("call", "0x111f2b20"), ("mov", "dword ptr [edi + 0xac], eax")])
+        self.assertEqual((handler[0x111CA425], handler[0x111C9975]),
+                         (("mov", "edi, dword ptr [esp + 0x94]"), ("mov", "dword ptr [esp + 0x94], edi")))
+        self.assertEqual([text(a) for a in (0x118605D8, 0x1188786C, 0x1186070C)],
+                         [b"label", b"dy_family/faction name", b"button_start_campaign"])
+        self.assertEqual([handler[a] for a in (0x111C99EA, 0x111C99F0, 0x111C99FA, 0x111C9A13, 0x111C9A1F)],
+                         [("push", "0x1186070c"), ("call", "0x100f28e0"), ("je", "0x111c9c87"), ("lea", "eax, [edi - 0x44]"),
+                          ("mov", "dword ptr [esp + 0x94], eax")])
+        self.assertEqual([handler[a] for a in (0x111C9AF9, 0x111C9B01, 0x111C9B14, 0x111C9C67, 0x111C9C6E)],
+                         [("cmp", "byte ptr [esp + 0xaf], 0"), ("je", "0x111c9c67"), ("push", "0x118877f8"),
+                          ("mov", "ecx, dword ptr [esp + 0x90]"), ("call", "0x11208b60")])
+        self.assertEqual(text(0x118877F8), b"overwrite_legendary_save_warning_title")
+        start = at(0x11208B60)
+        self.assertEqual([start[a] for a in (0x11208C12, 0x11208C20, 0x11208C27, 0x11208C2F, 0x11208C3C)],
+                         [("mov", "ecx, dword ptr [ebx + 0xf0]"), ("mov", "eax, dword ptr [ecx + 8]"), ("push", "dword ptr [ecx]"),
+                          ("lea", "eax, [ebx + 0xbc]"), ("call", "0x10ed2c00")])
+        front = at(0x11048A60)
+        self.assertEqual([front[a] for a in (0x11048AE1, 0x11048AEF, 0x11048B10)],
+                         [("push", "0x1173fd88"), ("push", "0x117bdc0c"), ("call", "0x10ed2c00")])
+        self.assertEqual([text(a) for a in (0x1173FD88, 0x117BDC0C)], [b"rom_rome", b"main_rome"])
+        for addr in (0x111C9960, 0x11884204, 0x111E59D0, 0x11884474, 0x111CA437, 0x118605D8, 0x1188786C, 0x11208B60,
+                     0x10ED2C00, 0x11048A60):
+            self.assertIn(f"0x{addr:08x}", rows["111ca43c"])
+        for addr in (0x111C99F0, 0x1186070C, 0x111C9AF9, 0x111C9C67, 0x11208B60, 0x11208C3C, 0x10ED2C00, 0x11048B10):
+            self.assertIn(f"0x{addr:08x}", rows["111c9c6e"])
+        rnd = at(0x106C3C80)
+        self.assertEqual([rnd[a] for a in (0x106C3CDF, 0x106C3CE5, 0x106C3CEB, 0x106C3CF6, 0x106C3CFE, 0x106C3D00, 0x106C3D06,
+                                           0x106C3D11, 0x106C3D17, 0x106C3D21)],
+                         [("mov", "cl, byte ptr [eax + 0x730]"), ("cmp", "byte ptr [esi + 0x5041], cl"), ("jne", "0x106c3ddf"),
+                          ("mov", "byte ptr [esi + 0x5041], al"), ("jne", "0x106c3d11"), ("call", "dword ptr [0x1172f7c0]"),
+                          ("mov", "dword ptr [esi + 0x5044], eax"), ("call", "dword ptr [0x1172f7c0]"),
+                          ("sub", "eax, dword ptr [esi + 0x5044]"), ("push", "0x117930e0")])
+        self.assertEqual(text(0x117930E0), b"***ROUND TIME for AI was %.1f\n")
+        import compare_orig  # the image's import table: slot RVA -> dll!name
+        self.assertEqual(compare_orig.import_names(image)[0x1172F7C0 - IMAGE_BASE], "WINMM.dll!timeGetTime")
+        for addr in (0x106C3C80, 0x117930E0, 0x106C3D11, 0x106C3CFE, 0x106C3CE5, 0x106C3CF6):
+            self.assertIn(f"0x{addr:08x}", rows["106c3d21"])
+
+    def test_the_battle_setup_probe_is_what_probes_tsv_says(self) -> None:
+        """111cc53f: 0x111e3e40 makes the panel it names MPBattleSetup with the vtables 0x11884570 (at +0) and 0x11884664
+        (at +0x44), whose second slots are its set-up 0x111cba10 and its component handler 0x111cc510. The set-up keeps
+        the panel's button_ready at +0x10c and adds the panel's +0x44 to that component's list; the probe is the
+        instruction after the handler's test of the clicked component against it ([edi+0xc8] from +0x44)."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        make = at(0x111E3E40)
+        self.assertEqual([make[a] for a in (0x111E3E4B, 0x111E3F02, 0x111E3F09)],
+                         [("push", "0x1188490c"), ("mov", "dword ptr [ebp], 0x11884570"),
+                          ("mov", "dword ptr [ebp + 0x44], 0x11884664")])
+        self.assertEqual(text(0x1188490C), b"MPBattleSetup")
+        self.assertEqual((dword(0x11884570 + 4), dword(0x11884664 + 4)), (0x111CBA10, 0x111CC510))
+        setup = at(0x111CBA10)
+        self.assertEqual([setup[a] for a in (0x111CBAA6, 0x111CBABC, 0x111CBAC4, 0x111CBD2F, 0x111CBD42, 0x111CBD57)],
+                         [("push", "0x11886658"), ("call", "0x11020900"), ("mov", "dword ptr [edi + 0x10c], eax"),
+                          ("lea", "ebp, [edi + 0x44]"), ("mov", "eax, dword ptr [edi + 0x10c]"), ("call", "0x10ccc5a0")])
+        self.assertEqual(text(0x11886658), b"button_ready")
+        handler = meta.build_meta(functions[0x111CC510]).insns
+        by = {ins.address: (ins.mnemonic, ins.op_str) for ins in handler}
+        self.assertEqual([by[a] for a in (0x111CC51C, 0x111CC531, 0x111CC533, 0x111CC539, 0x111CC5CA)],
+                         [("mov", "edi, ecx"), ("mov", "eax, dword ptr [esi]"), ("cmp", "eax, dword ptr [edi + 0xc8]"),
+                          ("jne", "0x111cc5df"), ("call", "dword ptr [edx + 0x24]")])
+        k = next(i for i, ins in enumerate(handler) if ins.address == 0x111CC539)
+        self.assertEqual(handler[k + 1].address, 0x111CC53F)
+        for addr in (0x111CC510, 0x11884664, 0x111E3E40, 0x1188490C, 0x111CBA10, 0x11886658, 0x111CBAC4, 0x111CBD57,
+                     0x111CC533):
+            self.assertIn(f"0x{addr:08x}", rows["111cc53f"])
 
 
 if __name__ == "__main__":

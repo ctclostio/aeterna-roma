@@ -303,6 +303,84 @@ class RuleTests(unittest.TestCase):
             summary(log, mode="front_end")
             self.assertNotIn("battle_results", gameplay_ladder.assess([log]), why)
 
+    def test_a_campaign_from_the_menu_and_its_next_turn(self) -> None:
+        front, chosen, started = hit(0x11056DBA), hit(0x111CA43C), hit(0x111C9C6E)
+        new, world, first = hit(0x106BC068), hit(0x106BC09B), hit(0x106C3A5E)
+        warning, ended, round_ = hit(0x111B2A4A), hit(0x107B34BA), hit(0x106C3D21)
+        menu = front + chosen + started + new + world + first
+        text = menu + warning + ended + round_
+        log = self.log("cm/run.txt", text)
+        summary(log, mode="front_end")
+        found = gameplay_ladder.assess([log])
+        self.assertEqual(found["campaign_from_menu"]["evidence"], [*menu.splitlines(), "summary.json: mode front_end"])
+        self.assertEqual(found["next_turn"]["evidence"], [*text.splitlines(), "summary.json: mode front_end"])
+        self.assertIn("turn", found, "the next turn's run shows the turn end rung too")
+        self.assertNotIn("campaign_from_menu", gameplay_ladder.assess([self.log("cm2/run.txt", text)]),
+                         "no run record: the start-up mode is not known")
+        for mode in ("campaign", "campaign_load"):
+            summary(log, mode=mode)
+            found = gameplay_ladder.assess([log])
+            self.assertNotIn("campaign_from_menu", found, f"a {mode} run starts its campaign from user.script.txt")
+            self.assertNotIn("next_turn", found, f"a {mode} run")
+        stop = "STOP: guest called TerminateProcess(ffffffff, 1) from 1168d295\n"
+        for body, why in (
+                (chosen + started + new + world + first, "no front end before the Grand Campaign screen"),
+                (front + started + new + world + first, "no faction chosen on the Grand Campaign screen"),
+                (front + chosen + new + world + first, "the screen's Start Campaign not taken"),
+                (front + chosen + started + world + first, "no new campaign: a loaded one (manual_load)"),
+                (front + chosen + started + new + first, "no world created"),
+                (front + chosen + started + new + world + hit(0x106C3A92), "the first tick of a loaded world only"),
+                (front + started + chosen + new + world + first, "the Start Campaign before the faction"),
+                (front + chosen + new + started + world + first, "a new campaign before the Start Campaign"),
+                (front + chosen + started + new + first + world, "the first tick before the world"),
+                (menu + stop, "a STOP")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end")
+            self.assertNotIn("campaign_from_menu", gameplay_ladder.assess([log]), why)
+        for body, why in (
+                (warning + ended + round_ + menu, "the turn before the campaign from the menu"),
+                (menu + ended + round_, "no end-turn warning dialog: the turn not ended from the map's UI"),
+                (menu + warning + round_, "no FactionTurnEnd"),
+                (menu + warning + ended, "the AI's round not over"),
+                (menu + warning + round_ + ended, "the round's line before the turn's end"),
+                (menu + ended + warning + round_, "the turn's end before the End Turn's dialog"),
+                (text + stop, "a STOP")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end")
+            self.assertNotIn("next_turn", gameplay_ladder.assess([log]), why)
+
+    def test_a_custom_battle_from_the_menu(self) -> None:
+        front, ready, conflict = hit(0x11056DBA), hit(0x111CC53F), hit(0x1018583F)
+        text = front + ready + conflict + hit(0x102224D8)
+        log = self.log("cb/run.txt", text)
+        summary(log, mode="front_end")
+        found = gameplay_ladder.assess([log])
+        self.assertEqual(found["custom_battle_from_menu"]["evidence"], [*text.splitlines(), "summary.json: mode front_end"])
+        log.write_text(front + ready + conflict + hit(0x10222516), encoding="utf-8", newline="\n")
+        summary(log, mode="front_end")
+        self.assertIn("custom_battle_from_menu", gameplay_ladder.assess([log]), "the other Complete")
+        self.assertNotIn("custom_battle_from_menu", gameplay_ladder.assess([self.log("cb2/run.txt", text)]),
+                         "no run record: the start-up mode is not known")
+        for mode in ("battle_logger", "campaign"):
+            log.write_text(text, encoding="utf-8", newline="\n")
+            summary(log, mode=mode)
+            self.assertNotIn("custom_battle_from_menu", gameplay_ladder.assess([log]), f"a {mode} run")
+        stop = "STOP: guest called TerminateProcess(ffffffff, 1) from 1168d295\n"
+        over = hit(0x102224D8)
+        for body, why in (
+                (ready + conflict + over, "no front end"),
+                (front + conflict + over, "the set-up screen's Ready not taken: Pydna from the Historical Battles screen"),
+                (front + ready + over, "no conflict phase"),
+                (front + ready + conflict, "the battle not over"),
+                (front + ready + conflict + hit(0x102224C1), "a victory countdown only"),
+                (front + conflict + ready + over, "the conflict before the set-up's Ready"),
+                (ready + front + conflict + over, "the Ready before the front end"),
+                (front + ready + over + conflict, "the battle over before its conflict"),
+                (text + stop, "a STOP")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end")
+            self.assertNotIn("custom_battle_from_menu", gameplay_ladder.assess([log]), why)
+
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
         a, b = self.log("a.txt", "nothing\n"), self.log("b.txt", QUIT_LOG)
         c = self.log("c.txt", QUIT_LOG + hit(0x1018583F))

@@ -2,7 +2,7 @@
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
   "reached": 15,
-  "rungs": 15,
+  "rungs": 18,
   "rung": [
     {
       "id": "menu",
@@ -858,6 +858,67 @@
         ]
       },
       "recorded": "2026-12-02"
+    },
+    {
+      "id": "campaign_from_menu",
+      "name": "campaign from the menu",
+      "shows": "in a front_end run, after the front end (FrontendScreenTransition: probe 0x11056dba) a faction is chosen on the Grand Campaign screen (0x111ca43c) and its Start Campaign is taken (0x111c9c6e); a new campaign starts (NewCampaignStarted: 0x106bc068), its world is created (WorldCreated: 0x106bc09b) and its first tick runs (FirstTickAfterNewCampaignStarted: 0x106c3a5e), with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 11056dba,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111ca43c,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111c9c6e,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106bc068,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106bc09b,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a5e,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "mode=front_end"
+      ],
+      "status": "not established"
+    },
+    {
+      "id": "next_turn",
+      "name": "next turn",
+      "shows": "in the run of the rung above (its rule lines first), the campaign map's End Turn brings up the end-turn warning dialog (probe 0x111b2a4a), a faction's turn ends (FactionTurnEnd: 0x107b34ba) and the game logs the AI's round time (0x106c3d21): the AI's turns are over and the turn is the player's again, with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 11056dba,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111ca43c,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111c9c6e,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106bc068,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106bc09b,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a5e,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111b2a4a,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 107b34ba,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3d21,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "mode=front_end"
+      ],
+      "status": "not established"
+    },
+    {
+      "id": "custom_battle_from_menu",
+      "name": "custom battle from the menu",
+      "shows": "in a front_end run, after the front end (FrontendScreenTransition: probe 0x11056dba) the battle set-up screen's button_ready is taken (0x111cc53f), the battle's conflict phase starts (0x1018583f) and the battle is over (the battle script's Complete: 0x102224d8 or 0x10222516), with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 11056dba,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 111cc53f,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 102224d8,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 10222516,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "mode=front_end"
+      ],
+      "status": "not established"
     }
   ]
 }
