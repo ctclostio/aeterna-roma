@@ -1854,7 +1854,6 @@ int main(int argc, char **argv) {
             (void)f12;
         }
         {
-        {
             uint64_t c0[18], c1[18];
             int f13, f14;
             double l7 = bench_one(make_bilin, 0, 4000, &f13), n7;
