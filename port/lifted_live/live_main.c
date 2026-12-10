@@ -2539,14 +2539,77 @@ SHIM(ReadFile) {
     }
     return (uint32_t)ok;
 }
+/* The guest's StandardOutput is this process's stdout (its process parameters, PROC_PARAMS_ADDR + 0x1c), where the
+ * runner's own lines go too, and the guest's C runtime writes it in blocks that may end inside a line: a runner line
+ * printed after such a block went on at the end of the guest's line, where no "^STOP: " or "^REACHED: " finds it
+ * (gate.py's eh and re-entry steps, 2026-12-09: "...(333 records) 9STOP: instruction budget reached at 10dc7c3d").
+ * So the guest's writes there go out a line at a time: what follows the last newline of a write waits in g_out_tail
+ * and goes out with the next write that ends a line, and report() writes what is left, with a newline, before its
+ * first line. The guest is told every byte was written. A line longer than OUT_TAIL_MAX goes out as it comes. */
+#define OUT_TAIL_MAX 65536u
+static SRWLOCK g_out_lock = SRWLOCK_INIT;
+static char g_out_tail[OUT_TAIL_MAX + 1u]; /* + 1: guest_out_end's newline */
+static DWORD g_out_tail_n;
+
+static BOOL out_write(HANDLE h, const void *p, DWORD n) {
+    DWORD done = 0u;
+    return n == 0u || (WriteFile(h, p, n, &done, NULL) && done == n);
+}
+
+static BOOL guest_out(HANDLE h, const char *p, DWORD n) {
+    DWORD line = n, rest;
+    BOOL ok = TRUE;
+    while (line > 0u && p[line - 1u] != '\n') {
+        --line;
+    }
+    rest = n - line;
+    AcquireSRWLockExclusive(&g_out_lock);
+    if (line != 0u) {
+        if (g_out_tail_n == 0u) {
+            ok = out_write(h, p, line);
+        } else if (line <= OUT_TAIL_MAX - g_out_tail_n) { /* one write: no runner line between the two parts */
+            memcpy(g_out_tail + g_out_tail_n, p, line);
+            ok = out_write(h, g_out_tail, g_out_tail_n + line);
+        } else {
+            ok = out_write(h, g_out_tail, g_out_tail_n) && out_write(h, p, line);
+        }
+        g_out_tail_n = 0u;
+    }
+    if (rest > OUT_TAIL_MAX - g_out_tail_n) {
+        ok = out_write(h, g_out_tail, g_out_tail_n) && out_write(h, p + line, rest) && ok;
+        g_out_tail_n = 0u;
+    } else {
+        memcpy(g_out_tail + g_out_tail_n, p + line, rest);
+        g_out_tail_n += rest;
+    }
+    ReleaseSRWLockExclusive(&g_out_lock);
+    return ok;
+}
+
+static void guest_out_end(void) {
+    AcquireSRWLockExclusive(&g_out_lock);
+    if (g_out_tail_n != 0u) {
+        g_out_tail[g_out_tail_n] = '\n';
+        out_write(GetStdHandle(STD_OUTPUT_HANDLE), g_out_tail, g_out_tail_n + 1u);
+        g_out_tail_n = 0u;
+    }
+    ReleaseSRWLockExclusive(&g_out_lock);
+}
+
 SHIM(WriteFile) {
     DWORD n = 0u;
     BOOL ok;
+    HANDLE h = H(a[0]);
     if (a[4] != 0u) {
         stop("WriteFile with OVERLAPPED is not implemented");
         return 0u;
     }
-    ok = WriteFile(H(a[0]), PTR(a[1]), a[2], &n, NULL); /* the handle was opened under the write rule, or is a console */
+    if (a[1] != 0u && h == GetStdHandle(STD_OUTPUT_HANDLE) && h != NULL && h != INVALID_HANDLE_VALUE) {
+        ok = guest_out(h, PTR(a[1]), a[2]);
+        n = ok ? a[2] : 0u;
+    } else {
+        ok = WriteFile(h, PTR(a[1]), a[2], &n, NULL); /* the handle was opened under the write rule, or is a console */
+    }
     LAST_ERROR();
     if (a[3] != 0u) {
         wr32(a[3], n);
@@ -6570,6 +6633,7 @@ static void report(int stopped) {
     const uint32_t *entered = g_entered;
     uint64_t main_steps = g_main_ctx != NULL ? g_main_ctx->steps : 0ull, total_steps;
     uint64_t total_transfers = g_thread_transfers + (uint64_t)g_other_transfers;
+    guest_out_end(); /* the guest's unfinished line, ended: the report's lines each start a line */
     AcquireSRWLockShared(&g_workers_lock); /* a worker that ends meanwhile is counted once */
     for (; running < g_nworkers; ++running) {
         running_steps += g_workers[running]->steps;
