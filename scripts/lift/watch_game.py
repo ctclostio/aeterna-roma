@@ -106,7 +106,11 @@ for and holds no result. (The result is in event 24, which Windows writes for ev
 It misses the opens between the program's start and the moment the session records: 0.03 to 0.22 s in ten runs here
 (the wait for the next look at the process list, then opening the session); what the program opens before that is
 not in the list. A run the monitor did not see has no list. Errors in this part are logged and never stop the
-Direct3D record.
+Direct3D record. While it awaits the first process, for the first FIRST_POLL_SECONDS of a wait, it looks every
+FIRST_POLL instead of every POLL: watch_lifted.py starts its run a fixed time after the monitor has armed, and three
+such runs of 2026-12-09 were seen 0.231, 0.248 and 0.244 s after their start, while the lifted build of that day
+opens its game DLLs, its profile folders and every pack's first three times (the VFS's first pass) within 0.25 s of
+its start: the last two lists began at data\tiles.pack's fourth open, and the VFS rung compared them as different.
 
 NOT CHECKED. The original game has never been watched: everything here was run on port/lifted_live/test_d3d_probe.c,
 built 32-bit and 64-bit (`selftest`), on Windows 11 build 26300. So it is not known that the game's Direct3D calls
@@ -150,6 +154,8 @@ HERE = Path(__file__).resolve().parent
 ROLES = {"rome2.exe": "original", "live.exe": "lifted"}  # the records scripts/lift/milestones.py compares
 PROBE = "test_d3d_probe.exe"
 POLL = 0.25         # seconds between two looks at the process list
+FIRST_POLL = 0.02   # the same while the first process is awaited, in the first FIRST_POLL_SECONDS of a wait (a look: 3 ms)
+FIRST_POLL_SECONDS = 60.0
 QUIET = 10.0        # seconds without a process of the name before a run is over
 FILES_MAX_MB = 256  # the file-open session closes itself at this size
 PYTHON, PYTHONW = (Path(sys.executable).with_name(name) for name in ("python.exe", "pythonw.exe"))
@@ -507,6 +513,7 @@ def watch_run(w: Watch, files_seconds: int, seen: dict | None = None) -> tuple[d
     folders: dict[int, str] = {}
     raw, files_end, last_alive = None, 0.0, 0.0  # files_end: when the file-open session is to stop; 0 while none is open
     unseen = False
+    waiting = time.monotonic()
     try:
         while handles or not (bits or unseen) or time.monotonic() - last_alive < QUIET:
             for pid in etw.find_processes(w.exe):
@@ -531,7 +538,7 @@ def watch_run(w: Watch, files_seconds: int, seen: dict | None = None) -> tuple[d
                     elif props.p.BuffersWritten > 1:  # an armed session that has recorded nothing has written its first buffer only
                         unseen, last_alive = True, time.monotonic()
                         say(f"the trace holds events of a run of {w.exe} that this monitor did not see")
-                time.sleep(POLL)
+                time.sleep(FIRST_POLL if not (bits or unseen) and time.monotonic() - waiting < FIRST_POLL_SECONDS else POLL)
             for pid, handle in list(handles.items()):
                 if etw.wait_exit(handle, int(POLL * 1000)):
                     ended.append(handles.pop(pid))
