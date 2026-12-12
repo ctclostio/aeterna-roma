@@ -10,7 +10,14 @@
  *                    (0x100ed6b6). WM_CHAR goes to 0x100d6580. The mouse messages 0x200-0x20a go to 0x101038d0
  *                    (0x100ed8e8-0x100ed9f5): the position is lParam (client coordinates) over a width and height
  *                    the window object gives (its vtable +0xf4), the buttons and the shift and control keys are
- *                    wParam's MK_ bits, the wheel is wParam's high word.
+ *                    wParam's MK_ bits, the wheel is wParam's high word. The window class has CS_DBLCLKS (style 0xb,
+ *                    0x100e9e0f), and 0x101038d0's switch (0x10103a8d) makes WM_LBUTTONDBLCLK the event
+ *                    LBUTTON_DBL_CLICK_DOWN (3, 0x10103ac3; the names at 0x11933c40), WM_LBUTTONDOWN LBUTTON_DOWN (1):
+ *                    only for 3 does the UI's left-button dispatch 0x1102d020 (called at 0x1109b452 with ecx == 3)
+ *                    call a component callback's double-click slot +0x30 (0x1102d13b-0x1102d149), which a unit card
+ *                    of the custom battle set-up (callback vtable 0x11874700) forwards to its card's +0x24, the
+ *                    adding of the unit 0x1115ddf0 (0x11122990). F:dblclick sends what Windows sends for a double
+ *                    click on such a window: down, up, WM_LBUTTONDBLCLK, up.
  *   DirectInput 8    0x100f3ba0 makes a GUID_SysKeyboard device (c_dfDIKeyboard; DISCL_NONEXCLUSIVE |
  *                    DISCL_FOREGROUND | DISCL_NOWINKEY) and a GUID_SysMouse device (a 16-byte DIMOUSESTATE format;
  *                    DISCL_NONEXCLUSIVE | DISCL_FOREGROUND). 0x1010eda0 reads both with GetDeviceState: the 256
@@ -28,7 +35,10 @@
  *
  * A scripted key or button reaches the game the way a real one does, through all of these at once: its message
  * comes out of PeekMessageW, and from the moment it does the DirectInput reads, GetCursorPos and GetAsyncKeyState
- * hold it. Scripted input adds to the real keyboard and mouse; it does not replace them.
+ * hold it. Scripted input adds to the real keyboard and to the real mouse's DirectInput reads; it does not replace
+ * them. The real mouse's window messages to the game's window are not given to the game while a script runs, and a
+ * TME_LEAVE request is answered for the scripted pointer (live_main.c: PeekMessageW, TrackMouseEvent), since
+ * GetCursorPos answers the script's position: the game's pointer is the script's.
  *
  * Not modelled: TranslateMessage makes WM_CHAR from the thread's own key state, which scripted keys do not change
  * (a scripted shift does not capitalise a scripted letter's WM_CHAR); DirectInput mouse motion is in pixels (a real
@@ -50,6 +60,7 @@
     "      F:down:X,Y        the left button goes down at X,Y (up: up; rdown, rup: the right button;\n" \
     "                        mdown, mup: the middle one)\n" \
     "      F:click:X,Y       moves at F and F+2, left button down at F+4 and up at F+8 (rclick: the right one)\n" \
+    "      F:dblclick:X,Y    a double click: as click, then WM_LBUTTONDBLCLK at F+12 and up at F+16\n" \
     "      F:wheel:N         the wheel turns by N where the mouse is (120 a notch, away from you positive)\n" \
     "      F:key:K           key K goes down at F and up at F+4\n" \
     "      F:keydown:K       key K goes down and stays down (keyup: up); held SHIFT, CONTROL and MENU keys\n" \
@@ -83,6 +94,7 @@ typedef struct inp_event {
     uint8_t kind;
     uint8_t code;     /* INP_BUTTON: 0 left, 1 right, 2 middle; INP_KEY: the DIK code */
     uint8_t down;
+    uint8_t dbl;      /* INP_BUTTON down: the double-click message (WM_LBUTTONDBLCLK) in place of the down one */
     int x, y, has_xy; /* client-area pixels */
     int ref_w, ref_h; /* X,Y@WxH: the client size X,Y are given in (0: the real one) */
     int wheel;
@@ -237,13 +249,18 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
             }
         }
         if (done || err != NULL) continue;
-        if (strcmp(op, "click") == 0 || strcmp(op, "rclick") == 0) {
+        if (strcmp(op, "click") == 0 || strcmp(op, "rclick") == 0 || strcmp(op, "dblclick") == 0) {
             int b = op[0] == 'r' ? 1 : 0;
             if (!inp_pos(arg, &x, &y, ref)) { err = "wants X,Y or X,Y@WxH"; break; }
             if ((err = inp_add(s, group, frame, INP_MOVE, 0, 0, x, y, 1, 0, ref)) == NULL
                 && (err = inp_add(s, group, frame + 2u, INP_MOVE, 0, 0, x, y, 1, 0, ref)) == NULL
                 && (err = inp_add(s, group, frame + 4u, INP_BUTTON, b, 1, x, y, 1, 0, ref)) == NULL) {
                 err = inp_add(s, group, frame + 8u, INP_BUTTON, b, 0, x, y, 1, 0, ref);
+            }
+            if (err == NULL && op[0] == 'd'
+                && (err = inp_add(s, group, frame + 12u, INP_BUTTON, 0, 1, x, y, 1, 0, ref)) == NULL) {
+                s->ev[s->n - 1u].dbl = 1u;
+                err = inp_add(s, group, frame + 16u, INP_BUTTON, 0, 0, x, y, 1, 0, ref);
             }
         } else if (strcmp(op, "wheel") == 0) {
             if (sscanf(arg, "%d%c", &n, &extra) != 1 || n == 0 || n < -32768 || n > 32767) {
@@ -377,8 +394,9 @@ static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove
             if (e->kind == INP_BUTTON) {
                 static const UINT downs[3] = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN};
                 static const UINT ups[3] = {WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP};
+                static const UINT dbls[3] = {WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_MBUTTONDBLCLK};
                 buttons = e->down ? (uint8_t)(buttons | 1u << e->code) : (uint8_t)(buttons & ~(1u << e->code));
-                msg = e->down ? downs[e->code] : ups[e->code];
+                msg = e->down ? (e->dbl ? dbls[e->code] : downs[e->code]) : ups[e->code];
             } else {
                 msg = e->kind == INP_MOVE ? WM_MOUSEMOVE : WM_MOUSEWHEEL;
             }
