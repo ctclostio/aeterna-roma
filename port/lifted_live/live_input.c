@@ -35,7 +35,10 @@
  *
  * A scripted key or button reaches the game the way a real one does, through all of these at once: its message
  * comes out of PeekMessageW, and from the moment it does the DirectInput reads, GetCursorPos and GetAsyncKeyState
- * hold it. Scripted input adds to the real keyboard and mouse; it does not replace them.
+ * hold it. Scripted input adds to the real keyboard and to the real mouse's DirectInput reads; it does not replace
+ * them. The real mouse's window messages to the game's window are not given to the game while a script runs, and a
+ * TME_LEAVE request is answered for the scripted pointer (live_main.c: PeekMessageW, TrackMouseEvent), since
+ * GetCursorPos answers the script's position: the game's pointer is the script's.
  *
  * Not modelled: TranslateMessage makes WM_CHAR from the thread's own key state, which scripted keys do not change
  * (a scripted shift does not capitalise a scripted letter's WM_CHAR); DirectInput mouse motion is in pixels (a real

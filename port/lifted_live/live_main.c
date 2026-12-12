@@ -2013,18 +2013,27 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
  * is pending. The game drains its queue with while (PeekMessageW(NULL, 0, 0, 0, PM_REMOVE)); at 0x112d8e90, at
  * 0x100e8da6 and in each database table loader (0x10cfc580 the first): one pass natively. Given a host MSG instead, that loop emptied the queue and, with a WM_PAINT pending (never
  * validated: nothing is dispatched), spun for ever. */
-/* A real mouse message the game takes while a script runs: scripted input adds to the real mouse (live_input.c), so
- * a real one can move the game's pointer off the scripted one. The first 64 are printed. */
-static volatile LONG g_real_mouse_taken;
-static void note_real_mouse(const MSG *m, UINT flags, uint32_t caller) {
-    if (!inp_active(&g_inp) || (flags & PM_REMOVE) == 0u
+/* While a script runs the game's pointer is the script's (GetCursorPos, TrackMouseEvent): a real mouse message for
+ * the game's window, from Windows' pointer moving over it or a real button, is taken off the queue and not given to
+ * the game, whose window procedure would move its pointer there (0x101038d0). cb_menu5 (a92a3ca): with Windows'
+ * pointer resting over the window at (306,430), 64 real WM_MOUSEMOVE came between frame 28 and frame 437, one every
+ * few frames, among the scripted ones, and the Battles panel's Custom Battle click opened nothing. Real DirectInput
+ * reads and keys still reach the game. The first 64 dropped are printed. */
+static volatile LONG g_real_mouse_dropped;
+static int drop_real_mouse(const MSG *m, UINT flags, uint32_t caller) {
+    MSG gone;
+    if (!inp_active(&g_inp) || g_main_hwnd == NULL || m->hwnd != g_main_hwnd
         || !((m->message >= WM_MOUSEFIRST && m->message <= WM_MOUSELAST) || m->message == WM_MOUSELEAVE)) {
-        return;
+        return 0;
     }
-    if (_InterlockedIncrement(&g_real_mouse_taken) <= 64) {
-        printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x taken at %08x: a real one, not the script's\n",
+    if ((flags & PM_REMOVE) == 0u) {
+        PeekMessageW(&gone, m->hwnd, m->message, m->message, PM_REMOVE);
+    }
+    if (_InterlockedIncrement(&g_real_mouse_dropped) <= 64) {
+        printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x peeked at %08x: a real one, not given to the game\n",
                (unsigned long long)g_present_count, m->message, (uint32_t)m->wParam, (uint32_t)m->lParam, caller);
     }
+    return 1;
 }
 
 SHIM(PeekMessageW) {
@@ -2039,10 +2048,11 @@ SHIM(PeekMessageW) {
         write_msg32(a[0], &m);
         return 1u;
     }
-    ok = PeekMessageW(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
-    LAST_ERROR();
+    do {
+        ok = PeekMessageW(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
+        LAST_ERROR();
+    } while (ok && a[0] != 0u && drop_real_mouse(&m, a[4], a[-1]));
     if (ok && a[0] != 0u) {
-        note_real_mouse(&m, a[4], a[-1]);
         write_msg32(a[0], &m);
     }
     return (uint32_t)ok;
