@@ -7115,7 +7115,7 @@ int main(int argc, char **argv) {
             "                        the default): port/lifted_live/lua_bind.c\n"
             "  --lua-trace <path>     write each call at those entries (lifted or native) to path, at most 4000000\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
-            "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 and 11357e10 are)\n"
+            "  --native-on <entry>    run a stand-in that is off by default (repeatable; none is in this build)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             "  --alloc-sites <path>   write the guest's VirtualAlloc and VirtualFree calls, with return addresses\n"
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"

@@ -111,9 +111,8 @@ int live_native_set(int on) {
 }
 
 /* live.exe --native-skip ENTRY: that stand-in hands every call to its lifted function while the others run, so one
- * build can be timed with and without it. 0 when ENTRY is not a stand-in's. A 0 in entries[] is an index this build
- * leaves empty (9-12, reserved for the other wave-1 stand-ins); the `!= 0u` keeps it from matching ENTRY 0, which
- * live_main.c passes for the {0u} of g_native_default_off. */
+ * build can be timed with and without it. 0 when ENTRY is not a stand-in's. The `!= 0u` keeps a 0 in entries[] (an
+ * index left empty) from matching ENTRY 0, which live_main.c passes for the {0u} of g_native_default_off. */
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,

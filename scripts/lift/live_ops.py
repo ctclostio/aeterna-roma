@@ -92,8 +92,9 @@ INLINE_LEAFS = {
     0x101028F0: _inline_101028f0,
 }
 FORCE_RELIFT = frozenset({0x112DDEE0})
-# Inventory functions whose row of the live function table is hand-written C: live_native_<entry> in
-# port/native/live_native.c. build_live.py still lifts each as atomic_<entry>, the stand-in's fallback.
+# Functions (inventory functions or rows of port/lifted_live/extra_functions.tsv) whose row of the live function table
+# is hand-written C: live_native_<entry> in port/native/live_native.c. build_live.py still lifts each as
+# atomic_<entry>, the stand-in's fallback.
 NATIVE = frozenset({0x1156A650, 0x1018CE70, 0x1156D710, 0x11357E10, 0x11448AA0, 0x1038A6A0, 0x103C0230, 0x100FF8F0, 0x100F28A0,
                     0x10D99350, 0x10D9A080, 0x11450EA0, 0x113E1550, 0x1033FD90, 0x11464310, 0x11464040, 0x11456D10,
                     0x10340DA0})
