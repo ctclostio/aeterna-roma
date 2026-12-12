@@ -45,7 +45,8 @@ A hot function that build_live.py lifts with live_ops.atomic() forms (LOCK-prefi
 instructions, XCHG with memory, calls to the inlined leafs) is checked without
 them, as the trial tier lifts those instructions: the atomic forms call live_rt.c
 helpers that assume the live build's contiguous guest memory, and an inlined call
-is no call event, which the trial model stubs. Its row says so (`form` no-atomic).
+is no call event, which the trial model stubs. Its row says so (`form` no-atomic). A native stand-in's fallback
+(live_ops.NATIVE) inlines no leaf, so its row is exact unless it holds one of the other two.
 VEX-encoded and x87 environment instructions have no live form: the live build
 lifts them as the trial tier does.
 """
@@ -123,14 +124,15 @@ def checked_form(meta):
 
 
 def live_form(meta):
-    """What build_live.write_extra compiles for a hot function."""
-    with live_ops.atomic(), live_ops.fast_sse(), live_ops.linked(meta.fn.addr):
+    """What build_live.write_extra compiles for a hot function (a native stand-in's fallback without the inline
+    leaves: live_ops.atomic)."""
+    with live_ops.atomic(meta.fn.addr), live_ops.fast_sse(), live_ops.linked(meta.fn.addr):
         return lifter.lift_function(meta)
 
 
 def atomic_text(meta) -> str:
     """What build_live.write_extra compiles for a cold extra or an inventory override."""
-    with live_ops.atomic():
+    with live_ops.atomic(meta.fn.addr):
         return lifter.lift_function(meta).code
 
 

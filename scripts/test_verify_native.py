@@ -41,6 +41,8 @@ REPORT = ("[t] native stand-ins: on\n"
           "0 not recorded; 1156d710 42 calls, 42 recorded, 0 not recorded; X:\\c.bin\n")
 INVENTORY_COLUMNS = "address\tbytes_sha256\tlift_sha256\tstatus\tmode\ttrials\tmatched\tinsn_total\tinsn_covered\textra\tinsn_static\tinsn_covered_static\tnote\n"
 HOT_COLUMNS = "address\tsource\tform\tlive_sha256\tchecked_sha256\tstatus\tmode\ttrials\tmatched\tinsn_total\tinsn_covered\tledger_insn_covered\textra\tnote\n"
+EXTRA_COLUMNS = ("address\tbody_ranges\tfound_by\tbytes_sha256\tlift_sha256\tlive_form\tstatus\tmode\ttrials\tmatched\tinsn_total\t"
+                 "insn_covered\textra\tinsn_static\tinsn_covered_static\tnote\n")
 
 
 class LinesTest(unittest.TestCase):
@@ -116,6 +118,136 @@ class LedgerTest(unittest.TestCase):
         bad["hot"]["form"] = "no-atomic"
         self.assertTrue(vn.ledger_problems(bad))
         self.assertTrue(vn.ledger_problems({"inventory": None, "hot": rows["hot"]}))
+
+    def test_inventory_rows_carry_no_extra_row(self):
+        """An inventory function's rows are as admitted.json keeps them (no "extra" key)."""
+        for entry in vn.native_entries():
+            self.assertEqual(set(vn.ledger_rows(entry)), {"inventory", "hot"}, hex(entry))
+
+class ExtraFunctionTest(unittest.TestCase):
+    """(a) for a function of port/lifted_live/extra_functions.tsv: its extra ledger row stands in the inventory row's
+    place, and its bytes and lifting now in core/functions.tsv's. The extra row is 114c90b0's of
+    port/lifted/live_extra_ledger.tsv (at 1c9c4d7); its hot row is made up here, of form exact with live and checked
+    form the real row's checked form (the real row is no-atomic: test_repository_rows)."""
+    BYTES = "e32f543363e23c83061ab4fd00a8582462cbc89792cba8dfabf75ee106a12974"  # live_extra_ledger.tsv bytes_sha256
+    LIFT = "f2fb59eace98f4a2ef123c9c4dc9b08c01bbdfcb437e113dffa5a6bb5e7c1df6"  # its lift_sha256; the hot row's checked_sha256
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ledgers = Path(self.tmp.name)
+        for name in vn.INVENTORY_LEDGERS:
+            (self.ledgers / name).write_text(INVENTORY_COLUMNS, encoding="ascii")
+        (self.ledgers / vn.EXTRA_LEDGER).write_text(
+            EXTRA_COLUMNS + f"114c90b0\t114c90b0-114c9157\tcall\t{self.BYTES}\t{self.LIFT}\thot\tverified\tstep\t16\t16\t52\t45\t2\t52\t45\t-\n",
+            encoding="ascii")
+        (self.ledgers / vn.HOT_LEDGER).write_text(
+            HOT_COLUMNS + f"114c90b0\textra\texact\t{self.LIFT}\t{self.LIFT}\tverified\tstep\t16\t16\t52\t45\t45\t2\t-\n", encoding="ascii")
+        self.built = {"core_lift_sha256": None, "extra_bytes_sha256": self.BYTES, "extra_lift_sha256": self.LIFT,
+                      "hot_live_sha256": self.LIFT}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_rows_admit(self):
+        rows = vn.ledger_rows(0x114C90B0, self.ledgers)
+        self.assertIsNone(rows["inventory"])
+        self.assertEqual((rows["extra"]["status"], rows["extra"]["lift_sha256"], rows["extra"]["body_ranges"]),
+                         ("verified", self.LIFT, "114c90b0-114c9157"))
+        self.assertEqual(vn.ledger_problems(rows), [])
+        self.assertEqual(vn.lifting_problems(rows, self.built), [])
+
+    def test_repository_rows(self):
+        """The repository's rows of 114c90b0: its extra row is the one copied above, and (a) fails only on its hot row,
+        no-atomic (the xchg at 0x114c914e)."""
+        rows = vn.ledger_rows(0x114C90B0)
+        self.assertIsNone(rows["inventory"])
+        self.assertEqual((rows["extra"]["bytes_sha256"], rows["extra"]["lift_sha256"], rows["hot"]["checked_sha256"]),
+                         (self.BYTES, self.LIFT, self.LIFT))
+        self.assertEqual(vn.ledger_problems(rows), ["hot row verified, form no-atomic, 16 of 16 trials matched"])
+
+    def test_each_failure_is_named(self):
+        rows = vn.ledger_rows(0x114C90B0, self.ledgers)
+        bad = copy.deepcopy(rows)
+        bad["extra"]["matched"] = 15
+        self.assertIn("extra ledger row verified, 15 of 16 trials matched", vn.ledger_problems(bad))
+        self.assertIn("no inventory ledger row", vn.ledger_problems({"inventory": None, "hot": rows["hot"]}))
+        for key in ("extra_bytes_sha256", "extra_lift_sha256", "hot_live_sha256"):
+            self.assertEqual(len(vn.lifting_problems(rows, {**self.built, key: "f" * 64})), 1, key)
+
+    def test_no_extra_row(self):
+        self.assertNotIn("extra", vn.ledger_rows(0x114C90C0, self.ledgers))
+
+    def test_build_lifts_an_extra_stand_in(self):
+        """build_live.write_extra with a function of extra_functions.tsv in live_ops.NATIVE (so made in this process):
+        its fallback is atomic_<entry>, leaving through (lift_leave)(c), and its table row live_native_<entry>, as for
+        an inventory stand-in. Needs the lifter's packages, the game image and this checkout's built core/batch.h;
+        writes only into a temporary folder."""
+        import shutil  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        try:
+            import build_live  # noqa: PLC0415
+            import live_extra  # noqa: PLC0415
+            import live_ops  # noqa: PLC0415
+            from image import IMAGE_PATH  # noqa: PLC0415
+        except ImportError as error:
+            self.skipTest(f"the lifter does not import: {error}")
+        if not IMAGE_PATH.exists() or not (build_live.CORE / "batch.h").is_file():
+            self.skipTest("no game image or no built core/batch.h")
+        entry = 0x114C90B0
+        extra = [f for f in live_extra.load_extra() if f.addr == entry]
+        if not extra:
+            self.skipTest(f"{entry:08x} is not in port/lifted_live/extra_functions.tsv")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_live, "CORE", Path(tmp)), \
+                mock.patch.object(live_ops, "NATIVE", frozenset({entry})):
+            shutil.copyfile(ROOT / "generated" / "lifted" / "live" / "core" / "batch.h", Path(tmp) / "batch.h")
+            bad, n_hot, _ = build_live.write_extra([], extra, [], {entry})
+            hot = "".join(p.read_text(encoding="ascii") for p in sorted(Path(tmp).glob("live_hot_*.c")))
+            table = (Path(tmp) / "live_extra_table.c").read_text(encoding="ascii")
+            header = (Path(tmp) / "live_extra.h").read_text(encoding="ascii")
+        self.assertEqual((bad, n_hot), ([], 1))
+        self.assertIn("void atomic_114c90b0(lift_ctx *c) {", hot)
+        self.assertNotIn("lifted_114c90b0", hot + table)
+        self.assertIn("(lift_leave)(c);", hot)
+        self.assertIn("{0x114c90b0u, live_native_114c90b0, ", table)
+        self.assertIn("void live_native_114c90b0(lift_ctx *c);", header)
+
+
+class DryTest(unittest.TestCase):
+    """dry's judgement of one entry (dry_problems) over rows made up here: the would-be hot row's live form is not
+    compared with the stand-in's hot form (one lifting), and today's hot row must be of these tools."""
+
+    def setUp(self):
+        self.rows = {"inventory": {"file": "port/lifted/ledger_part2.tsv", "status": "verified", "bytes_sha256": "a" * 64,
+                                   "lift_sha256": "b" * 64, "trials": 16, "matched": 16, "insn_total": 40, "insn_covered": 38},
+                     "hot": {"file": "port/lifted/live_hot_ledger.tsv", "status": "verified", "form": "no-atomic",
+                             "live_sha256": "1" * 64, "checked_sha256": "2" * 64, "trials": 16, "matched": 16,
+                             "insn_total": 40, "insn_covered": 38}}
+        self.would = {**self.rows["hot"], "form": "exact", "live_sha256": "3" * 64, "checked_sha256": "3" * 64}
+        self.built = {"core_lift_sha256": "b" * 64, "hot_live_sha256": "3" * 64}
+        self.today = ("1" * 64, "2" * 64)
+
+    def test_would_pass(self):
+        self.assertEqual(vn.dry_problems(self.rows, self.would, self.built, self.today), [])
+
+    def test_the_stand_ins_hot_form_is_not_compared(self):
+        self.assertEqual(vn.dry_problems(self.rows, self.would, {**self.built, "hot_live_sha256": "4" * 64}, self.today), [])
+        self.assertEqual(vn.dry_problems(self.rows, self.would, {**self.built, "core_lift_sha256": "4" * 64}, self.today),
+                         [f"core/functions.tsv lift_sha256 {'4' * 64} is not the ledger's {'b' * 64}"])
+
+    def test_a_row_of_other_tools_fails(self):
+        for k, name in enumerate(("live", "checked")):
+            now = tuple("4" * 64 if i == k else h for i, h in enumerate(self.today))
+            problems = vn.dry_problems(self.rows, self.would, self.built, now)
+            self.assertEqual(len(problems), 1, name)
+            self.assertTrue(problems[0].startswith(f"today's hot row is not of these tools: its {name} form "), problems[0])
+
+    def test_unchecked_missing_and_inexact_rows(self):
+        self.assertEqual(vn.dry_problems(self.rows, None, self.built, self.today),
+                         ["NOT CHECKED: the stand-in's checked form is not the one today's hot row ran (--trials runs it)"])
+        self.assertEqual(vn.dry_problems({**self.rows, "hot": None}, None, self.built, self.today),
+                         ["no hot ledger row (the fallback atomic_<entry> is compiled in the hot form)"])
+        self.assertEqual(vn.dry_problems(self.rows, {**self.would, "form": "no-atomic", "live_sha256": "1" * 64}, self.built,
+                                         self.today), ["hot row verified, form no-atomic, 16 of 16 trials matched"])
 
 
 def identity(**over) -> dict:
