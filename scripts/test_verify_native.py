@@ -198,7 +198,8 @@ class ExtraFunctionTest(unittest.TestCase):
         if not extra:
             self.skipTest(f"{entry:08x} is not in port/lifted_live/extra_functions.tsv")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(build_live, "CORE", Path(tmp)), \
-                mock.patch.object(live_ops, "NATIVE", frozenset({entry})):
+                mock.patch.object(live_ops, "NATIVE", frozenset({entry})), \
+                mock.patch.object(live_ops, "NATIVE_LINKED", frozenset()):
             shutil.copyfile(ROOT / "generated" / "lifted" / "live" / "core" / "batch.h", Path(tmp) / "batch.h")
             bad, n_hot, _ = build_live.write_extra([], extra, [], {entry})
             hot = "".join(p.read_text(encoding="ascii") for p in sorted(Path(tmp).glob("live_hot_*.c")))
