@@ -226,7 +226,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(events[ons[1]:], [e for s in session.ROUTES["campaign_save"].steps[:1] for e in s.events] +
                          [f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}"])
         args = session.command("s", route)
-        for flag, value in (("--mode", "front_end"), ("--stop-after", "106c3d21+20")):
+        for flag, value in (("--mode", "front_end"), ("--stop-after", "106c3d21+20"), ("--set", "show_cpu_moves_level=0")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
         for flag in ("--mode-arg", "--profile-from", "--ticks"):
             self.assertNotIn(flag, args)

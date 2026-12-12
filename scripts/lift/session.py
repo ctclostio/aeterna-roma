@@ -88,7 +88,8 @@ what the click names at the panel's +0xf0) and its Start Campaign starts the cam
 NewCampaignStarted 0x106bc068, WorldCreated 0x106bc09b, FirstTickAfterNewCampaignStarted 0x106c3a5e). On the map the
 steps of lane m-campaign's t4_next_turn: the objective dialog's tick, End Turn, the end-turn warning's tick (0x111b2a4a,
 FactionTurnEnd 0x107b34ba); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
-"***ROUND TIME for AI was"), with the map at the player's next turn.
+"***ROUND TIME for AI was"), with the map at the player's next turn. show_cpu_moves_level 0, as campaign_end_turn and
+t4_next_turn have it (the owner's decision of 2026-12-09 for this route).
 """
 from __future__ import annotations
 
@@ -432,7 +433,7 @@ ROUTES: dict[str, Route] = {
         ),
         limit=2700, stall=900,
         screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+150,on2+230,on2+280,on2+330,on2+400,on2+600",
-        stop_after="106c3d21+20", last_frame=True),
+        stop_after="106c3d21+20", last_frame=True, sets=("show_cpu_moves_level=0",)),
     # The set-up screen's positions are those of cbx1's screenshots (this lane; up by frame_on1+400, its map's preview
     # loaded by frame_on1+700); the battle's are frontend_pydna's, counted from the same loading line.
     "custom_battle": Route(
