@@ -35,12 +35,14 @@
 #include <intrin.h>
 #include <stdlib.h>
 
+#include "cbuffer_binds.h"
 #include "cell_pairs.h"
 #include "dxt1_strip.h"
 #include "frustum_classify.h"
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "resource_binds.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -52,12 +54,15 @@ LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
 LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
 LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
 LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
-void atomic_103c0230(lift_ctx *c); /* these three return (live_ops.NATIVE_RETURNS) */
+void atomic_103c0230(lift_ctx *c); /* these return (live_ops.NATIVE_RETURNS) */
 void atomic_100ff8f0(lift_ctx *c);
 void atomic_100f28a0(lift_ctx *c);
+void atomic_11464310(lift_ctx *c);
+void atomic_11464040(lift_ctx *c);
 
-#define NATIVE_N 9u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                      0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0 */
+#define NATIVE_N 18u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                       0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, five indexes reserved for other
+                       lanes (9-13, entry 0: no stand-in), 0x11464310, 0x11464040, two more reserved (16, 17) */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -87,10 +92,11 @@ int live_native_set(int on) {
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
-                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u};
+                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0u, 0u, 0u, 0u, 0u,
+                                               0x11464310u, 0x11464040u, 0u, 0u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
-        if (entries[k] == entry) {
+        if (entries[k] == entry && entry != 0u) {
             _InterlockedOr(&native_skipped, 1l << k);
             return 1;
         }
@@ -102,8 +108,9 @@ int live_native_skip(uint32_t entry) {
  * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
  * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
- * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0) and
- * 8 (0x100f28a0). live.exe prints them in its report. */
+ * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0),
+ * 8 (0x100f28a0), 14 (0x11464310, resource_binds.h) and 15 (0x11464040, whose "entries" are its entry and the return of
+ * its update's last call, cbuffer_binds.h); 9-13, 16 and 17 have no stand-in. live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -135,7 +142,9 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * (cell_pairs.h) hold the rest of an object's walk; they are sampled as CAP_PAIRS_FIRST and CAP_PAIRS_EVERY say, with a
  * budget of their own (CAP_PAIRS_BYTES). 0x103c0230's records (terrain_sample.h) are small (its frame, point, grid
  * fields and four cells), and its calls are many on every pool thread: they are sampled as CAP_BILIN_FIRST and
- * CAP_BILIN_EVERY say.
+ * CAP_BILIN_EVERY say. 0x11464310's and 0x11464040's records (resource_binds.h, cbuffer_binds.h) hold one walk of a
+ * shader's bindings each, a few KiB; their calls are many in every frame: they are sampled as CAP_BINDS_FIRST and
+ * CAP_BINDS_EVERY say, with a budget of their own each (CAP_BINDS_BYTES).
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -154,6 +163,11 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_STR_EVERY 4096u
 #define CAP_STR_BYTES 0x4000000ull     /* 64 MiB each */
 #define CAP_STR_CASE_BYTES 0x40000u    /* 256 KiB: a call with a longer string is not recorded */
+#define CAP_BINDS_FIRST 256u           /* 0x11464310 and 0x11464040 */
+#define CAP_BINDS_EVERY 1024u
+#define CAP_BINDS_BYTES 0x4000000ull   /* 64 MiB each */
+#define CAP_BINDS_RANGES 4096u
+#define CAP_BINDS_PTRS 4096u
 #define CAP_PAIRS_RANGES 16384u
 #define CAP_PAIRS_PTRS 16384u
 #define CAP_CASES 16384u
@@ -184,7 +198,9 @@ int live_native_capture_open(const char *path) {
 }
 
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
- * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0: calls at the entry, records written, sampled calls not recorded. */
+ * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 14 = 0x11464310, 15 = 0x11464040 (its
+ * entry and its resume point; 9-13, 16 and 17 no stand-in): calls at the entry, records written, sampled calls not
+ * recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -265,14 +281,16 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 4u ? CAP_FRUSTUM_FIRST
                      : idx == 5u ? CAP_PAIRS_FIRST
                      : idx == 6u ? CAP_BILIN_FIRST
-                     : idx >= 7u ? CAP_STR_FIRST
+                     : idx == 7u || idx == 8u ? CAP_STR_FIRST
+                     : idx == 14u || idx == 15u ? CAP_BINDS_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
                      : idx == 3u ? CAP_BLEND_EVERY
                      : idx == 4u ? CAP_FRUSTUM_EVERY
                      : idx == 5u ? CAP_PAIRS_EVERY
                      : idx == 6u ? CAP_BILIN_EVERY
-                     : idx >= 7u ? CAP_STR_EVERY
+                     : idx == 7u || idx == 8u ? CAP_STR_EVERY
+                     : idx == 14u || idx == 15u ? CAP_BINDS_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
@@ -351,7 +369,8 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         (idx < 7u || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES);
+         ((idx != 7u && idx != 8u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
+         ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
@@ -1376,4 +1395,398 @@ void live_native_100f28a0(lift_ctx *c) {
     }
     c->eip = native_rd32(esp0); /* 0x100f28b0 / 0x100f28d0 / 0x100f28d4 ret: the stack was found mapped */
     c->r[LM_ESP] = esp0 + 4u;
+}
+
+/* ---- 0x11464310 and 0x11464040: a shader's bindings against the ones bound before ----------------------------------
+ * Their records (cap_11464310, cap_11464040) take a range array of their own (CAP_BINDS_RANGES, CAP_BINDS_PTRS): a
+ * shader's walk names a few ranges for each binding. */
+static cap_case *cap_binds_case(void) {
+    cap_case *k = malloc(sizeof *k);
+    if (k == NULL) {
+        return NULL;
+    }
+    cap_init(k);
+    k->rg = malloc(CAP_BINDS_RANGES * sizeof *k->rg);
+    k->ptr = malloc(CAP_BINDS_PTRS * sizeof *k->ptr);
+    k->rg_cap = CAP_BINDS_RANGES;
+    k->ptr_cap = CAP_BINDS_PTRS;
+    if (k->rg == NULL || k->ptr == NULL) {
+        free(k->rg);
+        free(k->ptr);
+        free(k);
+        return NULL;
+    }
+    return k;
+}
+
+static void cap_binds_free(cap_case *k) {
+    free(k->rg);
+    free(k->ptr);
+    free(k);
+}
+
+static void cap_binds_room(cap_case *k) { /* the walk adds at most 8 ranges a binding */
+    if (k->n > k->rg_cap - 8u) {
+        cap_merge(k);
+        if (k->n > k->rg_cap - 8u) {
+            k->bad = 1;
+        }
+    }
+}
+
+/* 0x11464310 at its entry (resource_binds.h): the frame [E - 0x14, E + 0x10), arg1, arg2, this+0x38..0x40 and this+0x54;
+ * then what the walk reads, followed on the values read as the function follows them (a write over a later read, which
+ * the core declines, is not followed): each binding's +0, p+8 and arg3's slot; for a changed r that is not 0, r+4,
+ * the binding's +8 (q), q+0x3c, r+0x30 and the jump table's dword (IMAGE); the tail's slots of arg3; the list's data
+ * [list, list + 4 * appends). Pointers: ESP, ECX, [E+4], [E+8], [E+0xc], this+0x3c, this+0x54, each binding's +0 and +8,
+ * p+8, and the slots of arg3 the walk compares with p+8. */
+static void cap_11464310(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[14]) - 1u;
+    uint8_t *const *pt = c->pt;
+    uint32_t E = c->r[LM_ESP], self = c->r[LM_ECX], a1, a2, a3, count, arr, list, i = 0u, cnt = 0u, flag = 1u;
+    cap_case *k;
+    if (!cap_wanted(14u, call)) {
+        return;
+    }
+    k = cap_binds_case();
+    if (k == NULL) {
+        _InterlockedIncrement64(&cap_skipped[14]);
+        return;
+    }
+    cap_ptr(k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(k, NATIVE_PTR_REG, LM_ECX);
+    cap_range(k, pt, E - NATIVE_RBIND_BELOW, NATIVE_RBIND_FRAME, 0u);
+    if (k->bad) {
+        goto write;
+    }
+    a1 = native_rd32(E + 4u);
+    a2 = native_rd32(E + 8u);
+    a3 = native_rd32(E + 0xcu);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 4u);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 8u);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 0xcu);
+    cap_range(k, pt, a1, 4u, 0u);
+    cap_range(k, pt, a2, 4u, 0u);
+    cap_range(k, pt, self + 0x38u, 8u, 0u);
+    cap_range(k, pt, self + 0x54u, 4u, 0u);
+    if (k->bad) {
+        goto write;
+    }
+    cap_ptr(k, NATIVE_PTR_MEM, self + 0x3cu);
+    cap_ptr(k, NATIVE_PTR_MEM, self + 0x54u);
+    count = native_rd32(self + 0x38u);
+    arr = native_rd32(self + 0x3cu);
+    list = native_rd32(self + 0x54u);
+    for (i = 0u; i < count && !k->bad; ++i) {
+        uint32_t e = arr + 12u * i, slot = a3 + 4u * i, p, r;
+        cap_binds_room(k);
+        cap_range(k, pt, e, 4u, 0u);
+        if (k->bad || (p = native_rd32(e)) == 0u) {
+            break;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, e);
+        cap_range(k, pt, p + 8u, 4u, 0u);
+        cap_range(k, pt, slot, 4u, 0u);
+        if (k->bad) {
+            break;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, p + 8u);
+        cap_ptr(k, NATIVE_PTR_MEM, slot);
+        r = native_rd32(p + 8u);
+        if (flag && native_rd32(slot) == r) {
+            continue;
+        }
+        flag = 0u;
+        if (r != 0u) {
+            uint32_t type, q;
+            cap_range(k, pt, r + 4u, 4u, 0u);
+            cap_range(k, pt, e + 8u, 4u, 0u);
+            cap_range(k, pt, r + 0x30u, 4u, 0u);
+            if (k->bad) {
+                break;
+            }
+            cap_ptr(k, NATIVE_PTR_MEM, e + 8u);
+            type = native_rd32(r + 4u) - 1u;
+            if (type <= 0x37u) {
+                cap_range(k, pt, NATIVE_RBIND_TABLE + 4u * type, 4u, NATIVE_RANGE_IMAGE);
+            }
+            q = native_rd32(e + 8u);
+            if (q != 0u) {
+                cap_range(k, pt, q + 0x3cu, 1u, 0u);
+            }
+        }
+        ++cnt;
+    }
+    for (; i < 0x80u && !k->bad; ++i) { /* the tail */
+        cap_binds_room(k);
+        cap_range(k, pt, a3 + 4u * i, 4u, 0u);
+        if (k->bad || native_rd32(a3 + 4u * i) == 0u) {
+            break;
+        }
+        ++cnt;
+    }
+    cap_range(k, pt, list, 4ull * cnt, 0u);
+write:
+    cap_write(c, 14u, call, k);
+    cap_binds_free(k);
+}
+
+/* The stand-in runs from the entry to the `ret 0xc`, or to where a check hands the rest back (resource_binds.h), and
+ * returns (live_ops.NATIVE_RETURNS), as does atomic_11464310, to which it hands every call while it is off, a call
+ * entered elsewhere, a state the core declines and the rest of a call it handed back. [0] runs to the ret, handed back
+ * [1] at a binding, [2] at a tail slot; [3] bindings walked, [4] values appended. */
+static volatile __int64 rbind_stats[5];
+
+void live_native_rbind_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)rbind_stats[k];
+    }
+}
+
+void live_native_11464310(lift_ctx *c) {
+    native_rbind_out o;
+    uint32_t i;
+    if (cap_file != INVALID_HANDLE_VALUE && c->eip == NATIVE_RBIND_ENTRY) {
+        cap_11464310(c);
+    }
+    if (c->eip != NATIVE_RBIND_ENTRY || !native_on_k(14u)) {
+        atomic_11464310(c);
+        return;
+    }
+    if (!native_rbind_run(c->pt, c->r, &o)) {
+        native_count(29u);
+        atomic_11464310(c);
+        return;
+    }
+    native_count(28u);
+    _InterlockedIncrement64(&rbind_stats[o.done ? 0 : o.eip == NATIVE_RBIND_TOP ? 1 : 2]);
+    _InterlockedExchangeAdd64(&rbind_stats[3], (__int64)o.bindings);
+    _InterlockedExchangeAdd64(&rbind_stats[4], (__int64)o.appends);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+    }
+    if (o.fl_kind == NATIVE_RBIND_FL_SUB) {
+        (void)lift_sub32(c, o.fl_a, o.fl_b); /* cmp: 0x1146433d, 0x114643e7, 0x114643f0, 0x114643f8 or 0x11464419 */
+    } else {
+        (void)lift_logic32(c, o.fl_a);       /* 0x11464346 xor ecx, ecx */
+    }
+    c->eip = o.eip;                          /* 0x11464428 ret 0xc, or the hand-back */
+    if (!o.done) {
+        atomic_11464310(c);
+    }
+}
+
+/* 0x11464040 at its entry or its resume point (cbuffer_binds.h): the frame [E - 0x20, E + 0x18), arg2, arg3, this+4..0xc
+ * and EDI+8 (the list's data pointer: this+0x14 from the entry, [E-0xc]+8 at the resume point); then what the walk
+ * reads, followed on the values read as the function follows them: each slot's key and index, arg4's object, its +0x20
+ * (b) and +0x24, arg5's slot, b+0x24, the byte 0x120ffa30 (FIXED: the image's .data), b+0x14, the byte [b+0x14]+0x10,
+ * b+0x1c, and the list's data the walk appends to; at a slot that is updated the walk ends (the harnesses stop at the
+ * update's first call, through 0x120f5ccc, which they make their own) after b+0, b+0x2c and the method +0xc of b's
+ * vtable. Pointers: ESP, ECX (from the entry) or ESI (at the resume point), [E+8], [E+0xc], [E+0x10], [E+0x14],
+ * [E-4] and [E-0xc] (at the resume point), this+8, EDI+8, arg4's objects, their +0x20, arg5's slots (compared with b),
+ * b+0x14 and b+0. */
+static void cap_11464040(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[15]) - 1u;
+    uint8_t *const *pt = c->pt;
+    const int from_entry = c->eip == NATIVE_CBIND_ENTRY;
+    const uint32_t E = from_entry ? c->r[LM_ESP] : c->r[LM_ESP] + NATIVE_CBIND_BELOW;
+    uint32_t self, edi, a2, a3, a4, a5, count, arr, list, cnt0 = 0u, cnt, i = 0u, cb, flag;
+    cap_case *k;
+    if (!cap_wanted(15u, call)) {
+        return;
+    }
+    k = cap_binds_case();
+    if (k == NULL) {
+        _InterlockedIncrement64(&cap_skipped[15]);
+        return;
+    }
+    cap_ptr(k, NATIVE_PTR_REG, LM_ESP);
+    cap_range(k, pt, E - NATIVE_CBIND_BELOW, NATIVE_CBIND_FRAME, 0u);
+    if (k->bad) {
+        goto write;
+    }
+    a2 = native_rd32(E + 8u);
+    a3 = native_rd32(E + 0xcu);
+    a4 = native_rd32(E + 0x10u);
+    a5 = native_rd32(E + 0x14u);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 8u);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 0xcu);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 0x10u);
+    cap_ptr(k, NATIVE_PTR_MEM, E + 0x14u);
+    cap_range(k, pt, a2, 4u, 0u);
+    cap_range(k, pt, a3, 4u, 0u);
+    if (from_entry) {
+        self = c->r[LM_ECX];
+        edi = self + 0xcu;
+        flag = 1u;
+        cap_ptr(k, NATIVE_PTR_REG, LM_ECX);
+    } else {
+        self = native_rd32(E - 4u);
+        edi = native_rd32(E - 0xcu);
+        flag = NATIVE_GP(E - 0xdu)[0];
+        cap_ptr(k, NATIVE_PTR_MEM, E - 4u);
+        cap_ptr(k, NATIVE_PTR_MEM, E - 0xcu);
+        cap_ptr(k, NATIVE_PTR_REG, LM_ESI);
+    }
+    cap_range(k, pt, self + 4u, 8u, 0u);
+    cap_range(k, pt, edi + 8u, 4u, 0u);
+    if (k->bad) {
+        goto write;
+    }
+    cap_ptr(k, NATIVE_PTR_MEM, self + 8u);
+    cap_ptr(k, NATIVE_PTR_MEM, edi + 8u);
+    count = native_rd32(self + 4u);
+    arr = native_rd32(self + 8u);
+    list = native_rd32(edi + 8u);
+    if (!from_entry) {
+        cnt0 = native_rd32(a2);
+        i = c->r[LM_EBP];
+        cb = c->r[LM_ESI];
+        cap_range(k, pt, a5 + 4u * i, 4u, 0u);
+        if (k->bad) {
+            goto write;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, a5 + 4u * i);
+        if (!(flag != 0u && native_rd32(a5 + 4u * i) == cb)) {
+            flag = 0u;
+            cap_range(k, pt, cb + 0x1cu, 4u, 0u);
+            ++cnt0; /* the list from the count the resumed slot appends at */
+            cap_range(k, pt, list + 4u * (cnt0 - 1u), 4u, 0u);
+        }
+        ++i;
+    }
+    cnt = cnt0;
+    for (; i < count && !k->bad; ++i) {
+        uint32_t s = arr + 8u * i, obj, ver, a5v, skip = 0u;
+        cap_binds_room(k);
+        cap_range(k, pt, s, 4u, 0u);
+        if (k->bad || native_rd32(s) == 0u) {
+            break;
+        }
+        cap_range(k, pt, s + 4u, 4u, 0u);
+        if (k->bad) {
+            break;
+        }
+        cap_range(k, pt, a4 + 4u * native_rd32(s + 4u), 4u, 0u);
+        if (k->bad) {
+            break;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, a4 + 4u * native_rd32(s + 4u));
+        obj = native_rd32(a4 + 4u * native_rd32(s + 4u));
+        cap_range(k, pt, obj + 0x20u, 4u, 0u);
+        cap_range(k, pt, a5 + 4u * i, 4u, 0u);
+        if (k->bad) {
+            break;
+        }
+        cap_ptr(k, NATIVE_PTR_MEM, obj + 0x20u);
+        cap_ptr(k, NATIVE_PTR_MEM, a5 + 4u * i);
+        cb = native_rd32(obj + 0x20u);
+        if (cb == 0u) {
+            ++cnt;
+            continue;
+        }
+        cap_range(k, pt, obj + 0x24u, 4u, 0u);
+        if (k->bad) {
+            break;
+        }
+        ver = native_rd32(obj + 0x24u);
+        a5v = native_rd32(a5 + 4u * i);
+        if (a5v == cb) {
+            cap_range(k, pt, cb + 0x24u, 4u, 0u);
+            if (k->bad) {
+                break;
+            }
+            if (ver == native_rd32(cb + 0x24u)) {
+                cap_range(k, pt, NATIVE_CBIND_FORCE, 1u, NATIVE_RANGE_FIXED);
+                skip = !k->bad && NATIVE_GP(NATIVE_CBIND_FORCE)[0] == 0u;
+            }
+        }
+        if (!skip) {
+            uint32_t t;
+            cap_range(k, pt, cb + 0x24u, 4u, 0u);
+            cap_range(k, pt, cb + 0x14u, 4u, 0u);
+            if (k->bad) {
+                break;
+            }
+            cap_ptr(k, NATIVE_PTR_MEM, cb + 0x14u);
+            t = native_rd32(cb + 0x14u);
+            cap_range(k, pt, t + 0x10u, 1u, 0u);
+            if (k->bad) {
+                break;
+            }
+            if (NATIVE_GP(t + 0x10u)[0] == 0u) { /* the update: its reads before the first call (0x114640de..0x114640e9) */
+                cap_range(k, pt, cb, 4u, 0u);
+                cap_range(k, pt, cb + 0x2cu, 4u, 0u);
+                if (!k->bad) {
+                    cap_ptr(k, NATIVE_PTR_MEM, cb);
+                    cap_range(k, pt, native_rd32(cb) + 0xcu, 4u, 0u);
+                }
+                break;
+            }
+        }
+        if (flag != 0u && a5v == cb) {
+            continue;
+        }
+        flag = 0u;
+        cap_range(k, pt, cb + 0x1cu, 4u, 0u);
+        ++cnt;
+    }
+    cap_range(k, pt, list + 4u * cnt0, 4ull * (cnt - cnt0), 0u);
+write:
+    cap_write(c, 15u, call, k);
+    cap_binds_free(k);
+}
+
+/* The stand-in runs from the entry, and from the return of the update's last call (NATIVE_CBIND_RESUME), to the
+ * `ret 0x14` or to where it hands the rest back: at an update (NATIVE_CBIND_UPDATE), whose calls the lifted function
+ * makes and whose last call returns to this stand-in, or at a slot a check refused (NATIVE_CBIND_TOP). It returns
+ * (live_ops.NATIVE_RETURNS), as does atomic_11464040, to which it hands every call while it is off, a call entered
+ * elsewhere (the update's other calls' returns among them), a state the core declines and the rest of a call it handed
+ * back. [0] runs to the ret, handed back [1] at an update, [2] at a slot; [3] runs from the resume point; [4] slots
+ * walked. */
+static volatile __int64 cbind_stats[5];
+
+void live_native_cbind_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)cbind_stats[k];
+    }
+}
+
+void live_native_11464040(lift_ctx *c) {
+    native_cbind_out o;
+    const uint32_t eip = c->eip;
+    const int start = eip == NATIVE_CBIND_ENTRY || eip == NATIVE_CBIND_RESUME;
+    uint32_t i;
+    if (start && cap_file != INVALID_HANDLE_VALUE) {
+        cap_11464040(c);
+    }
+    if (!start || !native_on_k(15u)) {
+        atomic_11464040(c);
+        return;
+    }
+    if (!native_cbind_run(c->pt, eip, c->r, &o)) {
+        native_count(31u);
+        atomic_11464040(c);
+        return;
+    }
+    native_count(30u);
+    _InterlockedIncrement64(&cbind_stats[o.done ? 0 : o.eip == NATIVE_CBIND_UPDATE ? 1 : 2]);
+    if (eip == NATIVE_CBIND_RESUME) {
+        _InterlockedIncrement64(&cbind_stats[3]);
+    }
+    _InterlockedExchangeAdd64(&cbind_stats[4], (__int64)o.slots);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+    }
+    if (o.fl_kind == NATIVE_CBIND_FL_ADD) {
+        (void)lift_add32(c, o.fl_a, o.fl_b); /* 0x1146418b / 0x11464196 add esp, 0x10: the flags at the ret */
+    } else {
+        (void)lift_sub32(c, o.fl_a, o.fl_b); /* cmp: 0x1146406e, 0x1146417c or 0x114640d8 */
+    }
+    c->eip = o.eip;                          /* 0x1146418e / 0x11464199 ret 0x14, or the hand-back */
+    if (!o.done) {
+        atomic_11464040(c);
+    }
 }
