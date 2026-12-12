@@ -305,21 +305,26 @@ def fast_sse():
                 ops.REGISTRY[mnem] = prev
 
 
-def _wrap(mnem: str, plain):
+def _wrap(mnem: str, plain, leafs=INLINE_LEAFS):
     if mnem == "call":
-        return lambda e, i: (INLINE_LEAFS[i.ops[0].imm] if i.ops[0].type == OP_IMM and i.ops[0].imm in INLINE_LEAFS else plain)(e, i)
+        return lambda e, i: (leafs[i.ops[0].imm] if i.ops[0].type == OP_IMM and i.ops[0].imm in leafs else plain)(e, i)
     if mnem == "xchg":  # locked by the CPU whenever one operand is memory
         return lambda e, i: (_xchg if any(o.type == OP_MEM for o in i.ops) else plain)(e, i)
     return lambda e, i: (LOCKED[mnem] if i.lock and i.ops[0].type == OP_MEM else plain)(e, i)
 
 
 @contextlib.contextmanager
-def atomic():
-    """While active, lift_function emits the atomic forms and the inline leaves."""
+def atomic(entry: int | None = None):
+    """While active, lift_function emits the atomic forms and the inline leaves, except in the function at entry when
+    it is a native stand-in's fallback (NATIVE): that one calls each leaf as the trial form does. A fallback hands
+    every call back to the dispatch loop anyway (linked), and without the leaves its hot form is the form the hot
+    check runs (live_verify.py: form exact), which a stand-in's admission needs (verify_native.py (a); decision A of
+    docs/m5_hand_order.md section 5, option (i))."""
+    leafs = {} if entry in NATIVE else INLINE_LEAFS
     keys = (*LOCKED, "xchg", "call")
     saved = {mnem: ops.REGISTRY.get(mnem) for mnem in keys}
     for mnem in keys:
-        ops.REGISTRY[mnem] = _wrap(mnem, saved[mnem])
+        ops.REGISTRY[mnem] = _wrap(mnem, saved[mnem], leafs)
     try:
         yield
     finally:

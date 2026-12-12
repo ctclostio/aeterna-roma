@@ -225,9 +225,10 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
     for a in hot_active:
         targets[a] = inv_map[a] if a in inv_map else extra_map[a]
     for a in live_ops.NATIVE:
-        if a not in inv_map:
-            raise toolchain.BuildError(f"live_ops.NATIVE {a:08x} is not an inventory function (or not in --slice)")
-        targets[a] = inv_map[a]
+        if a not in inv_map and a not in extra_map:
+            raise toolchain.BuildError(f"live_ops.NATIVE {a:08x} is neither an inventory function (or not in --slice) nor "
+                                       "a row of port/lifted_live/extra_functions.tsv")
+        targets[a] = inv_map[a] if a in inv_map else extra_map[a]
     probed = {f.addr for f in live_probes.holders(list(probes), functions) if f.addr not in targets}
     for a in probed:
         targets[a] = inv_map[a]
@@ -238,7 +239,7 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
     for fn in sorted(targets.values(), key=lambda f: f.addr):
         sse_ctx = live_ops.fast_sse() if fn.addr in hot_active else contextlib.nullcontext()
         link_ctx = live_ops.linked(fn.addr) if fn.addr in hot_active else contextlib.nullcontext()
-        with live_ops.atomic(), sse_ctx, link_ctx:
+        with live_ops.atomic(fn.addr), sse_ctx, link_ctx:
             lifted = lift_function(build_meta(fn))
         name, text = function_name(fn.addr), lifted.code
         text, held = live_probes.insert(text, list(probes))
@@ -247,11 +248,11 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
         if fn.addr in probed and not held:
             continue  # the range holds a probe address that is not an instruction of this function
         is_override = fn.addr in inv_map
-        if is_override:
+        if is_override or fn.addr in live_ops.NATIVE:  # an extra function's stand-in hands calls to atomic_<entry> too
             prefix = "probed" if fn.addr in probed else "atomic"
             text = text.replace(f"void {name}(", f"void {prefix}_{fn.addr:08x}(", 1)
             name = f"{prefix}_{fn.addr:08x}"
-        elif lifted.unsupported:
+        if not is_override and lifted.unsupported:
             bad.append(fn.addr)
         if fn.addr in live_ops.NATIVE and fn.addr not in live_ops.NATIVE_RETURNS:
             # A native stand-in hands calls to this form and is not returned to (live_native.c): the form leaves through

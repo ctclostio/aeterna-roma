@@ -4,7 +4,9 @@ A stand-in is admitted when all of these hold for the sources it is built from:
   (a) ledger    the lifted function it hands calls to is verified and is what the build compiles: its inventory
                 ledger row (port/lifted/ledger_part*.tsv) and its hot row (live_hot_ledger.tsv, form exact) say
                 verified, the build's lifting is the inventory row's (core/functions.tsv's lift_sha256) and the
-                hot form lifted now is the hot row's (live_verify.live_form);
+                hot form lifted now is the hot row's (live_verify.live_form); for a function of
+                port/lifted_live/extra_functions.tsv, which has no inventory row, its row of live_extra_ledger.tsv
+                in the inventory row's place and its lifting now (lifter.lift_function) in core/functions.tsv's;
   (b) original  port/native/test_native32.c: the function's original bytes against the native core, on randomised
                 calls and on the calls recorded from the replay run of (d) (live.exe --native-capture);
   (c) lifted    port/native/test_native64.c: the stand-in against the lifted function under the live runner's
@@ -17,6 +19,7 @@ A stand-in is admitted when all of these hold for the sources it is built from:
     python scripts/lift/verify_native.py replay [--lock-wait S] [--no-run]
     python scripts/lift/verify_native.py admit [--iterations N]
     python scripts/lift/verify_native.py check [--quick]
+    python scripts/lift/verify_native.py dry ENTRY [ENTRY ...] [--trials]
     python scripts/lift/verify_native.py measure ENTRY [--pairs N] [--lock-wait S] [--no-run]
 
 replay   builds (build_live.py), runs (d) and writes generated/lifted/native_check/replay_identity.json; the
@@ -31,6 +34,14 @@ check    admitted.json against this checkout: every NATIVE entry admitted, the s
          line). gate.py's native-admit step. Exit 1 on a failure. It also prints port/native/measured.json's
          effects; a measurement of other sources than the admitted ones, or of a stand-in no longer on by default,
          is a NOT CURRENT line, one of a stand-in that is not admitted a failure.
+dry      (a)'s ledger rules over functions that are not stand-ins, as if each were one: lifts each with the entry in
+         live_ops.NATIVE (its fallback calls each inline leaf and has no linked call sites), and prints the rows
+         (a) would read: the inventory or extra ledger row, the hot row today, and the hot row live_verify.py hot
+         and ledger would write, of form exact when the fallback's hot form is the form the hot check runs. Where
+         that check's form is not the one today's hot row ran, the row's trials are NOT CHECKED unless --trials
+         runs them: the hot check of live_verify.py hot (the trials of the hot row, nothing explored) on those
+         forms, in this process, its batches in generated/lifted/native_check/dry (no ledger and no live_batches
+         written). Nothing of (b)-(d). Exit 0 when every entry's rows would pass (a).
 measure  an admitted stand-in's speed effect: builds, then with this checkout's lock and the machine to itself
          (every live-run slot) for all of it, N pairs (default 3) of Pydna replay runs (battle_ticks.py run), the
          stand-in as live.exe runs it by default (--native-on for one off by default) and with --native-skip ENTRY
@@ -72,7 +83,9 @@ ADMITTED = NATIVE_DIR / "admitted.json"
 LEDGER_DIR = ROOT / "port" / "lifted"
 INVENTORY_LEDGERS = ("ledger_part1.tsv", "ledger_part2.tsv")
 HOT_LEDGER = "live_hot_ledger.tsv"
+EXTRA_LEDGER = "live_extra_ledger.tsv"  # the functions of port/lifted_live/extra_functions.tsv (live_verify.py)
 OUT = GENERATED / "native_check"
+DRY = OUT / "dry"
 IDENTITY = OUT / "replay_identity.json"
 CASES = OUT / "cases.bin"
 CASE_STORE = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "aeterna" / "native_cases"
@@ -151,7 +164,8 @@ def read_tsv(path: Path) -> dict[int, dict]:
 
 
 def ledger_rows(entry: int, ledger_dir: Path = LEDGER_DIR) -> dict:
-    """The lifted function's inventory and hot ledger rows, as admitted.json keeps them."""
+    """The lifted function's inventory and hot ledger rows, as admitted.json keeps them; for a function of
+    port/lifted_live/extra_functions.tsv (no inventory row) also its extra ledger row, under "extra"."""
     out = {"inventory": None, "hot": None}
     for name in INVENTORY_LEDGERS:
         row = read_tsv(ledger_dir / name).get(entry)
@@ -159,6 +173,13 @@ def ledger_rows(entry: int, ledger_dir: Path = LEDGER_DIR) -> dict:
             out["inventory"] = {"file": f"port/lifted/{name}", "status": row["status"], "bytes_sha256": row["bytes_sha256"],
                                 "lift_sha256": row["lift_sha256"], "trials": int(row["trials"]), "matched": int(row["matched"]),
                                 "insn_total": int(row["insn_total"]), "insn_covered": int(row["insn_covered"])}
+    if out["inventory"] is None and (ledger_dir / EXTRA_LEDGER).is_file():
+        row = read_tsv(ledger_dir / EXTRA_LEDGER).get(entry)
+        if row is not None:
+            out["extra"] = {"file": f"port/lifted/{EXTRA_LEDGER}", "status": row["status"], "body_ranges": row["body_ranges"],
+                            "bytes_sha256": row["bytes_sha256"], "lift_sha256": row["lift_sha256"], "trials": int(row["trials"]),
+                            "matched": int(row["matched"]), "insn_total": int(row["insn_total"]),
+                            "insn_covered": int(row["insn_covered"])}
     row = read_tsv(ledger_dir / HOT_LEDGER).get(entry)
     if row is not None:
         out["hot"] = {"file": f"port/lifted/{HOT_LEDGER}", "status": row["status"], "form": row["form"],
@@ -169,9 +190,12 @@ def ledger_rows(entry: int, ledger_dir: Path = LEDGER_DIR) -> dict:
 
 def ledger_problems(rows: dict) -> list[str]:
     """(a)'s rules over the ledger rows."""
-    inv, hot = rows["inventory"], rows["hot"]
+    inv, hot, extra = rows["inventory"], rows["hot"], rows.get("extra")
     out = []
-    if inv is None:
+    if inv is None and extra is not None:  # a function of port/lifted_live/extra_functions.tsv
+        if extra["status"] != "verified" or extra["trials"] == 0 or extra["matched"] != extra["trials"]:
+            out.append(f"extra ledger row {extra['status']}, {extra['matched']} of {extra['trials']} trials matched")
+    elif inv is None:
         out.append("no inventory ledger row")
     elif inv["status"] != "verified" or inv["trials"] == 0 or inv["matched"] != inv["trials"]:
         out.append(f"inventory row {inv['status']}, {inv['matched']} of {inv['trials']} trials matched")
@@ -183,12 +207,33 @@ def ledger_problems(rows: dict) -> list[str]:
     return out
 
 
+def lifted_function(entry: int):
+    """The function build_live.py lifts at entry: the inventory's, else the row of port/lifted_live/extra_functions.tsv
+    (live_extra.load_extra); None when neither has it. Needs the image."""
+    from image import function_index  # noqa: PLC0415
+    fn = function_index().get(entry)
+    if fn is None:
+        import live_extra  # noqa: PLC0415
+        fn = next((f for f in live_extra.load_extra() if f.addr == entry), None)
+    return fn
+
+
 def built_lifting(entry: int) -> dict:
     """What this checkout's build compiles for the lifted function: core/functions.tsv's lift_sha256 (the inventory
-    form, which build_live.py links only when the ledger has it) and the hot form lifted now (needs the image)."""
+    form, which build_live.py links only when the ledger has it) and the hot form lifted now (needs the image). For a
+    function of extra_functions.tsv, which build_live.py lifts on every build, its bytes and its trial form lifted
+    now (what live_verify.py extra verifies) in core/functions.tsv's place."""
     import live_verify  # noqa: PLC0415 (imports the lifter)
     from image import function_index  # noqa: PLC0415
     from meta import build_meta  # noqa: PLC0415
+    fn = lifted_function(entry)
+    if fn is None:
+        raise SystemExit(f"{hexa(entry)}: neither an inventory function nor a row of port/lifted_live/extra_functions.tsv")
+    hot = hashlib.sha256(live_verify.live_form(build_meta(fn)).code.encode("ascii")).hexdigest()
+    if entry not in function_index():
+        import lifter  # noqa: PLC0415
+        trial = hashlib.sha256(lifter.lift_function(build_meta(fn)).code.encode("ascii")).hexdigest()
+        return {"core_lift_sha256": None, "extra_bytes_sha256": fn.sha256, "extra_lift_sha256": trial, "hot_live_sha256": hot}
     core = None
     functions = LIVE_OUT / "core" / "functions.tsv"
     if functions.is_file():
@@ -196,7 +241,6 @@ def built_lifting(entry: int) -> dict:
             cells = line.split("\t")
             if int(cells[0], 16) == entry:
                 core = cells[2]
-    hot = hashlib.sha256(live_verify.live_form(build_meta(function_index()[entry])).code.encode("ascii")).hexdigest()
     return {"core_lift_sha256": core, "hot_live_sha256": hot}
 
 
@@ -204,6 +248,11 @@ def lifting_problems(rows: dict, built: dict) -> list[str]:
     out = []
     if rows["inventory"] and built["core_lift_sha256"] != rows["inventory"]["lift_sha256"]:
         out.append(f"core/functions.tsv lift_sha256 {built['core_lift_sha256']} is not the ledger's {rows['inventory']['lift_sha256']}")
+    extra = rows.get("extra")
+    if extra and built.get("extra_bytes_sha256") != extra["bytes_sha256"]:
+        out.append(f"the extra function's bytes now ({built.get('extra_bytes_sha256')}) are not the extra ledger's {extra['bytes_sha256']}")
+    if extra and built.get("extra_lift_sha256") != extra["lift_sha256"]:
+        out.append(f"the extra function lifted now ({built.get('extra_lift_sha256')}) is not the extra ledger's {extra['lift_sha256']}")
     if rows["hot"] and built["hot_live_sha256"] != rows["hot"]["live_sha256"]:
         out.append(f"the hot form lifted now ({built['hot_live_sha256']}) is not the hot ledger's {rows['hot']['live_sha256']}")
     return out
@@ -562,6 +611,136 @@ def cmd_check(args) -> int:
     return 1 if problems else 0
 
 
+# ---- dry: (a) over functions that are not stand-ins --------------------------------------------------------------
+
+@contextlib.contextmanager
+def as_stand_ins(entries):
+    """live_ops.NATIVE with these entries in it, in this process: the lifting is then what build_live.py and
+    live_verify.py would make with the entries in the file."""
+    import live_ops  # noqa: PLC0415 (imports the lifter)
+    saved = live_ops.NATIVE
+    live_ops.NATIVE = saved | frozenset(entries)
+    try:
+        yield
+    finally:
+        live_ops.NATIVE = saved
+
+
+def dry_hot_rows(fns: list) -> tuple[dict[int, dict], list[str]]:
+    """live_verify.py hot's check of fns with fns in live_ops.NATIVE, with its default trial parameters (those of the
+    committed ledger): ({entry: batch row}, problems). It runs in this process (a worker process would import
+    live_ops.NATIVE as the file has it), one batch per seed count, in DRY under keys of their own; nothing of
+    live_batches or the ledgers is read for the result or written."""
+    from dataclasses import replace  # noqa: PLC0415
+    import batch_verify as bv  # noqa: PLC0415
+    import driver  # noqa: PLC0415
+    import live_verify  # noqa: PLC0415
+    defaults = argparse.ArgumentParser()
+    driver.add_params(defaults)
+    args = defaults.parse_args([])
+    params = driver.params_of(args)
+    tools = live_verify.tier_tools()
+    _, base, recorded, seeds = live_verify.hot_plan(tools, params, args.retry_seeds)
+    digest = live_verify.hot_digest()
+    problems = [f"{hexa(f.addr)}: not checked, its /Od form is not verified (or has no current batch result)"
+                for f in fns if base.get(f.addr, {}).get("status") != "verified"]
+    chosen = [f for f in fns if base.get(f.addr, {}).get("status") == "verified"]
+    results = []
+    with as_stand_ins(f.addr for f in fns):
+        for n in sorted({seeds[f.addr] for f in chosen}):
+            chunk = [f for f in chosen if seeds[f.addr] == n]
+            entries = [f.addr for f in chunk]
+            named = {e: recorded.get(e, []) for e in entries}
+            p = replace(params, seeds=n)
+            keyed = "\n".join([tools, "hot as stand-ins", digest] + [f"{f.addr:08x} {live_verify.ranges_text(f)}" for f in chunk])
+            key = bv.batch_key(hashlib.sha256(keyed.encode()).hexdigest(), entries, p, named)
+            out_dir = DRY / f"hot-{key[:16]}"
+            result = None
+            if (out_dir / bv.RESULT_NAME).is_file():
+                with contextlib.suppress(ValueError):
+                    result = json.loads((out_dir / bv.RESULT_NAME).read_text(encoding="ascii"))
+                if not result or result.get("key") != key or result.get("error"):
+                    result = None
+            if result is None:
+                print(f"dry: the hot check of {' '.join(hexa(e) for e in entries)} ({n} seeds) in {out_dir}", flush=True)
+                result = live_verify._worker(("hot", f"dry {entries[0]:08x}+{len(entries)}", chunk, str(out_dir), p, key,
+                                              tools, False, named, digest))
+            if result.get("error"):
+                problems.append(f"the hot check of {' '.join(hexa(e) for e in entries)} failed: {result['error'][:400]}")
+            else:
+                results.append(result)
+    return driver.rows_by_address(driver.merge_order(results)), problems
+
+
+def cmd_dry(args) -> int:
+    import live_verify  # noqa: PLC0415 (imports the lifter)
+    from image import function_index  # noqa: PLC0415
+    from meta import build_meta  # noqa: PLC0415
+    entries = [int(e, 16) for e in args.entries]
+    fns = {e: lifted_function(e) for e in entries}
+    missing = [e for e, f in fns.items() if f is None]
+    fns = {e: f for e, f in fns.items() if f is not None}
+    forms, built = {}, {}
+    with as_stand_ins(fns):
+        for e, fn in fns.items():
+            meta = build_meta(fn)
+            forms[e] = tuple(hashlib.sha256(form(meta).code.encode("ascii")).hexdigest()
+                             for form in (live_verify.live_form, live_verify.checked_form))
+            built[e] = built_lifting(e)
+    rows_today = {e: ledger_rows(e) for e in fns}
+    other = [fns[e] for e in fns if rows_today[e]["hot"] is not None and rows_today[e]["hot"]["checked_sha256"] != forms[e][1]]
+    ran, run_problems = dry_hot_rows(other) if args.trials and other else ({}, [])
+    index = function_index()
+    record, passed = {"written": datetime.datetime.now().isoformat(timespec="seconds"), "entries": {}}, True
+    for e in missing:
+        print(f"FAILED   {hexa(e)}: neither an inventory function nor a row of port/lifted_live/extra_functions.tsv")
+        passed = False
+    for e, fn in fns.items():
+        rows = rows_today[e]
+        today, (live, checked) = rows["hot"], forms[e]
+        would, how = None, ""
+        if today is not None and e in ran:
+            r = ran[e]
+            would = {**today, "status": r["status"], "trials": int(r["trials"]), "matched": int(r["matched"]),
+                     "insn_total": int(r["insn_total"]), "insn_covered": int(r["insn_covered"]), "checked_sha256": r["lift_sha256"]}
+            how = "the hot check run here (--trials)"
+        elif today is not None and today["checked_sha256"] == checked:
+            would = dict(today)
+            how = "today's hot row: its checked form is the stand-in's"
+        if would is not None:
+            would.update(live_sha256=live, form="exact" if would["checked_sha256"] == live else "no-atomic")
+        # with no row to stand for the hot row as a stand-in, only the other rows are judged here
+        as_rows = {**rows, "hot": would if would is not None or today is None else None}
+        problems = [p for p in ledger_problems(as_rows) if today is None or not p.startswith("no hot ledger row")]
+        problems += lifting_problems(as_rows, built[e])
+        if today is not None and would is None:
+            problems.append("NOT CHECKED: the stand-in's checked form is not the one today's hot row ran (--trials runs it)")
+        if e in ran and ran[e]["lift_sha256"] != checked:
+            problems.append(f"the hot check ran {ran[e]['lift_sha256']}, not the checked form lifted here {checked}")
+        problems += [p.split(": ", 1)[1] for p in run_problems if p.startswith(f"{hexa(e)}: ")]
+        source = "inventory" if e in index else "extra"
+        base = rows["inventory"] or rows.get("extra")
+        print(f"{'would pass' if not problems else 'FAILED    '} {hexa(e)} ({source}): "
+              + (f"{source} row {base['status']} {base['matched']} of {base['trials']}; " if base else f"no {source} row; ")
+              + (f"hot row today {today['form']} ({today['status']} {today['matched']} of {today['trials']}); " if today else "no hot row; ")
+              + f"as a stand-in: live form {live[:16]}, checked form {checked[:16]}: "
+              + ("exact" if live == checked else "not the same")
+              + (f"; hot row {would['form']} {would['status']} {would['matched']} of {would['trials']}, from {how}" if would else ""))
+        for p in problems:
+            print(f"    {p}")
+        passed &= not problems
+        record["entries"][hexa(e)] = {"source": source, "rows_today": rows, "built": built[e], "live_sha256": live,
+                                      "checked_sha256": checked, "hot_row_as_stand_in": would, "from": how, "problems": problems}
+    for p in run_problems:
+        if not any(p.startswith(f"{hexa(e)}: ") for e in fns):
+            print(f"FAILED   {p}")
+            passed = False
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "dry.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"dry: {'every entry would pass (a)' if passed else 'FAILED'}; written {(OUT / 'dry.json').relative_to(ROOT).as_posix()}")
+    return 0 if passed else 1
+
+
 # ---- measure: a stand-in's speed effect ---------------------------------------------------------------------------
 
 MEASURED = NATIVE_DIR / "measured.json"
@@ -865,6 +1044,10 @@ def main(argv=None) -> int:
     a.add_argument("--iterations", type=int, default=20000, help="randomised calls per stand-in and harness (default 20000)")
     c = sub.add_parser("check", help="admitted.json against this checkout")
     c.add_argument("--quick", action="store_true", help="only what needs neither the game image nor the built tier")
+    d = sub.add_parser("dry", help="(a)'s ledger rules over functions that are not stand-ins, as if each were one")
+    d.add_argument("entries", nargs="+", metavar="ENTRY", help="the functions' entries, hex (e.g. 112c1130)")
+    d.add_argument("--trials", action="store_true", help="run the hot check on the stand-ins' checked forms where "
+                                                         "today's hot row ran another form")
     m = sub.add_parser("measure", help="an admitted stand-in's speed effect, on against --native-skip: port/native/measured.json")
     m.add_argument("entry", help="the stand-in's entry, hex (e.g. 1018ce70)")
     m.add_argument("--pairs", type=int, default=PAIRS, help=f"pairs of runs, on and off (default {PAIRS})")
@@ -872,7 +1055,7 @@ def main(argv=None) -> int:
     m.add_argument("--limit", type=int, default=LIMIT, help=f"seconds a run may take (default {LIMIT})")
     m.add_argument("--no-run", action="store_true", help="write the record from the runs already on disk")
     args = ap.parse_args(argv)
-    return {"replay": cmd_replay, "admit": cmd_admit, "check": cmd_check, "measure": cmd_measure}[args.cmd](args)
+    return {"replay": cmd_replay, "admit": cmd_admit, "check": cmd_check, "dry": cmd_dry, "measure": cmd_measure}[args.cmd](args)
 
 
 if __name__ == "__main__":

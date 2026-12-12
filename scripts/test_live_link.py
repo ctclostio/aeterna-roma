@@ -100,6 +100,22 @@ class LinkedTextTests(unittest.TestCase):
         self.lift(self.live_ops.linked(BASE))
         self.assertEqual(self.ops.REGISTRY, before, "linked() puts the handlers back")
 
+    def test_native_fallback_calls_the_inline_leaves(self) -> None:
+        """atomic(entry): a stand-in's fallback calls each inline leaf as the trial form does, so that its live form
+        (atomic, linked) is the checked form (linked) when it holds no LOCK-prefixed instruction or XCHG with memory."""
+        from unittest import mock
+        before = dict(self.ops.REGISTRY)
+        inlined = self.lift(self.live_ops.atomic(BASE))
+        self.assertNotIn("0x1011fe30u", self.line(inlined, 0x1000000d), "not a stand-in: the leaf is inlined")
+        with mock.patch.object(self.live_ops, "NATIVE", frozenset({BASE})):
+            live = self.lift(self.live_ops.atomic(BASE), self.live_ops.linked(BASE))
+            checked = self.lift(self.live_ops.linked(BASE))
+        self.assertEqual(live, checked, "a stand-in's fallback: the live form is the checked form")
+        self.assertEqual(live, self.lift(), "and the trial form")
+        self.assertIn("lift_push32(c, 0x10000012u);", self.line(live, 0x1000000d), "the leaf is called")
+        self.assertEqual(self.lift(self.live_ops.atomic(BASE)), inlined, "NATIVE as written again")
+        self.assertEqual(self.ops.REGISTRY, before, "atomic() puts the handlers back")
+
     def test_hot_list_functions(self) -> None:
         from image import IMAGE_PATH, function_index
         if not IMAGE_PATH.exists():
