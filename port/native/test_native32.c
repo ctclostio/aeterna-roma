@@ -6060,11 +6060,11 @@ static void rec_binds(const native_case_head *h, const char *head, binds_stats *
 #define AABB_LO NATIVE_AABB_ENTRY
 #define AABB_HI 0x11456f18u /* one past `ret 4` at 0x11456f15 */
 #define AABB_NINSN 141u     /* instructions in 0x11456d10..0x11456f15 (linear disassembly) */
-enum { AK_NORMAL, AK_ODD, AK_NANS, AK_ZEROS, AK_FLIPPED, AK_HALVES, AK_BOX_FRAME, AK_PLANES_FRAME, AK_MXCSR, AK_FAULT, AK_N };
+enum { ABK_NORMAL, ABK_ODD, ABK_NANS, ABK_ZEROS, ABK_FLIPPED, ABK_HALVES, ABK_BOX_FRAME, ABK_PLANES_FRAME, ABK_MXCSR, ABK_FAULT, ABK_N };
 static uint8_t g_cov_aabb[AABB_HI - AABB_LO];
 
 typedef struct aabb_stats {
-    int cases, mismatches, compared, declined, raised, stepped, kinds[AK_N], exits[4];
+    int cases, mismatches, compared, declined, raised, stepped, kinds[ABK_N], exits[4];
     int own, moved, unmapped, image_differs; /* recorded calls */
     unsigned long long planes;
 } aabb_stats;
@@ -6158,8 +6158,8 @@ static void aabb_case(int it, aabb_stats *st) {
     uint32_t exc_eip, exc_addr;
     char head[512];
 
-    kind = r < 500u ? AK_NORMAL : r < 600u ? AK_ODD : r < 650u ? AK_NANS : r < 720u ? AK_ZEROS : r < 770u ? AK_FLIPPED
-         : r < 860u ? AK_HALVES : r < 900u ? AK_BOX_FRAME : r < 940u ? AK_PLANES_FRAME : r < 980u ? AK_MXCSR : AK_FAULT;
+    kind = r < 500u ? ABK_NORMAL : r < 600u ? ABK_ODD : r < 650u ? ABK_NANS : r < 720u ? ABK_ZEROS : r < 770u ? ABK_FLIPPED
+         : r < 860u ? ABK_HALVES : r < 900u ? ABK_BOX_FRAME : r < 940u ? ABK_PLANES_FRAME : r < 980u ? ABK_MXCSR : ABK_FAULT;
     ++st->kinds[kind];
     ++st->cases;
     ar_reset();
@@ -6170,7 +6170,7 @@ static void aabb_case(int it, aabb_stats *st) {
         e[i] = 3.0f * frand();
     }
     rad = 0.7f * (e[0] + e[1] + e[2]);
-    zero5 = rn(2); /* AK_ZEROS: the last plane all signed zeros */
+    zero5 = rn(2); /* ABK_ZEROS: the last plane all signed zeros */
     for (j = 0u; j < 6u; ++j) { /* plane {a, b, c, d}; three in four with d putting the box's centre within about the
                                    sphere's radius of it, so that pass 1 finds it crossed and pass 2 runs */
         const uint32_t q = self + 0x10u * j;
@@ -6178,35 +6178,35 @@ static void aabb_case(int it, aabb_stats *st) {
         const float d = rn(4) != 0u ? -(a * c[0] + b * c[1] + cc * c[2]) + rad * (2.4f * frand() - 1.2f) : -8.0f + 16.0f * frand();
         const float v[4] = {a, b, cc, d};
         for (i = 0u; i < 4u; ++i) {
-            native_wr32(q + 4u * i, kind == AK_HALVES ? ak_half()
-                                    : kind == AK_ODD && rn(6) == 0u ? ak_odd()
-                                    : kind == AK_NANS && rn(2) ? nan_bits()
-                                    : kind == AK_ZEROS ? ((j == 5u && zero5) || rn(3) == 0u ? rn(2) << 31 : ak_half())
+            native_wr32(q + 4u * i, kind == ABK_HALVES ? ak_half()
+                                    : kind == ABK_ODD && rn(6) == 0u ? ak_odd()
+                                    : kind == ABK_NANS && rn(2) ? nan_bits()
+                                    : kind == ABK_ZEROS ? ((j == 5u && zero5) || rn(3) == 0u ? rn(2) << 31 : ak_half())
                                     : bitsf(v[i]));
         }
     }
     for (i = 0u; i < 3u; ++i) {
-        native_wr32(box + 4u * i, kind == AK_HALVES ? ak_half()
-                                  : kind == AK_ZEROS ? (rn(2) ? bitsf(-0.5f * (float)(1u + rn(4))) : z_low[rn(4)])
+        native_wr32(box + 4u * i, kind == ABK_HALVES ? ak_half()
+                                  : kind == ABK_ZEROS ? (rn(2) ? bitsf(-0.5f * (float)(1u + rn(4))) : z_low[rn(4)])
                                   : bitsf(c[i] - e[i]));
-        native_wr32(box + 0xcu + 4u * i, kind == AK_HALVES ? ak_half()
-                                         : kind == AK_ZEROS ? (rn(2) ? bitsf(0.5f * (float)(1u + rn(4))) : z_high[rn(4)])
+        native_wr32(box + 0xcu + 4u * i, kind == ABK_HALVES ? ak_half()
+                                         : kind == ABK_ZEROS ? (rn(2) ? bitsf(0.5f * (float)(1u + rn(4))) : z_high[rn(4)])
                                          : bitsf(c[i] + e[i]));
-        if (kind == AK_ODD && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), ak_odd());
-        if (kind == AK_NANS && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), nan_bits());
-        if (kind == AK_FLIPPED && rn(2)) { /* the high corner's value as the low one: swapped, or both the same */
+        if (kind == ABK_ODD && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), ak_odd());
+        if (kind == ABK_NANS && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), nan_bits());
+        if (kind == ABK_FLIPPED && rn(2)) { /* the high corner's value as the low one: swapped, or both the same */
             const uint32_t t = native_rd32(box + 4u * i);
             native_wr32(box + 4u * i, native_rd32(box + 0xcu + 4u * i));
             if (rn(3) != 0u) native_wr32(box + 0xcu + 4u * i, t);
         }
     }
-    if (kind == AK_BOX_FRAME) box = lo - 0x14u + 4u * rn(13);
-    if (kind == AK_PLANES_FRAME) self = lo - 0x5cu + 4u * rn(22); /* inside the stack pattern [esp0 - 0x100, esp0 + 0x40) */
-    if (kind == AK_FAULT) {
+    if (kind == ABK_BOX_FRAME) box = lo - 0x14u + 4u * rn(13);
+    if (kind == ABK_PLANES_FRAME) self = lo - 0x5cu + 4u * rn(22); /* inside the stack pattern [esp0 - 0x100, esp0 + 0x40) */
+    if (kind == ABK_FAULT) {
         if (rn(2)) box = rn(0x1000) & ~3u; else self = rn(0x1000) & ~3u;
     }
     fp_case_setup(k_fcw[rn(5)], pick_depth());
-    if (kind == AK_MXCSR) g_mx_in = csrs[rn(sizeof csrs / sizeof csrs[0])] | rn(64);
+    if (kind == ABK_MXCSR) g_mx_in = csrs[rn(sizeof csrs / sizeof csrs[0])] | rn(64);
     g_in[0] = rnd();
     g_in[1] = self;
     g_in[2] = rnd();
