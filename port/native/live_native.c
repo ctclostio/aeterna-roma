@@ -1740,12 +1740,12 @@ write:
 
 /* The stand-in runs from the entry, and from the return of the update's method +0x10 (NATIVE_CBIND_RESUME), to the
  * `ret 0x14` or to where it hands the rest back: at an update (NATIVE_CBIND_UPDATE), whose calls the lifted function
- * makes (when method +0xc's AL is 0, the lifted function jumps to 0x11464133 itself and walks on without this
- * stand-in; else method +0x10's return comes back here), or at a slot a check refused (NATIVE_CBIND_TOP). It returns
- * (live_ops.NATIVE_RETURNS), as does atomic_11464040, to which it hands every call while it is off, a call entered
- * elsewhere (the update's other calls' returns among them), a state the core declines and the rest of a call it handed
- * back. [0] runs to the ret, handed back [1] at an update, [2] at a slot; [3] runs from the resume point; [4] slots
- * walked. */
+ * makes as linked calls (live_ops.NATIVE_LINKED) and walks on itself (method +0x10's return comes back here only when
+ * run() dispatches it: that call's link declined, or its callee left through run()), or at a slot a check refused
+ * (NATIVE_CBIND_TOP). It returns (live_ops.NATIVE_RETURNS), as does atomic_11464040, to which it hands every call
+ * while it is off, a call entered elsewhere (the update's other calls' returns among them, when run() dispatches
+ * them), a state the core declines and the rest of a call it handed back. [0] runs to the ret, handed back [1] at an
+ * update, [2] at a slot; [3] runs from the resume point; [4] slots walked. */
 static volatile __int64 cbind_stats[5];
 
 void live_native_cbind_stats(uint64_t out[5]) {

@@ -38,9 +38,11 @@
  * ESP = E - 0x20), where the walk goes on with b in ESI and i in EBP, and this, EDI, the flag and the arguments in the
  * frame. It never runs an update: it does the slot up to the update's first instruction (b+0x24 written) and hands back
  * there (NATIVE_CBIND_UPDATE), so that the lifted function makes the calls: two, or five when method +0xc's AL is not
- * 0. Only the return of method +0x10 comes back to the stand-in at 0x11464133 (run() dispatches it there). When the AL
- * is 0, the lifted function reaches 0x11464133 by its own jump (0x11464107) and goes on with the walk itself, without
- * the stand-in, to the ret or to the return of a later slot's method +0x10, which comes back to the stand-in again.
+ * 0. Its call sites there are linked, as in a build without the stand-in (scripts/lift/live_ops.py NATIVE_LINKED), so
+ * a call that comes back to its site linked goes on in the lifted function, which walks on to the ret by itself. Only
+ * the return of method +0x10 comes back to the stand-in at 0x11464133, and only when run() dispatches it there (that
+ * call's link declined, or its callee left through run()); the walk then goes on here, to the ret or to the next
+ * update. When the AL is 0, the lifted function reaches 0x11464133 by its own jump (0x11464107) and walks on itself.
  * Before anything it declines (0) a state whose frame [E-0x20, E+0x18), arg2, arg3 or this+4 is unmapped or
  * (the last three) lies over the frame; at the resume point also a first slot whose rest it would hand back. Then it
  * reads and writes guest memory in the original's order, each slot only after it has checked every address that slot

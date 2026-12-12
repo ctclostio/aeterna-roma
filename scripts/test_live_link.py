@@ -97,6 +97,10 @@ class LinkedTextTests(unittest.TestCase):
     def test_native_fallbacks_and_the_registry(self) -> None:
         before = dict(self.ops.REGISTRY)
         self.assertEqual(self.lift(self.live_ops.linked(min(self.live_ops.NATIVE))), self.lift(), "a stand-in's fallback")
+        self.assertTrue(self.live_ops.NATIVE_LINKED <= self.live_ops.NATIVE_RETURNS)
+        for entry in sorted(self.live_ops.NATIVE_LINKED):
+            self.assertEqual(self.lift(self.live_ops.linked(entry)), self.lift(self.live_ops.linked(BASE)),
+                             f"{entry:08x}: a fallback of NATIVE_LINKED is linked as a hot form is")
         self.lift(self.live_ops.linked(BASE))
         self.assertEqual(self.ops.REGISTRY, before, "linked() puts the handlers back")
 

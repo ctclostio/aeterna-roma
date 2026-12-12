@@ -229,6 +229,8 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
         if a not in inv_map:
             raise toolchain.BuildError(f"live_ops.NATIVE {a:08x} is not an inventory function (or not in --slice)")
         targets[a] = inv_map[a]
+    for a in live_ops.NATIVE_LINKED - (live_ops.NATIVE_RETURNS & hot_active):
+        raise toolchain.BuildError(f"live_ops.NATIVE_LINKED {a:08x} is not a hot stand-in of NATIVE_RETURNS")
     probed = {f.addr for f in live_probes.holders(list(probes), functions) if f.addr not in targets}
     for a in probed:
         targets[a] = inv_map[a]
