@@ -21,7 +21,7 @@ that save, fights a battle from the campaign map
 and returns to it, and is saved through the Game Menu and loaded through the
 front end (the "Live gameplay record" row below). Its start-up is compared
 with the original game as far as the "Live x64 run milestones" row says, and
-it runs far slower than the original (Open work). Native-width code is nine
+it runs far slower than the original (Open work). Native-width code is eighteen
 hand-written stand-ins admitted by `scripts/lift/verify_native.py`, all of
 them on by default, and the hand-reconstructed C17 of `port/recovered_types/`
 is a set of small, test-only slices, now frozen.
@@ -238,7 +238,7 @@ layers.
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
   and guest SEH with page protections are in the runner (progress.md, "Live
-  runner", gives each step's evidence and gaps). The native tier has nine
+  runner", gives each step's evidence and gaps). The native tier has eighteen
   hand-written stand-ins in `port/native/` (`live_ops.NATIVE`), checked by
   `scripts/lift/check_native.py` and admitted by `scripts/lift/verify_native.py`,
   the M4 admission gate (gate step `native-admit`;
@@ -281,7 +281,20 @@ layers.
   lane's build against 52.3 at default (one run each), ticks are 10.116
   against 10.281 a second (the original's records: 10.12-10.16), the
   catch-up cap never reached, and the 388 ticks identical, so the owner
-  switched both on. Not started: structure
+  switched both on. Admitted on the integrated build of 2026-12-12 (lanes
+  t-w0, t-w1a-e and t-pilot-b of `docs/m5_hand_order.md`'s waves 0 and 1
+  and the decision-B pilot) and on by default: `0x10d99350` and `0x10d9a080`
+  (wave 0: `land_unit_has_attribute`, `unit_attribute.h`, and a database
+  table's row search, `db_find_row.h`), `0x11450ea0` (the matrix inverses of
+  `matrix_inverses.h`), `0x113e1550` (`ray_vertices.h`), `0x1033fd90` (the
+  battle spatial hash's insert, `spatial_insert.h`), `0x11464310` and
+  `0x11464040` (a shader's resource and constant-buffer bindings,
+  `resource_binds.h`, `cbuffer_binds.h`), `0x11456d10` (a box against six
+  planes, `frustum_aabb.h`) and `0x10340da0` (`steer_blend.h`, the first
+  stand-in that makes its calls itself, as linked calls); in the admission's
+  on run of the Pydna replay they ran 6,080,333, 501,673, 6,140, 145,581,
+  650,898, 397,203, 536,431, 497,154 and 3,831,697 times, none handed back;
+  not measured yet. Not started: structure
   headers at original layout,
   adapters between native and lifted code, upstream x64 libcurl bound at its
   API entries, and engine data above 4 GiB, which lifted code with 32-bit
@@ -348,8 +361,8 @@ layers.
   script's Complete (`0x102224d8` or `0x10222516`) its rule asks for never
   came in its runs, and the rule is the owner's to change), not yet by one
   session; M4's gate (`verify_native.py`) and
-  its pilot (`0x1156d710`) are done, and eight more stand-ins are admitted,
-  all nine on by default; the first
+  its pilot (`0x1156d710`) are done, and seventeen more stand-ins are admitted,
+  all eighteen on by default; the first
   Present rung waits on owner decisions about its remaining lines
   (`docs/live_import_policy.md`, "Windowed"). Of the profile's earlier native
   candidates, `0x11357e10` and `0x11448aa0` are native (lane q-native2) and
@@ -643,7 +656,7 @@ alone unless given `--record`. Several checkouts at once:
    and DirectSound 8. That code keeps 32-bit guest pointers. Native width
    (pointer-width fixes, calling-convention normalization from `__thiscall`
    to x64 `RCX`, and relinking against 64-bit dependencies such as
-   `steam_api64` and OpenSSL x64) has nine admitted stand-ins in
+   `steam_api64` and OpenSSL x64) has eighteen admitted stand-ins in
    `port/native/`; the handwritten test-only startup slices are in
    `port/x64_*`.
 

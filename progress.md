@@ -1153,6 +1153,66 @@ evidence: `port/lifted_live/milestones.json`.
     an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
     FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
     background; the display mode the same before and after.
+- [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
+  decision-A tooling and the decision-B pilot (the owner's decisions A-G of
+  2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
+  t-tool-a, t-w0, t-w1a, t-w1b, t-w1c, t-w1d, t-w1e, t-pilot-b, then
+  `origin/main` `f6e13c8` (lanes t-present and t-rungs):
+  - t-tool-a (`20ece9b`, `ce2a91c`): a stand-in's fallback is lifted without
+    the inline leaves (`live_ops.atomic(entry)`), so its hot form is the
+    form the hot check runs (decision A, option (i)); a row of
+    `extra_functions.tsv` may be a stand-in; `verify_native.py dry`.
+  - Nine new stand-ins, each with its core header, its harness cases in
+    `test_native32.c` (the original bytes) and `test_native64.c` (the
+    lifted function) and its capture: index 9 `0x10d99350`
+    (`unit_attribute.h`) and 10 `0x10d9a080` (`db_find_row.h`, t-w0), 11
+    `0x11450ea0` (`matrix_inverses.h`, t-w1a), 12 `0x113e1550`
+    (`ray_vertices.h`, t-w1b), 13 `0x1033fd90` (`spatial_insert.h`, t-w1c),
+    14 `0x11464310` (`resource_binds.h`) and 15 `0x11464040`
+    (`cbuffer_binds.h`, t-w1d; `live_ops.NATIVE_LINKED`: its fallback keeps
+    its hot form's linked calls), 16 `0x11456d10` (`frustum_aabb.h`, t-w1e)
+    and 17 `0x10340da0` (`steer_blend.h`, t-pilot-b: the core runs one
+    segment, entry or a call's return to the next call, and the stand-in
+    makes each call a linked call, `live_link_call` / `live_link_icall`).
+    All on by default; all but `0x11450ea0` and `0x113e1550` leave by
+    returning (`live_ops.NATIVE_RETURNS`).
+  - The merge made each shared list contiguous over 9-17 (`live_native.c`,
+    `live_main.c`, `live_ops.py`, `verify_native.py`, `build_live.py`
+    exports, `test_verify_native.py`, both harnesses), and fixed what only
+    the merged tree showed: the stand-ins 12, 16 and 17 keep the string
+    functions' per-function byte budget (`CAP_STR_BYTES`), which their lanes
+    took from `idx >= 7`; `test_native32.c` maps `0x11450ea0` and
+    `0x11456d10` (one 64 KiB block) and `0x113e0990` and `0x113e1550` (one
+    block) as one region each; one `native_x87_fstp_m32` thunk (t-w1b and
+    t-pilot-b each defined it); `0x11456d10`'s case kinds renamed `ABK_`
+    (t-w1a's are `AK_`); t-tool-a's extra stand-in test patches
+    `NATIVE_LINKED` too.
+  - Checks: `build_live.py`; `live_verify.py hot` and `ledger` (1,456 hot
+    rows verified; the fallbacks `10340da0`, `113e1550`, `11450ea0` now
+    lifted without inline leaves, still form exact); `check_native.py`
+    (every stand-in 20,000 cases, 0 mismatches against the original bytes
+    and against the lifted function); the step 16 tests (205, OK);
+    `test_verify_native.py` and `test_live_link.py` (43, OK).
+    `verify_native.py replay`: the Pydna replay's 388 ticks identical with
+    the 18 stand-ins off (capturing) and on (204.9 s and 147.3 s to tick
+    387); 83,529 calls recorded, none cut short and no budget reached, so
+    `CAP_BYTES` stayed (decision G not needed). `admit --iterations 20000`:
+    all 18 admitted (`65fd4a4`). In the on run the new nine ran 6,080,333,
+    501,673, 6,140, 145,581, 650,898, 397,203, 536,431, 497,154 and
+    3,831,697 times, none handed back.
+  - The first `gate.py --record` (at `65fd4a4`) failed its run step: the
+    new `live.exe` (`14b12cf2...`) and `lifted.dll` (`1652599b...`) lost
+    VFS, adapter enumeration, device, window and battle, their records
+    being t-integ2's. Made again for this build: the replay's ticks
+    (`8b252ef`: br_windowed, 388 of 388 ticks identical to the original's
+    run `20261201_212129`) and a watched run to the menu in the original's
+    conditions (records `20261212_132344`). `gate.py --record` at `8b252ef`
+    then passed every step (`c5848f7`; run log
+    `20261212-134106-8b252ef7ac`): 8 of 9 rungs compared, first Present
+    reached and not compared; TIME TO FIRST FRAME 79 s; the battle probe at
+    176.193 s; 540 frames; the display mode the same before and after.
+  - Not measured yet: `verify_native.py measure` of the 18 stand-ins follows
+    the push (`measured.json`).
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
