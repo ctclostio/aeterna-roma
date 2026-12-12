@@ -35,6 +35,7 @@
 #include "cell_pairs.h"
 #include "db_find_row.h"
 #include "dxt1_strip.h"
+#include "frustum_aabb.h"
 #include "frustum_classify.h"
 #include "grid_cells.h"
 #include "layer_blend.h"
@@ -6040,6 +6041,271 @@ static void rec_binds(const native_case_head *h, const char *head, binds_stats *
     binds_compare(h->entry, r, fl, head, st);
 }
 
+/* ==== 0x11456d10: an axis-aligned box classified against six planes (frustum_aabb.h) ============================
+ * thiscall, ECX the six planes, the box the one stack argument; a leaf. The original runs from its entry to `ret 4`
+ * (ESP esp0 + 8), the core from the same state. Compared: every byte of the case arena and of the stack above the
+ * final ESP, EAX..EDI, ESP, CF PF AF ZF SF OF (of `add esp, 0x10`), XMM0-7 (the core's where it names them, else the
+ * entry's), MXCSR and the x87 state. The core writes no guest byte, so the stack and the arena are also checked
+ * unchanged by it in every case. A case it declines must have its box or planes over the frame [esp0 - 0x18, esp0 + 8)
+ * or an MXCSR other than 0x1f80 (sticky flags aside); a case it runs must have neither. The image's pages of the three
+ * constants (TABLE_PAGE: 0x1173e2c0 and 0x1173e2c4; FRUSTUM_SIGN_PAGE: 0x117453c0) are mapped with its bytes. Kinds:
+ * random boxes and planes, three in four of the planes near the box (so that pass 2 runs); odd floats in them (NaNs of
+ * either sign and other payloads, infinities, denormals, zeros); NaNs of random payloads in half the planes' values and
+ * in a box corner (which of two NaNs an operation keeps); signed zeros and denormals in boxes that straddle 0 and in
+ * planes of halves, the last plane all zeros in half of them (the sign of a zero sum); a box whose low corner is above
+ * its high one on some axes, or of no extent; planes and boxes of halves from -4 to 4 and -0.0 (sums that meet the
+ * comparisons' bounds exactly); the box or the planes over the frame and an MXCSR the core declines (declined); the box
+ * or the planes in the unmapped first 64 KiB (both fault). */
+#define AABB_LO NATIVE_AABB_ENTRY
+#define AABB_HI 0x11456f18u /* one past `ret 4` at 0x11456f15 */
+#define AABB_NINSN 141u     /* instructions in 0x11456d10..0x11456f15 (linear disassembly) */
+enum { AK_NORMAL, AK_ODD, AK_NANS, AK_ZEROS, AK_FLIPPED, AK_HALVES, AK_BOX_FRAME, AK_PLANES_FRAME, AK_MXCSR, AK_FAULT, AK_N };
+static uint8_t g_cov_aabb[AABB_HI - AABB_LO];
+
+typedef struct aabb_stats {
+    int cases, mismatches, compared, declined, raised, stepped, kinds[AK_N], exits[4];
+    int own, moved, unmapped, image_differs; /* recorded calls */
+    unsigned long long planes;
+} aabb_stats;
+
+static uint32_t ak_odd(void) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0xffa00003u, 0x7f800000u, 0xff800000u, 0x00000001u,
+                                 0x80000001u, 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    return rn(4) == 0u ? nan_bits() : k[rn(sizeof k / sizeof k[0])];
+}
+
+static uint32_t ak_half(void) { /* -4..4 in halves, or -0.0 */
+    return rn(8) == 0u ? 0x80000000u : bitsf((float)((int)rn(17) - 8) * 0.5f);
+}
+
+static __declspec(noinline) int run_native_aabb(uint32_t self, uint32_t esp0, native_aabb_out *o) {
+    int r = -1;
+    __try {
+        fp_setup();
+        r = native_aabb_run(NULL, self, esp0, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        r = -1;
+        fp_reset();
+    }
+    return r;
+}
+
+/* The rules both kinds of case share. box: [esp0 + 4] before the runs; mx: the MXCSR at entry; ok: the original
+ * returned; nat: run_native_aabb's result; xmm_in: XMM0-7 at entry. */
+static int aabb_judge(int ok, int nat, uint32_t self, uint32_t box, uint32_t esp0, uint32_t mx, const cpu_state *so,
+                      const cpu_state *sn, const native_aabb_out *o, const uint8_t *xmm_in, aabb_stats *st) {
+    const uint32_t lo = esp0 - NATIVE_AABB_BELOW;
+    int bad = 0, i, must = (mx & ~0x3fu) != 0x1f80u || ovl(box, NATIVE_AABB_BOX, lo, NATIVE_AABB_FRAME) ||
+                          ovl(self, NATIVE_AABB_PLANES, lo, NATIVE_AABB_FRAME) ||
+                          (uint64_t)box + NATIVE_AABB_BOX > 0x100000000ull || (uint64_t)self + NATIVE_AABB_PLANES > 0x100000000ull;
+    if (nat < 0) {
+        if (ok) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original returned\n",
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->raised;
+        }
+    } else if (nat == 0) {
+        ++st->declined;
+        if (!must) {
+            rep("  the core declined, but neither the box nor the planes lie over the frame and the MXCSR is 0x%04x\n", mx);
+            bad = 1;
+        }
+    } else {
+        ++st->compared;
+        ++st->exits[o->exit & 3u];
+        st->planes += o->planes;
+        if (must) {
+            rep("  the core ran a case it must decline (MXCSR 0x%04x, or the box or the planes over the frame)\n", mx);
+            bad = 1;
+        }
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            bad |= cmp_u32("EAX", so->r[0], o->eax);
+            bad |= cmp_u32("ECX", so->r[1], o->ecx);
+            bad |= cmp_u32("EDX", so->r[2], o->edx);
+            bad |= cmp_u32("EBX", so->r[3], g_in[3]);
+            bad |= cmp_u32("ESP", so->r[4], esp0 + 8u);
+            bad |= cmp_u32("EBP", so->r[5], g_in[5]);
+            bad |= cmp_u32("ESI", so->r[6], g_in[6]);
+            bad |= cmp_u32("EDI", so->r[7], g_in[7]);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, add_flags(esp0 - 0x10u, 0x10u));
+            for (i = 0; i < 8; ++i) {
+                bad |= cmp_xmm(i, so->xmm[i], (o->xmm_set >> i) & 1u ? o->xmm[i] : xmm_in + 16 * i);
+            }
+            bad |= cmp_fp(so, sn);
+        }
+    }
+    return bad;
+}
+
+static void aabb_case(int it, aabb_stats *st) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u, 0x5f80u, 0x7f80u};
+    cpu_state so, sn;
+    native_aabb_out o;
+    static const uint32_t z_low[4] = {0x80000000u, 0x00000000u, 0x80000001u, 0x807fffffu};
+    static const uint32_t z_high[4] = {0x00000000u, 0x80000000u, 0x00000001u, 0x007fffffu};
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), lo = esp0 - NATIVE_AABB_BELOW, self, box, i, j, zero5;
+    float c[3], e[3], rad;
+    int ok, nat, bad = 0, stk_orig, stk_nat;
+    DWORD exc_code;
+    uint32_t exc_eip, exc_addr;
+    char head[512];
+
+    kind = r < 500u ? AK_NORMAL : r < 600u ? AK_ODD : r < 650u ? AK_NANS : r < 720u ? AK_ZEROS : r < 770u ? AK_FLIPPED
+         : r < 860u ? AK_HALVES : r < 900u ? AK_BOX_FRAME : r < 940u ? AK_PLANES_FRAME : r < 980u ? AK_MXCSR : AK_FAULT;
+    ++st->kinds[kind];
+    ++st->cases;
+    ar_reset();
+    self = ar_take(NATIVE_AABB_PLANES);
+    box = ar_take(NATIVE_AABB_BOX);
+    for (i = 0u; i < 3u; ++i) {
+        c[i] = -6.0f + 12.0f * frand();
+        e[i] = 3.0f * frand();
+    }
+    rad = 0.7f * (e[0] + e[1] + e[2]);
+    zero5 = rn(2); /* AK_ZEROS: the last plane all signed zeros */
+    for (j = 0u; j < 6u; ++j) { /* plane {a, b, c, d}; three in four with d putting the box's centre within about the
+                                   sphere's radius of it, so that pass 1 finds it crossed and pass 2 runs */
+        const uint32_t q = self + 0x10u * j;
+        const float a = -1.0f + 2.0f * frand(), b = -1.0f + 2.0f * frand(), cc = -1.0f + 2.0f * frand();
+        const float d = rn(4) != 0u ? -(a * c[0] + b * c[1] + cc * c[2]) + rad * (2.4f * frand() - 1.2f) : -8.0f + 16.0f * frand();
+        const float v[4] = {a, b, cc, d};
+        for (i = 0u; i < 4u; ++i) {
+            native_wr32(q + 4u * i, kind == AK_HALVES ? ak_half()
+                                    : kind == AK_ODD && rn(6) == 0u ? ak_odd()
+                                    : kind == AK_NANS && rn(2) ? nan_bits()
+                                    : kind == AK_ZEROS ? ((j == 5u && zero5) || rn(3) == 0u ? rn(2) << 31 : ak_half())
+                                    : bitsf(v[i]));
+        }
+    }
+    for (i = 0u; i < 3u; ++i) {
+        native_wr32(box + 4u * i, kind == AK_HALVES ? ak_half()
+                                  : kind == AK_ZEROS ? (rn(2) ? bitsf(-0.5f * (float)(1u + rn(4))) : z_low[rn(4)])
+                                  : bitsf(c[i] - e[i]));
+        native_wr32(box + 0xcu + 4u * i, kind == AK_HALVES ? ak_half()
+                                         : kind == AK_ZEROS ? (rn(2) ? bitsf(0.5f * (float)(1u + rn(4))) : z_high[rn(4)])
+                                         : bitsf(c[i] + e[i]));
+        if (kind == AK_ODD && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), ak_odd());
+        if (kind == AK_NANS && rn(4) == 0u) native_wr32(box + 4u * i + 0xcu * rn(2), nan_bits());
+        if (kind == AK_FLIPPED && rn(2)) { /* the high corner's value as the low one: swapped, or both the same */
+            const uint32_t t = native_rd32(box + 4u * i);
+            native_wr32(box + 4u * i, native_rd32(box + 0xcu + 4u * i));
+            if (rn(3) != 0u) native_wr32(box + 0xcu + 4u * i, t);
+        }
+    }
+    if (kind == AK_BOX_FRAME) box = lo - 0x14u + 4u * rn(13);
+    if (kind == AK_PLANES_FRAME) self = lo - 0x5cu + 4u * rn(22); /* inside the stack pattern [esp0 - 0x100, esp0 + 0x40) */
+    if (kind == AK_FAULT) {
+        if (rn(2)) box = rn(0x1000) & ~3u; else self = rn(0x1000) & ~3u;
+    }
+    fp_case_setup(k_fcw[rn(5)], pick_depth());
+    if (kind == AK_MXCSR) g_mx_in = csrs[rn(sizeof csrs / sizeof csrs[0])] | rn(64);
+    g_in[0] = rnd();
+    g_in[1] = self;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = AABB_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    stack_prep(esp0, &box, 1u);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    memcpy(g_snap, g_arena, g_ar_used);
+    sprintf(head, "0x11456d10 iteration %d (kind %u): mxcsr=%04x planes@0x%08x box@0x%08x esp0=0x%08x", it, kind, g_mx_in,
+            self, box, esp0);
+
+    ok = run_orig();
+    save_state(&so);
+    exc_code = g_exc_code;
+    exc_eip = g_exc_eip;
+    exc_addr = g_exc_addr;
+    stk_orig = stack_above_same(esp0, esp0 + 8u);
+    memcpy(g_res, g_arena, g_ar_used);
+
+    memcpy(g_arena, g_snap, g_ar_used);
+    stack_prep(esp0, &box, 1u);
+    memset(&o, 0, sizeof o);
+    nat = run_native_aabb(self, esp0, &o);
+    save_state(&sn);
+    stk_nat = memcmp(NATIVE_GP(esp0 - STK_LO), g_stk_ready, sizeof g_stk_ready) == 0;
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    bad |= cmp_bytes("case memory (the core writes none)", g_ar, g_snap, g_arena, g_ar_used);
+    if (nat == 1 && ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    if (!ok && nat >= 0) { /* the report names the original's exception */
+        g_exc_code = exc_code;
+        g_exc_eip = exc_eip;
+        g_exc_addr = exc_addr;
+    }
+    bad |= aabb_judge(ok, nat, self, box, esp0, g_mx_in, &so, &sn, &o, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+    if ((it & 15) == 0 && ok) { /* coverage sample, stepped, not compared */
+        memcpy(g_arena, g_snap, g_ar_used);
+        stack_prep(esp0, &box, 1u);
+        run_orig_stepped(AABB_LO, AABB_HI, g_cov_aabb);
+        ++st->stepped;
+    }
+    memcpy(g_arena, g_snap, g_ar_used);
+}
+
+/* A recorded call of 0x11456d10 (run_cases has mapped it and set g_in, g_esp0 and the FP state). */
+static void rec_aabb(const native_case_head *h, const char *head, aabb_stats *st) {
+    cpu_state so, sn;
+    native_aabb_out o;
+    uint32_t esp0 = g_esp0, self = g_in[1], box = native_rd32(esp0 + 4u), dead = esp0 - REC_MARGIN;
+    int ok, nat, bad = 0;
+    DWORD exc_code;
+    uint32_t exc_eip, exc_addr;
+    ok = run_orig();
+    save_state(&so);
+    exc_code = g_exc_code;
+    exc_eip = g_exc_eip;
+    exc_addr = g_exc_addr;
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = run_native_aabb(self, esp0, &o);
+    save_state(&sn);
+    bad |= rec_cmp("memory the core wrote (it writes none)", 0, 0u, 0u, 0);
+    if (nat == 1 && ok) {
+        bad |= rec_cmp("memory", 1, dead, esp0 + 8u, 0);
+    }
+    if (!ok && nat >= 0) {
+        g_exc_code = exc_code;
+        g_exc_eip = exc_eip;
+        g_exc_addr = exc_addr;
+    }
+    bad |= aabb_judge(ok, nat, self, box, esp0, h->mxcsr, &so, &sn, &o, (const uint8_t *)h->xmm, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -6056,6 +6322,7 @@ static int run_cases(const char *path) {
     rays_stats ryst;
     sins_stats sst;
     binds_stats rbst, cbst;
+    aabb_stats abst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -6080,6 +6347,7 @@ static int run_cases(const char *path) {
     memset(&sst, 0, sizeof sst);
     memset(&rbst, 0, sizeof rbst);
     memset(&cbst, 0, sizeof cbst);
+    memset(&abst, 0, sizeof abst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -6089,7 +6357,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs;
         binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
@@ -6120,13 +6388,14 @@ static int run_cases(const char *path) {
         rb = h.entry == NATIVE_RBIND_ENTRY;
         cb = h.entry == NATIVE_CBIND_ENTRY || h.entry == NATIVE_CBIND_RESUME;
         bs = rb ? &rbst : cb ? &cbst : NULL;
+        aabbs = h.entry == AABB_LO;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins && bs == NULL) {
+            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL || aabbs
                 ? &tiles_dummy
                 : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
@@ -6143,6 +6412,7 @@ static int run_cases(const char *path) {
         ryst.cases += rays;
         sst.cases += sins;
         if (bs != NULL) ++bs->cases;
+        abst.cases += aabbs;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -6172,6 +6442,7 @@ static int run_cases(const char *path) {
             ryst.unmapped += rays;
             sst.unmapped += sins;
             if (bs != NULL) ++bs->unmapped;
+            abst.unmapped += aabbs;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -6217,6 +6488,9 @@ static int run_cases(const char *path) {
         }
         if (bs != NULL) {
             if (delta == 0u) ++bs->own; else ++bs->moved;
+        }
+        if (aabbs) {
+            if (delta == 0u) ++abst.own; else ++abst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -6301,6 +6575,8 @@ static int run_cases(const char *path) {
                 ++bs->image_differs;
                 ++bs->mismatches;
             }
+            abst.image_differs += aabbs;
+            abst.mismatches += aabbs;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -6329,6 +6605,8 @@ static int run_cases(const char *path) {
             rec_sins(&h, head, &sst);
         } else if (bs != NULL) {
             rec_binds(&h, head, bs);
+        } else if (aabbs) {
+            rec_aabb(&h, head, &abst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -6448,6 +6726,14 @@ static int run_cases(const char *path) {
                fi == 0 ? "11464310" : "11464040", b->cases, b->mismatches, b->compared, b->raised, b->handed_back, b->own,
                b->moved, b->unmapped, b->image_differs, b->at_ret, b->at_top, b->at_other, b->from_resume, b->units);
     }
+    printf("recorded 0x11456d10: %d cases, %d mismatches, %d compared (returned at 0x11456df0/0x11456dff/0x11456f15/0x11456f08 "
+           "%d/%d/%d/%d), %d handed back to the lifted body, %d faulted alike, %d at their own addresses, %d moved, %d not "
+           "mapped\n", abst.cases, abst.mismatches, abst.compared, abst.exits[0], abst.exits[1], abst.exits[2], abst.exits[3],
+           abst.declined, abst.raised, abst.own, abst.moved, abst.unmapped);
+    printf("RESULT original recorded 11456d10 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d exit_df0=%d exit_dff=%d exit_f15=%d exit_f08=%d planes=%llu\n", abst.cases,
+           abst.mismatches, abst.compared, abst.raised, abst.declined, abst.own, abst.moved, abst.unmapped, abst.image_differs,
+           abst.exits[0], abst.exits[1], abst.exits[2], abst.exits[3], abst.planes);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -6456,7 +6742,7 @@ static int run_cases(const char *path) {
                    ast.mismatches == 0 && ast.unmapped == 0 && dst.mismatches == 0 && dst.unmapped == 0 &&
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
                    sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
-                   cbst.mismatches == 0 && cbst.unmapped == 0
+                   cbst.mismatches == 0 && cbst.unmapped == 0 && abst.mismatches == 0 && abst.unmapped == 0
                ? 0
                : 1;
 }
@@ -6509,6 +6795,10 @@ int main(int argc, char **argv) {
     static const uint8_t rbind_head[7] = {0x51u, 0x53u, 0x55u, 0x8bu, 0x6cu, 0x24u, 0x18u}; /* push ecx; push ebx; push ebp; mov ebp, [esp+0x18] */
     static const uint8_t cbind_head[7] = {0x83u, 0xecu, 0x10u, 0x8bu, 0x54u, 0x24u, 0x1cu}; /* sub esp, 0x10; mov edx, [esp+0x1c] */
     static const uint8_t cbind_call[2] = {0xffu, 0xd7u}; /* 0x11464131 call edi */
+    aabb_stats abst;
+    static const uint8_t aabb_head[7] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x83u, 0xecu, 0x10u}; /* mov eax, [esp+4]; sub esp, 0x10 */
+    static const uint8_t aabb_k[8] = {0x00u, 0x00u, 0x80u, 0x3eu, 0x00u, 0x00u, 0x00u, 0x3fu}; /* 0.25f, 0.5f at 0x1173e2c0 */
+    static const uint8_t aabb_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u};                          /* at 0x117453c0 */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -6579,10 +6869,11 @@ int main(int argc, char **argv) {
     read_image(f, BINDS_LO, BINDS_HI - BINDS_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
-    map_fixed(MINV_LO, MINV_HI, "0x11450ea0");
+    map_fixed(MINV_LO, AABB_HI, "0x11450ea0 and 0x11456d10"); /* one 64 KiB block */
     map_fixed(NATIVE_MINV_LEAF, MINV_LEAF_HI, "0x115b4c90");
     map_fixed(NATIVE_MINV_EXIT, RAYS_HI, "the 0x113e0990 stub and 0x113e1550"); /* one 64 KiB block */
     read_image(f, MINV_LO, MINV_HI - MINV_LO);
+    read_image(f, AABB_LO, AABB_HI - AABB_LO);
     read_image(f, NATIVE_MINV_LEAF, MINV_LEAF_HI - NATIVE_MINV_LEAF);
     read_image(f, MINV_MONE_PAGE, 0x1000u);
     read_image(f, MINV_EPS_PAGE, 0x1000u);
@@ -6647,6 +6938,10 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_CBIND_RESUME - 2u, cbind_call, 2u);
     expect_bytes(0x1146418eu, ret14, 3u);
     expect_bytes(0x11464199u, ret14, 3u);
+    expect_bytes(AABB_LO, aabb_head, 7u);
+    expect_bytes(AABB_HI - 3u, ret4, 3u);
+    expect_bytes(NATIVE_AABB_QUARTER, aabb_k, 8u);
+    expect_bytes(NATIVE_AABB_SIGN, aabb_sign, 4u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -6766,6 +7061,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         cbind_case(it, &cbst);
     }
+    memset(&abst, 0, sizeof abst);
+    for (it = 0; it < iters; ++it) {
+        aabb_case(it, &abst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -6867,6 +7166,14 @@ int main(int argc, char **argv) {
            cbst.kinds[10], cbst.kinds[11], cbst.kinds[12], cbst.kinds[13], cbst.kinds[14], cbst.kinds[15], cbst.kinds[16],
            cbst.kinds[17], cbst.kinds[18], cbst.kinds[19], cbst.raised, cbst.handed_back, cbst.kinds[13], cbst.stepped,
            cov_count(g_cov_binds, CBIND_END - BINDS_LO), CBIND_NINSN);
+    printf("0x11456d10: %d cases, %d mismatches, %d compared (returned at 0x11456df0/0x11456dff/0x11456f15/0x11456f08 "
+           "%d/%d/%d/%d; %llu planes tested; kinds normal/odd floats/NaNs/signed zeros/flipped corners/halves/box over the "
+           "frame/planes over the frame/MXCSR/unmapped %d/%d/%d/%d/%d/%d/%d/%d/%d/%d), %d handed to the lifted body (declined: "
+           "kinds 6-8 are cases it must decline), %d faulted alike, single-stepped every 16th: %u of %u instructions "
+           "reached\n", abst.cases, abst.mismatches, abst.compared, abst.exits[0], abst.exits[1], abst.exits[2], abst.exits[3],
+           abst.planes, abst.kinds[0], abst.kinds[1], abst.kinds[2], abst.kinds[3], abst.kinds[4], abst.kinds[5], abst.kinds[6],
+           abst.kinds[7], abst.kinds[8], abst.kinds[9], abst.declined, abst.raised, cov_count(g_cov_aabb, sizeof g_cov_aabb),
+           AABB_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -6895,7 +7202,7 @@ int main(int argc, char **argv) {
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
                    ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
-                   sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0
+                   sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0 && abst.mismatches == 0
                ? 0
                : 1;
 }

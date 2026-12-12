@@ -25,6 +25,9 @@
  * their lift_leave as the macro, live_ops.NATIVE_RETURNS): a linked call (live_link_call) can call them from a hot
  * caller and go on at the return address, which it cannot do with a stand-in that leaves through lift_leave
  * (live_main.c link_init).
+ *
+ * 0x11456d10 (frustum_aabb.h) is another stand-in that leaves by returning (live_ops.NATIVE_RETURNS): its one direct
+ * caller, the hot 0x1138fce0, calls it as a linked call. It is stand-in 16 of NATIVE_N; 9-15 and 17 have no entry here.
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -39,6 +42,7 @@
 #include "cell_pairs.h"
 #include "db_find_row.h"
 #include "dxt1_strip.h"
+#include "frustum_aabb.h"
 #include "frustum_classify.h"
 #include "grid_cells.h"
 #include "layer_blend.h"
@@ -69,10 +73,11 @@ LIFT_NORETURN void atomic_113e1550(lift_ctx *c);
 void atomic_1033fd90(lift_ctx *c);
 void atomic_11464310(lift_ctx *c);
 void atomic_11464040(lift_ctx *c);
+void atomic_11456d10(lift_ctx *c);
 
-#define NATIVE_N 16u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+#define NATIVE_N 17u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
                        0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0,
-                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040 */
+                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -105,7 +110,7 @@ int live_native_set(int on) {
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,
-                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u};
+                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] != 0u && entries[k] == entry) {
@@ -124,8 +129,9 @@ int live_native_skip(uint32_t entry) {
  * 8 (0x100f28a0), 9 (0x10d99350, unit_attribute.h), 10 (0x10d9a080, db_find_row.h), 11 (0x11450ea0, whose "entry"
  * is its resume point, matrix_inverses.h), 12 (0x113e1550, whose "entries" are its entry and the returns of its two
  * calls, ray_vertices.h), 13 (0x1033fd90, spatial_insert.h: [27] counts its hand-backs at the entry and at its
- * loop's head), 14 (0x11464310, resource_binds.h) and 15 (0x11464040, whose "entries" are its entry and the return of
- * its update's method +0x10, cbuffer_binds.h). live.exe prints them in its report. */
+ * loop's head), 14 (0x11464310, resource_binds.h), 15 (0x11464040, whose "entries" are its entry and the return of
+ * its update's method +0x10, cbuffer_binds.h) and 16 (0x11456d10, frustum_aabb.h). live.exe prints them in its
+ * report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -167,7 +173,10 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * cells and records); a call of more than CAP_SINS_CELLS cells is not recorded; its calls are sampled as CAP_SINS_FIRST
  * and CAP_SINS_EVERY say. 0x11464310's and 0x11464040's records (resource_binds.h, cbuffer_binds.h) hold one walk of a
  * shader's bindings each, a few KiB; their calls are many in every frame: they are sampled as CAP_BINDS_FIRST and
- * CAP_BINDS_EVERY say, with a budget of their own each (CAP_BINDS_BYTES).
+ * CAP_BINDS_EVERY say, with a budget of their own each (CAP_BINDS_BYTES). 0x11456d10's records (frustum_aabb.h) are
+ * small (its frame, box, planes and the image's three constants: about 1 KiB with the header), and its calls are many
+ * on the main thread: they are sampled as CAP_AABB_FIRST and CAP_AABB_EVERY say, within the per-function budget of
+ * the string functions (CAP_STR_BYTES).
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -183,6 +192,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_BILIN_EVERY 512u
 #define CAP_RAYS_FIRST 256u
 #define CAP_RAYS_EVERY 512u
+#define CAP_AABB_FIRST 256u
+#define CAP_AABB_EVERY 1024u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
 #define CAP_STR_FIRST 256u             /* 0x100ff8f0 and 0x100f28a0: many calls, each small */
 #define CAP_STR_EVERY 4096u
@@ -233,7 +244,8 @@ int live_native_capture_open(const char *path) {
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
  * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080,
  * 11 = 0x11450ea0 (its resume point), 12 = 0x113e1550 (its entry and resume points), 13 = 0x1033fd90, 14 = 0x11464310,
- * 15 = 0x11464040 (its entry and its resume point): calls at the entry, records written, sampled calls not recorded. */
+ * 15 = 0x11464040 (its entry and its resume point), 16 = 0x11456d10: calls at the entry, records written, sampled calls
+ * not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -320,6 +332,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 12u ? CAP_RAYS_FIRST
                      : idx == 13u ? CAP_SINS_FIRST
                      : idx == 14u || idx == 15u ? CAP_BINDS_FIRST
+                     : idx == 16u ? CAP_AABB_FIRST
                      : idx == 7u || idx == 8u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -333,6 +346,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 12u ? CAP_RAYS_EVERY
                      : idx == 13u ? CAP_SINS_EVERY
                      : idx == 14u || idx == 15u ? CAP_BINDS_EVERY
+                     : idx == 16u ? CAP_AABB_EVERY
                      : idx == 7u || idx == 8u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -412,7 +426,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         ((idx != 7u && idx != 8u && idx != 12u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
+         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
          (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES) &&
          ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
     if (ok) {
@@ -2400,4 +2414,63 @@ void live_native_11464040(lift_ctx *c) {
     if (!o.done) {
         atomic_11464040(c);
     }
+}
+
+/* ---- 0x11456d10: an axis-aligned box classified against six planes (frustum_aabb.h) -----------------------------
+ * Capture: the frame [E - 0x18, E + 8), the box (the argument, 0x18 bytes), the planes [ECX, ECX + 0x60) and the
+ * image's 0x117453c0 and 0x1173e2c0..0x1173e2c8 (IMAGE). Pointers: ESP, ECX and the argument. */
+static void cap_11456d10(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[16]) - 1u;
+    const uint32_t esp0 = c->r[LM_ESP];
+    cap_case k;
+    if (!cap_wanted(16u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, esp0 - NATIVE_AABB_BELOW, NATIVE_AABB_FRAME, 0u);
+    if (k.bad) {
+        cap_write(c, 16u, call, &k);
+        return;
+    }
+    cap_range(&k, c->pt, native_rd32(esp0 + 4u), NATIVE_AABB_BOX, 0u);
+    cap_range(&k, c->pt, c->r[LM_ECX], NATIVE_AABB_PLANES, 0u);
+    cap_range(&k, c->pt, NATIVE_AABB_SIGN, 4u, NATIVE_RANGE_IMAGE);
+    cap_range(&k, c->pt, NATIVE_AABB_QUARTER, 8u, NATIVE_RANGE_IMAGE); /* 0x1173e2c0 and NATIVE_AABB_HALF */
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ECX);
+    cap_ptr(&k, NATIVE_PTR_MEM, esp0 + 4u);
+    cap_write(c, 16u, call, &k);
+}
+
+/* The stand-in runs from the entry to its `ret 4` and returns (live_ops.NATIVE_RETURNS), as does atomic_11456d10, to
+ * which it hands every call while it is off, a call entered elsewhere (no call leaves the function, so only a resumed
+ * fault or stop enters it there), and a state the core declines. */
+void live_native_11456d10(lift_ctx *c) {
+    native_aabb_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    uint32_t i;
+    if (c->eip == NATIVE_AABB_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_11456d10(c);
+    }
+    if (c->eip != NATIVE_AABB_ENTRY || !native_on_k(16u)) {
+        atomic_11456d10(c);
+        return;
+    }
+    if (!native_aabb_run(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(33u);
+        atomic_11456d10(c);
+        return;
+    }
+    native_count(32u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    for (i = 0u; i < 8u; ++i) {
+        if (o.xmm_set & (1u << i)) {
+            memcpy(c->xmm[i], o.xmm[i], 16u);
+        }
+    }
+    (void)lift_add32(c, esp0 - 0x10u, 0x10u); /* 0x11456ded / dfc / f05 / f12 add esp, 0x10: the flags at the ret */
+    c->eip = native_rd32(esp0);               /* ret 4: the frame was found mapped */
+    c->r[LM_ESP] = esp0 + 8u;
 }

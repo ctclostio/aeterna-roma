@@ -26,6 +26,7 @@
 #include "cbuffer_binds.h"
 #include "cell_pairs.h"
 #include "db_find_row.h"
+#include "frustum_aabb.h"
 #include "frustum_classify.h"
 #include "layer_blend.h"
 #include "matrix_inverses.h"
@@ -55,7 +56,7 @@
 #define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu) /* 0x11464040's byte 0x120ffa30: in DEVICE_PAGE's 64 KiB block */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 16 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 17 /* live_native.c NATIVE_N: the stand-ins */
 #define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
@@ -2318,6 +2319,94 @@ static void make_cbind(start_state *s, int bench) {
              stop, prefix, nb, nobj, GP(NATIVE_CBIND_FORCE)[0], self, a2, a3, a4, a5, G32(self + 0x14u), E);
 }
 
+/* ---- 0x11456d10 (frustum_aabb.h) --------------------------------------------------------------------------------
+ * From the entry to `ret 4` (ESP esp0 + 8): ECX six planes {a, b, c, d}, the argument a box {low, high}; the image's
+ * pages of its three constants (TABLE_PAGE: 0x1173e2c0 and 0x1173e2c4, SIGN_PAGE: 0x117453c0) hold the image's bytes.
+ * Kinds as test_native32.c's: 0 random boxes and planes, three in four of the planes near the box (pass 2 runs); 1 odd
+ * floats in them (NaNs of either sign and other payloads, infinities, denormals, zeros); 2 a box whose low corner is
+ * above its high one on some axes, or of no extent; 3 planes and boxes of halves from -4 to 4 and -0.0 (sums that meet
+ * the comparisons' bounds exactly); 4 the box or 5 the planes over the frame [esp0 - 0x18, esp0 + 8) and 6 an MXCSR the
+ * core declines (declined); 7 the box or the planes not mapped (declined; the lifted function faults); 8 NaNs of random
+ * payloads in half the planes' values and in a box corner; 9 signed zeros and denormals in boxes that straddle 0 and in
+ * planes of halves, the last plane all zeros in half of them. bench: a view frustum's six planes (synthetic) and
+ * boxes in front of it, across it and outside it. */
+static uint32_t ab_odd(void) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0xffa00003u, 0x7f800000u, 0xff800000u, 0x00000001u,
+                                 0x80000001u, 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    return rnd() % 4u == 0u ? (0x7f800001u + rnd() % 0x7fffffu) | (rnd() << 31) : k[rnd() % (sizeof k / sizeof k[0])];
+}
+
+static float ab_f(float lo, float hi) {
+    return lo + (hi - lo) * (float)(rnd() % 65536u) / 65536.0f;
+}
+
+static uint32_t ab_half(void) { /* -4..4 in halves, or -0.0 */
+    return rnd() % 8u == 0u ? 0x80000000u : fbits((float)((int)(rnd() % 17u) - 8) * 0.5f);
+}
+
+static void make_aabb(start_state *s, int bench) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u, 0x5f80u, 0x7f80u};
+    static const float view[6][4] = {{0.0f, 0.0f, 1.0f, -1.0f},          {0.0f, 0.0f, -1.0f, 100.0f},
+                                     {0.7071068f, 0.0f, 0.7071068f, 0.0f}, {-0.7071068f, 0.0f, 0.7071068f, 0.0f},
+                                     {0.0f, 0.7071068f, 0.7071068f, 0.0f}, {0.0f, -0.7071068f, 0.7071068f, 0.0f}};
+    static const uint32_t z_low[4] = {0x80000000u, 0x00000000u, 0x80000001u, 0x807fffffu};
+    static const uint32_t z_high[4] = {0x00000000u, 0x80000000u, 0x00000001u, 0x007fffffu};
+    uint32_t kind = bench ? 0u : rnd() % 20u, self, box, lo, i, j, zero5 = rnd() % 2u;
+    float c[3], e[3], rad;
+    if (kind > 9u) kind = 0u;
+    g_data_hi = DATA_LO;
+    self = galloc(NATIVE_AABB_PLANES);
+    box = galloc(NATIVE_AABB_BOX);
+    for (i = 0u; i < 3u; ++i) {
+        c[i] = bench ? (i == 2u ? ab_f(-10.0f, 110.0f) : ab_f(-60.0f, 60.0f)) : ab_f(-6.0f, 6.0f);
+        e[i] = bench ? ab_f(0.5f, 8.0f) : ab_f(0.0f, 3.0f);
+    }
+    rad = 0.7f * (e[0] + e[1] + e[2]);
+    for (j = 0u; j < 6u; ++j) { /* three in four of the random planes with d putting the box's centre near them */
+        const float a = ab_f(-1.0f, 1.0f), b = ab_f(-1.0f, 1.0f), cc = ab_f(-1.0f, 1.0f);
+        const float d = rnd() % 4u != 0u ? -(a * c[0] + b * c[1] + cc * c[2]) + rad * ab_f(-1.2f, 1.2f) : ab_f(-8.0f, 8.0f);
+        const float v[4] = {a, b, cc, d};
+        for (i = 0u; i < 4u; ++i) {
+            G32(self + 0x10u * j + 4u * i) = bench ? fbits(view[j][i])
+                                             : kind == 3u ? ab_half()
+                                             : kind == 1u && rnd() % 6u == 0u ? ab_odd()
+                                             : kind == 8u && rnd() % 2u ? (0x7f800001u + rnd() % 0x7fffffu) | (rnd() << 31)
+                                             : kind == 9u ? ((j == 5u && zero5) || rnd() % 3u == 0u ? rnd() << 31 : ab_half())
+                                             : fbits(v[i]);
+        }
+    }
+    for (i = 0u; i < 3u; ++i) {
+        G32(box + 4u * i) = kind == 3u ? ab_half()
+                            : kind == 9u ? (rnd() % 2u ? fbits(-0.5f * (float)(1u + rnd() % 4u)) : z_low[rnd() % 4u])
+                            : fbits(c[i] - e[i]);
+        G32(box + 0xcu + 4u * i) = kind == 3u ? ab_half()
+                                   : kind == 9u ? (rnd() % 2u ? fbits(0.5f * (float)(1u + rnd() % 4u)) : z_high[rnd() % 4u])
+                                   : fbits(c[i] + e[i]);
+        if (kind == 1u && rnd() % 4u == 0u) G32(box + 4u * i + 0xcu * (rnd() % 2u)) = ab_odd();
+        if (kind == 8u && rnd() % 4u == 0u) G32(box + 4u * i + 0xcu * (rnd() % 2u)) = (0x7f800001u + rnd() % 0x7fffffu) | (rnd() << 31);
+        if (kind == 2u && rnd() % 2u) { /* the high corner's value as the low one: swapped, or both the same */
+            const uint32_t t = G32(box + 4u * i);
+            G32(box + 4u * i) = G32(box + 0xcu + 4u * i);
+            if (rnd() % 3u != 0u) G32(box + 0xcu + 4u * i) = t;
+        }
+    }
+    base_state(s, NATIVE_AABB_ENTRY, 4u);
+    lo = s->esp0 - NATIVE_AABB_BELOW;
+    if (kind == 4u) box = lo - 0x14u + 4u * (rnd() % 13u);
+    if (kind == 5u) self = lo - 0x5cu + 4u * (rnd() % 31u);
+    if (kind == 7u) {
+        if (rnd() % 2u) box = UNMAPPED; else self = UNMAPPED;
+    }
+    s->r[LM_ECX] = self;
+    G32(s->esp0) = SENTINEL;
+    G32(s->esp0 + 4u) = box;
+    if (!bench) {
+        s->mxcsr = kind == 6u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])] : 0x1f80u | (rnd() % 4u == 0u ? rnd() % 64u : 0u);
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, planes %08x, box %08x, esp0 %08x, mxcsr %04x", kind, self, box,
+             s->esp0, s->mxcsr);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -2523,7 +2612,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u, rays_ran = 0u, sins_ran = 0u, rbind_ran = 0u, cbind_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
                                                 "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550", "1033fd90",
-                                                "11464310", "11464040"};
+                                                "11464310", "11464040", "11456d10"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -2559,7 +2648,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
             h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry) &&
             h->entry != SINS_ENTRY && h->entry != NATIVE_RBIND_ENTRY && h->entry != NATIVE_CBIND_ENTRY &&
-            h->entry != NATIVE_CBIND_RESUME) {
+            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY) {
             ++other;
             continue;
         }
@@ -2609,14 +2698,15 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     for (i = 0u; i < n; ++i) {
         const rec_ref *k = &refs[i];
         uint32_t j, pop = k->h->entry == 0x1156a650u || k->h->entry == NATIVE_PAIRS_ENTRY || k->h->entry == BILIN_ENTRY ||
-                                  k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY
+                                  k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY
                               ? 4u
                           : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
                           : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY                                   ? 0u
                           : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME                       ? 0x14u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? 15
+        fi = k->h->entry == NATIVE_AABB_ENTRY                                 ? 16
+             : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? 15
              : k->h->entry == NATIVE_RBIND_ENTRY                              ? 14
              : k->h->entry == SINS_ENTRY                                      ? 13
              : k->h->entry == RAYS_ENTRY || rays_resume(k->h->entry)          ? 12
@@ -3088,6 +3178,19 @@ int main(int argc, char **argv) {
             (void)f21;
             (void)f22;
         }
+        {
+            uint64_t c0[2 * NATIVE_N], c1[2 * NATIVE_N];
+            int f19, f20;
+            double l10 = bench_one(make_aabb, 0, 4000, &f19), n10;
+            live_native_counts(c0);
+            n10 = bench_one(make_aabb, 1, 4000, &f20);
+            live_native_counts(c1);
+            printf("0x11456d10 (synthetic: boxes of 1-16 units within 60 of a view frustum's axis, from the entry to the ret): "
+                   "lifted %.3f us, native %.3f us per call (%.1fx), %llu core runs, %llu declined\n", l10 * 1e6, n10 * 1e6,
+                   l10 / n10, (unsigned long long)(c1[32] - c0[32]), (unsigned long long)(c1[33] - c0[33]));
+            (void)f19;
+            (void)f20;
+        }
         (void)f1;
         (void)f3;
         return 0;
@@ -3281,6 +3384,17 @@ int main(int argc, char **argv) {
                (unsigned long long)(r1[0] - r0[0]), (unsigned long long)(r1[1] - r0[1]), (unsigned long long)(r1[2] - r0[2]),
                (unsigned long long)(r1[3] - r0[3]), (unsigned long long)(r1[4] - r0[4]));
         bad += bad11;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+        int fb10, bad10;
+        live_native_counts(n0);
+        bad10 = differential("0x11456d10", make_aabb, iterations, &fb10, -1);
+        live_native_counts(n1);
+        printf("0x11456d10: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran "
+               "%llu times\n", iterations, bad10, fb10, g_changed, (unsigned long long)(n1[32] - n0[32]));
+        bad += bad10;
     }
     return bad != 0;
 }
