@@ -477,8 +477,8 @@ ROUTES: dict[str, Route] = {
             Marker("battle over", probe(0x102224D8, 0x10222516)),
         ),
         limit=1800, stall=900,
-        screenshots="on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,on2+540,"
-                    "on2+610,on2+680,on2+800",
+        screenshots="on1+300,on1+330,on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,"
+                    "on2+540,on2+610,on2+680,on2+800",
         stop_after="102224d8+40", last_frame=True),
 }
 
