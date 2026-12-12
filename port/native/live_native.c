@@ -1842,9 +1842,8 @@ static void cap_113e1550(lift_ctx *c) {
     cap_write(c, 12u, call, &k);
 }
 
-/* fstp dword [rcx]: 0x113e17ff, on the host x87 unit, which holds the guest's x87 state. */
-LIFT_THUNK(native_x87_fstp_m32) = {0xd9, 0x19, 0xc3};
-
+/* fstp dword [rcx] (native_x87_fstp_m32, with the x87 thunks above): 0x113e17ff, on the host x87 unit, which holds
+ * the guest's x87 state. */
 static void native_rays_fstp(uint32_t addr) {
     LIFT_TX(native_x87_fstp_m32)(NATIVE_GP(addr));
 }
