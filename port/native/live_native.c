@@ -41,6 +41,7 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "spatial_insert.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -55,9 +56,11 @@ LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
 void atomic_103c0230(lift_ctx *c); /* these three return (live_ops.NATIVE_RETURNS) */
 void atomic_100ff8f0(lift_ctx *c);
 void atomic_100f28a0(lift_ctx *c);
+void atomic_1033fd90(lift_ctx *c);
 
-#define NATIVE_N 9u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                      0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0 */
+#define NATIVE_N 14u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                      0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, four indexes given out to other
+                      lanes' stand-ins (9-12: no stand-in in this tree, entry 0), 0x1033fd90 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -87,10 +90,10 @@ int live_native_set(int on) {
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
-                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u};
+                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0u, 0u, 0u, 0u, 0x1033fd90u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
-        if (entries[k] == entry) {
+        if (entries[k] != 0u && entries[k] == entry) {
             _InterlockedOr(&native_skipped, 1l << k);
             return 1;
         }
@@ -102,8 +105,9 @@ int live_native_skip(uint32_t entry) {
  * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
  * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
- * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0) and
- * 8 (0x100f28a0). live.exe prints them in its report. */
+ * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0),
+ * 8 (0x100f28a0) and 13 (0x1033fd90, spatial_insert.h: [27] counts its hand-backs at the entry and at its loop's
+ * head). live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -135,7 +139,9 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * (cell_pairs.h) hold the rest of an object's walk; they are sampled as CAP_PAIRS_FIRST and CAP_PAIRS_EVERY say, with a
  * budget of their own (CAP_PAIRS_BYTES). 0x103c0230's records (terrain_sample.h) are small (its frame, point, grid
  * fields and four cells), and its calls are many on every pool thread: they are sampled as CAP_BILIN_FIRST and
- * CAP_BILIN_EVERY say.
+ * CAP_BILIN_EVERY say. 0x1033fd90's records (spatial_insert.h) are small (its frame, the object's fields, the grid, its
+ * cells and records); a call of more than CAP_SINS_CELLS cells is not recorded; its calls are sampled as CAP_SINS_FIRST
+ * and CAP_SINS_EVERY say.
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -154,6 +160,9 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_STR_EVERY 4096u
 #define CAP_STR_BYTES 0x4000000ull     /* 64 MiB each */
 #define CAP_STR_CASE_BYTES 0x40000u    /* 256 KiB: a call with a longer string is not recorded */
+#define CAP_SINS_FIRST 256u            /* 0x1033fd90: many calls on every pool thread, each small */
+#define CAP_SINS_EVERY 512u
+#define CAP_SINS_CELLS 128u            /* 0x1033fd90: a call with more cells is not recorded (a range a row, one a list) */
 #define CAP_PAIRS_RANGES 16384u
 #define CAP_PAIRS_PTRS 16384u
 #define CAP_CASES 16384u
@@ -184,7 +193,7 @@ int live_native_capture_open(const char *path) {
 }
 
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
- * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0: calls at the entry, records written, sampled calls not recorded. */
+ * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 13 = 0x1033fd90: calls at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -265,14 +274,16 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 4u ? CAP_FRUSTUM_FIRST
                      : idx == 5u ? CAP_PAIRS_FIRST
                      : idx == 6u ? CAP_BILIN_FIRST
-                     : idx >= 7u ? CAP_STR_FIRST
+                     : idx == 7u || idx == 8u ? CAP_STR_FIRST
+                     : idx == 13u ? CAP_SINS_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
                      : idx == 3u ? CAP_BLEND_EVERY
                      : idx == 4u ? CAP_FRUSTUM_EVERY
                      : idx == 5u ? CAP_PAIRS_EVERY
                      : idx == 6u ? CAP_BILIN_EVERY
-                     : idx >= 7u ? CAP_STR_EVERY
+                     : idx == 7u || idx == 8u ? CAP_STR_EVERY
+                     : idx == 13u ? CAP_SINS_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
@@ -351,7 +362,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         (idx < 7u || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES);
+         ((idx != 7u && idx != 8u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
@@ -1375,5 +1386,119 @@ void live_native_100f28a0(lift_ctx *c) {
         (void)lift_logic8(c, 0u); /* 0x100f28ae / 0x100f28d1 xor al, al */
     }
     c->eip = native_rd32(esp0); /* 0x100f28b0 / 0x100f28d0 / 0x100f28d4 ret: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 4u;
+}
+
+/* ---- 0x1033fd90: an object pushed onto the lists of the grid cells its box covers (spatial_insert.h) -------------
+ * Capture: the frame [E - 0x24, E + 4), the object's fields +0x30..+0xd0, [this+0x30]+0x68, the grid pointer the call
+ * picks, the grid +0..0x28 and the .data float 0x11bd17f8 when the call uses it (FIXED); then, from the call's own range
+ * (the core's plan, run between an fxsave and an fxrstor of the x87 unit, the MXCSR and the host XMM registers, as for
+ * 0x103c0230), the records the call fills [N, N + 0x1c * cells), its cells (a range a row) and the +0x10 of each list's
+ * first record. A call whose FP state the stand-in declines, which the core declines, or of more than CAP_SINS_CELLS
+ * cells is not recorded. Pointers: ESP, ECX (the object), this+0x30, [this+0x30]+0x68, the grid pointer, the grid's +0,
+ * this+0xc8 (the records) and each cell whose list is not empty. */
+static void cap_1033fd90(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[13]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], self = c->r[LM_ECX], a, gp, y, x, cells, shift;
+    __declspec(align(16)) uint8_t fx[512];
+    native_sins_range p;
+    cap_case kc;
+    int ok;
+    if (!cap_wanted(13u, call)) {
+        return;
+    }
+    cap_init(&kc);
+    cap_range(&kc, c->pt, esp0 - NATIVE_SINS_BELOW, NATIVE_SINS_FRAME, 0u);
+    cap_range(&kc, c->pt, self + NATIVE_SINS_FIELDS, NATIVE_SINS_FIELDS_LEN, 0u);
+    if (kc.bad || !native_fp_default()) {
+        kc.bad = 1;
+        cap_write(c, 13u, call, &kc);
+        return;
+    }
+    _fxsave64(fx);
+    ok = native_sins_plan(c->pt, self, esp0, &p);
+    _fxrstor64(fx);
+    if (!ok) {
+        kc.bad = 1;
+        cap_write(c, 13u, call, &kc);
+        return;
+    }
+    a = native_rd32(self + 0x30u);
+    gp = native_rd32(a + 0x68u) + ((NATIVE_GP(self + 0xc1u)[0] & 0x20u) != 0u ? 0xbcu : 0xb0u);
+    cap_range(&kc, c->pt, a + 0x68u, 4u, 0u);
+    cap_range(&kc, c->pt, gp, 4u, 0u);
+    cap_range(&kc, c->pt, p.grid, 0x28u, 0u);
+    if (NATIVE_GP(self + 0x3bu)[0] == 1u) {
+        cap_range(&kc, c->pt, NATIVE_SINS_PAD, 4u, NATIVE_RANGE_FIXED);
+    }
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ECX);
+    cap_ptr(&kc, NATIVE_PTR_MEM, self + 0x30u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, a + 0x68u);
+    cap_ptr(&kc, NATIVE_PTR_MEM, gp);
+    cap_ptr(&kc, NATIVE_PTR_MEM, p.grid);
+    cap_ptr(&kc, NATIVE_PTR_MEM, self + 0xc8u);
+    if (p.y0 < p.y_end && p.x0 < p.x_end) {
+        const uint64_t n = (uint64_t)(p.y_end - p.y0) * (p.x_end - p.x0);
+        if (n > CAP_SINS_CELLS) {
+            kc.bad = 1;
+            cap_write(c, 13u, call, &kc);
+            return;
+        }
+        cap_range(&kc, c->pt, native_rd32(self + 0xc8u) + 0x1cu * native_rd32(self + 0xccu), 0x1cu * n, 0u);
+        cells = native_rd32(p.grid);
+        shift = native_rd32(p.grid + 8u);
+        for (y = p.y0; y != p.y_end && !kc.bad; ++y) {
+            const uint32_t row = cells + 4u * ((y << (shift & 31u)) + p.x0);
+            cap_range(&kc, c->pt, row, 4u * (uint64_t)(p.x_end - p.x0), 0u);
+            for (x = 0u; x < p.x_end - p.x0 && !kc.bad; ++x) {
+                const uint32_t head = native_rd32(row + 4u * x);
+                if (head != 0u) {
+                    cap_range(&kc, c->pt, head + 0x10u, 4u, 0u);
+                    cap_ptr(&kc, NATIVE_PTR_MEM, row + 4u * x);
+                }
+            }
+        }
+    }
+    cap_write(c, 13u, call, &kc);
+}
+
+/* The stand-in runs from the entry to the `ret` and returns (live_ops.NATIVE_RETURNS), as does atomic_1033fd90, to
+ * which it hands every call while it is off, a call entered elsewhere, and a state the core declines; a cell the core
+ * hands back (spatial_insert.h) goes on in atomic_1033fd90 from the loop's head 0x1033fef0, with the frame the core
+ * wrote, and returns from there. */
+void live_native_1033fd90(lift_ctx *c) {
+    native_sins_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    uint32_t i;
+    if (c->eip == NATIVE_SINS_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_1033fd90(c);
+    }
+    if (c->eip != NATIVE_SINS_ENTRY || !native_on_k(13u)) {
+        atomic_1033fd90(c);
+        return;
+    }
+    if (!native_fp_default() || !native_sins_run(c->pt, c->r, &o)) {
+        native_count(27u);
+        atomic_1033fd90(c);
+        return;
+    }
+    for (i = 0u; i < 6u; ++i) {
+        memcpy(c->xmm[i], o.xmm[i], 16u);
+    }
+    if (!o.done) {
+        native_count(27u);
+        memcpy(c->r, o.r, sizeof o.r);
+        (void)lift_sub32(c, o.fl_a, o.fl_b); /* 0x1033fee5 cmp eax, ecx / 0x1033ff3a cmp esi, ecx */
+        c->eip = NATIVE_SINS_LOOP;
+        atomic_1033fd90(c);
+        return;
+    }
+    native_count(26u);
+    c->r[LM_EAX] = o.r[0];
+    c->r[LM_ECX] = o.r[1];
+    c->r[LM_EDX] = o.r[2];
+    (void)lift_add32(c, o.fl_a, o.fl_b); /* 0x1033ff53 add esp, 0x14: the flags at the ret */
+    c->eip = native_rd32(esp0);          /* 0x1033ff56 ret: the frame was found mapped */
     c->r[LM_ESP] = esp0 + 4u;
 }

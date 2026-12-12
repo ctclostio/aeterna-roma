@@ -6497,12 +6497,13 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
  * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
  * the frustums walked, those tested against planes and the planes tested; for 0x1038a6a0 (whose entries are its entry
  * and the returns of its calls) where its runs ended, the entries walked, the ids appended and the pairs resumed. */
-#define LIVE_NATIVE_N 9
+#define LIVE_NATIVE_N 14
+/* "" (9-12): an index given out to another lane's stand-in, none in this tree; the report leaves it out. */
 static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0",
-                                                          "103c0230", "100ff8f0", "100f28a0"};
+                                                          "103c0230", "100ff8f0", "100f28a0", "", "", "", "", "1033fd90"};
 /* The stand-ins that leave by returning, as a lifted function does (scripts/lift/live_ops.py NATIVE_RETURNS; live_native.c):
  * a linked call reaches them. The others leave through lift_leave and stay with run(). */
-static const uint32_t g_native_returns[] = {0x103c0230u, 0x100ff8f0u, 0x100f28a0u};
+static const uint32_t g_native_returns[] = {0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x1033fd90u};
 void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
 void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
 void live_native_tiles_stats(uint64_t out[6]);
@@ -6755,6 +6756,7 @@ static void report(int stopped) {
         live_native_frustum_stats(fr);
         printf("native stand-ins:             %s: ", g_native_on ? "on" : "off (--native 0)");
         for (k = 0; k < LIVE_NATIVE_N; ++k) {
+            if (g_native_names[k][0] == '\0') continue;
             printf("%s%s ran %llu, handed back %llu", k != 0 ? "; " : "", g_native_names[k], (unsigned long long)n[2 * k],
                    (unsigned long long)n[2 * k + 1]);
         }
@@ -6783,6 +6785,7 @@ static void report(int stopped) {
             live_native_capture_counts(calls, written, skipped);
             printf("native capture:               ");
             for (k = 0; k < LIVE_NATIVE_N; ++k) {
+                if (g_native_names[k][0] == '\0') continue;
                 printf("%s%s %llu calls, %llu recorded, %llu not recorded", k != 0 ? "; " : "", g_native_names[k],
                        (unsigned long long)calls[k], (unsigned long long)written[k], (unsigned long long)skipped[k]);
             }
@@ -6972,7 +6975,7 @@ int main(int argc, char **argv) {
             g_lua_trace = argv[i + 1];
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230, 100ff8f0, 100f28a0)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230, 100ff8f0, 100f28a0, 1033fd90)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }
