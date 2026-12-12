@@ -223,8 +223,10 @@ class RouteTests(unittest.TestCase):
             self.assertTrue(all(e.endswith(session.CLIENT) for e in part))
         self.assertEqual(events[1:4], [e for s in session.ROUTES["frontend_load"].steps[:1] for e in s.events][1:] +
                          [f"310:click:220,967{session.CLIENT}"], "the Campaigns panel as frontend_load opens it")
-        self.assertEqual(events[ons[1]:], [e for s in session.ROUTES["campaign_save"].steps[:1] for e in s.events] +
-                         [f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}"])
+        self.assertEqual([e for s in session.shifted(route.steps[-3:], -700) for e in s.events],
+                         [e for s in session.ROUTES["campaign_save"].steps[:1] for e in s.events] +
+                         [f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}"],
+                         "t4_next_turn's map steps, 700 frames later: after the new campaign's camera pan")
         args = session.command("s", route)
         for flag, value in (("--mode", "front_end"), ("--stop-after", "106c3d21+20"), ("--set", "show_cpu_moves_level=0")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
@@ -247,6 +249,8 @@ class RouteTests(unittest.TestCase):
             frames = [int(e.split(":", 1)[0]) for e in part]
             self.assertEqual(frames, sorted(frames))
             self.assertTrue(all(e.endswith(session.CLIENT) or ":key:" in e for e in part))
+        self.assertEqual([e.split(":")[1] for e in events[4:7]], ["dblclick", "dblclick", "click"],
+                         "the player's two roster cards double-clicked, then CPU 1's portrait")
         pydna = session.events_of(session.ROUTES["frontend_pydna"]).split(";")
         self.assertEqual(events[:3], pydna[:3], "the Battles panel as frontend_pydna opens it")
         self.assertEqual(events[ons[1]:], ["on:Imposter quality", *(e for s in session.CONCEDE for e in s.events)],
