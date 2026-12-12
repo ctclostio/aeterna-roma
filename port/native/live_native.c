@@ -41,6 +41,7 @@
 #include "frustum_classify.h"
 #include "grid_cells.h"
 #include "layer_blend.h"
+#include "matrix_inverses.h"
 #include "native_cases.h"
 #include "string_equals.h"
 #include "string_find.h"
@@ -54,14 +55,15 @@ LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
 LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
 LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
 LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
+LIFT_NORETURN void atomic_11450ea0(lift_ctx *c);
 void atomic_103c0230(lift_ctx *c); /* these return (live_ops.NATIVE_RETURNS) */
 void atomic_100ff8f0(lift_ctx *c);
 void atomic_100f28a0(lift_ctx *c);
 void atomic_10d99350(lift_ctx *c);
 void atomic_10d9a080(lift_ctx *c);
 
-#define NATIVE_N 11u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                       0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080 */
+#define NATIVE_N 12u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                       0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -91,10 +93,10 @@ int live_native_set(int on) {
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
-                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u};
+                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
-        if (entries[k] == entry) {
+        if (entries[k] != 0u && entries[k] == entry) {
             _InterlockedOr(&native_skipped, 1l << k);
             return 1;
         }
@@ -107,7 +109,8 @@ int live_native_skip(uint32_t entry) {
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
  * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
  * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0),
- * 8 (0x100f28a0), 9 (0x10d99350, unit_attribute.h) and 10 (0x10d9a080, db_find_row.h). live.exe prints them in its report. */
+ * 8 (0x100f28a0), 9 (0x10d99350, unit_attribute.h), 10 (0x10d9a080, db_find_row.h) and 11 (0x11450ea0, whose "entry"
+ * is its resume point, matrix_inverses.h). live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -195,8 +198,8 @@ int live_native_capture_open(const char *path) {
 }
 
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
- * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080: calls
- * at the entry, records written, sampled calls not recorded. */
+ * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080,
+ * 11 = 0x11450ea0 (its resume point): calls at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -279,6 +282,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 6u ? CAP_BILIN_FIRST
                      : idx == 9u ? CAP_ATTR_FIRST
                      : idx == 10u ? CAP_DBFIND_FIRST
+                     : idx == 11u ? CAP_FIRST /* 0x11450ea0: small records */
                      : idx >= 7u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -288,6 +292,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 6u ? CAP_BILIN_EVERY
                      : idx == 9u ? CAP_ATTR_EVERY
                      : idx == 10u ? CAP_DBFIND_EVERY
+                     : idx == 11u ? CAP_EVERY
                      : idx >= 7u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -1550,4 +1555,104 @@ void live_native_10d9a080(lift_ctx *c) {
     (void)lift_logic32(c, 0u); /* 0x10d9a0ab xor eax, eax, or the equal cmp at 0x10d9a09e: the same flags */
     c->eip = native_rd32(esp0); /* 0x10d9a0ae / 0x10d9a0b5 ret 8: the stack was found mapped */
     c->r[LM_ESP] = esp0 + 12u;
+}
+
+/* ---- 0x11450ea0: a matrix product, its determinants and inverses, stored to shader constants (matrix_inverses.h) ---
+ * Records at the resume point: the frame [E - 4, E + 0x190), arg2's slot [ebp+0xc], each constant's [c+0x14] (c = arg2
+ * + 0x274 and + 0x2d8) and, when that is not 0, [c+0xc..c+0x14), [c+0x60], the rows [[c+0x60], +0x40) and
+ * [[c+0xc]+0x24], and the image's constants the region reads (IMAGE). Pointers: ESP, EBP, [ebp+0xc] (arg2) and, for a
+ * constant whose [c+0x14] is not 0, [c+0xc] and [c+0x60]. */
+static void cap_11450ea0(lift_ctx *c) {
+    static const uint32_t consts[6][2] = {{NATIVE_MINV_SIGN, 4u}, {NATIVE_MINV_ABS, 16u}, {NATIVE_MINV_THR, 4u},
+                                          {NATIVE_MINV_EPS, 4u},  {NATIVE_MINV_ONE, 4u},  {NATIVE_MINV_MONE, 4u}};
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[11]) - 1u;
+    const uint32_t E = c->r[LM_ESP], ebp = c->r[LM_EBP];
+    uint32_t arg2, i, s;
+    cap_case k;
+    if (!cap_wanted(11u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, E - NATIVE_MINV_LO, NATIVE_MINV_LO + NATIVE_MINV_HI, 0u);
+    cap_range(&k, c->pt, ebp + 0xcu, 4u, 0u);
+    if (k.bad) {
+        cap_write(c, 11u, call, &k);
+        return;
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_REG, LM_EBP);
+    cap_ptr(&k, NATIVE_PTR_MEM, ebp + 0xcu);
+    arg2 = native_rd32(ebp + 0xcu);
+    for (i = 0u; i < 2u && !k.bad; ++i) {
+        s = arg2 + (i == 0u ? NATIVE_MINV_C1 : NATIVE_MINV_C2);
+        cap_range(&k, c->pt, s + 0x14u, 4u, 0u);
+        if (k.bad || native_rd32(s + 0x14u) == 0u) {
+            continue;
+        }
+        cap_range(&k, c->pt, s + 0xcu, 8u, 0u);
+        cap_range(&k, c->pt, s + 0x60u, 4u, 0u);
+        if (k.bad) {
+            continue;
+        }
+        cap_range(&k, c->pt, native_rd32(s + 0x60u), 0x40u, 0u);
+        cap_range(&k, c->pt, native_rd32(s + 0xcu) + 0x24u, 4u, 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, s + 0xcu);
+        cap_ptr(&k, NATIVE_PTR_MEM, s + 0x60u);
+    }
+    for (i = 0u; i < 6u; ++i) {
+        cap_range(&k, c->pt, consts[i][0], consts[i][1], NATIVE_RANGE_IMAGE);
+    }
+    cap_write(c, 11u, call, &k);
+}
+
+/* The stand-in runs only at the resume point after the virtual call 0x114510e3 (whose callee the lifted function
+ * reaches through the dispatcher); there it runs to the first call of 0x113e0990 (AT_A on the identity path, AT_B
+ * otherwise) and hands the function to the lifted body at that call, with the state the original has there.
+ * Everywhere else, the entry included, and when the core declines, it hands over to the lifted function at the same
+ * address. [0] runs to AT_A, [1] to AT_B with M's inverse, [2] to AT_B with M (tiny determinant); [3] P's inverse
+ * computed, [4] V's; [5] rows stored by the block at 0x11451be3, [6] by the block at 0x114520c6. */
+static volatile __int64 minv_stats[7];
+
+void live_native_minv_stats(uint64_t out[7]) {
+    unsigned k;
+    for (k = 0u; k < 7u; ++k) {
+        out[k] = (uint64_t)minv_stats[k];
+    }
+}
+
+void live_native_11450ea0(lift_ctx *c) {
+    native_minv_out o;
+    uint32_t i;
+    if (c->eip == NATIVE_MINV_RESUME && cap_file != INVALID_HANDLE_VALUE) {
+        cap_11450ea0(c);
+    }
+    if (c->eip != NATIVE_MINV_RESUME || !native_on_k(11u)) {
+        atomic_11450ea0(c);
+    }
+    if (!native_minv_run(c->pt, c->r, &o)) {
+        native_count(23u);
+        atomic_11450ea0(c);
+    }
+    native_count(22u);
+    _InterlockedIncrement64(&minv_stats[o.path]);
+    for (i = 0u; i < 2u; ++i) {
+        if (o.inverses & (1u << i)) {
+            _InterlockedIncrement64(&minv_stats[3u + i]);
+        }
+        if (o.stored & (1u << i)) {
+            _InterlockedIncrement64(&minv_stats[5u + i]);
+        }
+    }
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i];
+        memcpy(c->xmm[i], o.xmm[i], 16u);
+    }
+    c->cf = o.fl[0];
+    c->pf = o.fl[1];
+    c->af = o.fl[2];
+    c->zf = o.fl[3];
+    c->sf = o.fl[4];
+    c->of = o.fl[5];
+    c->eip = o.eip; /* call 0x113e0990: the lifted body makes it */
+    atomic_11450ea0(c);
 }

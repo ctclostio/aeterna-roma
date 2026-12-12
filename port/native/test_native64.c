@@ -27,6 +27,7 @@
 #include "db_find_row.h"
 #include "frustum_classify.h"
 #include "layer_blend.h"
+#include "matrix_inverses.h"
 #include "native_cases.h"
 #include "string_equals.h"
 #include "string_find.h"
@@ -50,7 +51,7 @@
 #define BILIN_ENTRY 0x103c0230u /* terrain_sample.h NATIVE_BILIN_ENTRY (the header needs the includer's x87 thunks) */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 11 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 12 /* live_native.c NATIVE_N: the stand-ins */
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
  * [5] entries walked, [6] ids appended, [7] runs from the return of 0x1038a450 */
@@ -193,6 +194,8 @@ static void vstub(lift_ctx *c, outcome *o) { /* thiscall with one argument: ret 
     c->r[LM_ESP] = esp + 8u;
 }
 
+static uint32_t g_stop; /* when not 0: drive() ends there as at SENTINEL (start_state.stop) */
+
 static int drive(lift_ctx *c, outcome *o) {
     int j = setjmp(c->jb);
     ((_JUMP_BUFFER *)c->jb)->Frame = 0u; /* as live_main.c run(): longjmp without unwinding */
@@ -201,7 +204,7 @@ static int drive(lift_ctx *c, outcome *o) {
     }
     for (;;) {
         const lift_fn_entry *fe;
-        if (c->eip == SENTINEL) {
+        if (c->eip == SENTINEL || (g_stop != 0u && c->eip == g_stop)) {
             return 0;
         }
         if (c->eip == ALLOC_FN || c->eip == FREE_FN || c->eip == VCALL_FN) {
@@ -232,6 +235,7 @@ typedef struct {
     uint32_t resume; /* 0x1156d710's resume points: the run ends at the call after DONE, ESP = esp0 - 4 */
     uint32_t final_esp; /* when not 0: ESP after the run (0x11357e10's resume point: S + 0x30; 0x11448aa0's: F + 0x54) */
     uint64_t budget;    /* when not 0: the lifted instructions a run may take, then it ends (LIVE_JMP_STOP) */
+    uint32_t stop;      /* when not 0: the run ends when it reaches this address (0x11450ea0: the call of 0x113e0990) */
 } start_state;
 
 static uint8_t *g_snap_data, *g_snap_stack;
@@ -263,6 +267,7 @@ static void run_case(const start_state *s, int native, outcome *o) {
     LIFT_TX(t_fldcw)((void *)&s->fcw);
     _mm_setcsr(s->mxcsr);
     live_native_set(native);
+    g_stop = s->stop;
     {
         LARGE_INTEGER t0, t1;
         QueryPerformanceCounter(&t0);
@@ -1411,6 +1416,179 @@ static void make_dbfind(start_state *s, int bench) {
              self, arr, count, key_c, key_4, s->esp0);
 }
 
+/* ---- 0x11450ea0 (matrix_inverses.h) ---------------------------------------------------------------------------
+ * A case starts at the resume point 0x114510e9 (the return of the virtual call 0x114510e3) with ESP = E and runs to the
+ * first call of 0x113e0990 (start_state.stop): the final ESP is E - 8, the call's return address at [E-8]. The lifted
+ * leaf 0x115b4c90 runs from the table; the constants' image pages (TABLE_PAGE, SIGN_PAGE, MINV_MONE_PAGE,
+ * MINV_EPS_PAGE) hold the image's bytes. Kinds as test_native32.c's (0-3 ordinary, 4 random floats, 5 odd floats, 6 a
+ * singular product, 7 |det M| at the threshold, 8 scales the product cancels, 9 a tiny det P or det V, 10 det P =
+ * FLT_MIN, 11 a store over the frame, the other's rows or a count, 12 V's rows stored over M, 13 a written range over
+ * a dword that decides (declined), 14 an MXCSR the core declines, half with odd floats, 15 sticky MXCSR flags), and
+ * 16-17 arg2's slot or a destination row or count unmapped (declined). bench: a view and a projection matrix, three
+ * inverses, both stores. */
+#define MINV_MONE_PAGE (NATIVE_MINV_MONE & ~0xfffu) /* 0x11740000: in the 64 KiB block of SIGN_PAGE */
+#define MINV_EPS_PAGE (NATIVE_MINV_EPS & ~0xfffu)   /* 0x11758000: in the 64 KiB block of PAIRS_RDATA_A */
+static uint8_t g_mone_page[4096], g_eps_page[4096]; /* the image's bytes of those pages */
+
+static float mv_rand(void) {
+    return (float)(rnd() % 65536u) / 65536.0f;
+}
+static void mv_put(uint32_t a, const float m[16]) {
+    uint32_t i;
+    for (i = 0u; i < 16u; ++i) G32(a + 4u * i) = fbits(m[i]);
+}
+static void mv_fill(float m[16], float lo, float hi) {
+    uint32_t i;
+    for (i = 0u; i < 16u; ++i) m[i] = lo + (hi - lo) * mv_rand();
+}
+static void mv_diag(float m[16], float a, float b, float c, float d) {
+    memset(m, 0, 16u * sizeof m[0]);
+    m[0] = a, m[5] = b, m[10] = c, m[15] = d;
+}
+static float mv_unit(float v[3]) { /* v made unit length; 0 when it was too short */
+    float n = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], w;
+    if (n < 1e-6f) return 0.0f;
+    w = 1.0f / _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(n)));
+    v[0] *= w, v[1] *= w, v[2] *= w;
+    return 1.0f;
+}
+static void mv_view(float m[16]) { /* orthonormal rows (Gram-Schmidt) and a translation in row 3 */
+    float a[3], b[3], d;
+    uint32_t i;
+    do {
+        for (i = 0u; i < 3u; ++i) a[i] = mv_rand() - 0.5f, b[i] = mv_rand() - 0.5f;
+        d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for (i = 0u; i < 3u; ++i) b[i] -= d * a[i] / (a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + 1e-30f);
+    } while (mv_unit(a) == 0.0f || mv_unit(b) == 0.0f);
+    m[0] = a[0], m[1] = a[1], m[2] = a[2], m[3] = 0.0f;
+    m[4] = b[0], m[5] = b[1], m[6] = b[2], m[7] = 0.0f;
+    m[8] = a[1] * b[2] - a[2] * b[1], m[9] = a[2] * b[0] - a[0] * b[2], m[10] = a[0] * b[1] - a[1] * b[0], m[11] = 0.0f;
+    for (i = 12u; i < 15u; ++i) m[i] = 2000.0f * mv_rand() - 1000.0f;
+    m[15] = 1.0f;
+}
+static void mv_proj(float m[16]) { /* a perspective projection */
+    float xs = 0.5f + 2.0f * mv_rand(), ys = 0.5f + 2.0f * mv_rand(), zn = 0.05f + mv_rand(), zf = zn + 10.0f + 5000.0f * mv_rand();
+    memset(m, 0, 16u * sizeof m[0]);
+    m[0] = xs, m[5] = ys, m[10] = zf / (zf - zn), m[11] = 1.0f, m[14] = -zn * zf / (zf - zn);
+}
+static float mv_pow10(int e) {
+    double v = 1.0;
+    for (; e > 0; --e) v *= 10.0;
+    for (; e < 0; ++e) v /= 10.0;
+    return (float)v;
+}
+
+static void make_minv(start_state *s, int bench) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u, 0x5f80u};
+    static const uint32_t odd[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                   0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu};
+    uint32_t kind = bench ? 99u : rnd() % 18u, sub = rnd() % 8u, E, ebp, arg2, o1, o2, dst1, dst2, cnt1, cnt2, f1, f2, i;
+    float V[16], P[16], A[16], B[16], S[4];
+    g_data_hi = DATA_LO;
+    base_state(s, NATIVE_MINV_RESUME, 0u);
+    E = STACK_LO + STACK_SIZE - 0x400u - 4u * (rnd() % 32u);
+    ebp = E + 0x1b0u + 4u * (rnd() % 8u);
+    s->esp0 = E;
+    s->r[LM_ESP] = E;
+    s->r[LM_EBP] = ebp;
+    s->stop = NATIVE_MINV_EXIT;
+    s->final_esp = E - 8u;
+    s->budget = BLEND_BUDGET;
+    fill(E - 0x40u, 0x240u, 0);
+    switch (kind) {
+    case 4:
+        mv_fill(V, -2.0f, 2.0f), mv_fill(P, -2.0f, 2.0f);
+        break;
+    case 6:
+        mv_view(V), mv_proj(P);
+        P[3] = P[7] = P[11] = P[15] = 0.0f;
+        break;
+    case 7:
+        mv_diag(V, 1.0f, 1.0f, 1.0f, 1.0f);
+        mv_diag(P, sub & 1u ? 0.001f : 0.0011f, 1.0f, 1.0f, 1.0f);
+        break;
+    case 8:
+        mv_fill(A, -2.0f, 2.0f), mv_fill(B, -2.0f, 2.0f);
+        for (i = 0u; i < 4u; ++i) S[i] = mv_pow10((int)(rnd() % 71u) - 35);
+        for (i = 0u; i < 16u; ++i) V[i] = A[i] * S[i & 3u], P[i] = B[i] / S[i >> 2];
+        break;
+    case 9:
+    case 12: {
+        const float a = mv_pow10(-9 - (int)(rnd() % 2u)) * (1.0f + mv_rand()), b = mv_pow10(-11 - (int)(rnd() % 2u)) * (1.0f + mv_rand());
+        if (kind == 12u || sub & 1u) {
+            mv_diag(V, a, a, a, b), mv_diag(P, 1.0f / a, 1.0f / a, 1.0f / a, 1.0f / b);
+        } else {
+            mv_diag(P, a, a, a, b), mv_diag(V, 1.0f / a, 1.0f / a, 1.0f / a, 1.0f / b);
+        }
+        break;
+    }
+    case 10:
+        mv_diag(V, 1e35f, 1.0f, 1.0f, 1.0f), mv_diag(P, 1.17549435e-38f, 1.0f, 1.0f, 1.0f);
+        if (sub & 1u) P[1] = 0.5f;
+        break;
+    default:
+        mv_view(V), mv_proj(P);
+        break;
+    }
+    mv_put(E + 0x38u, V);
+    mv_put(E + 0x100u, P);
+    if (kind == 5u || (kind == 14u && (sub & 1u) != 0u)) { /* 14: odd floats under an MXCSR with exceptions unmasked */
+        for (i = 0u; i < 32u; ++i) {
+            if (rnd() % 6u == 0u) G32(E + (i < 16u ? 0x38u + 4u * i : 0x100u + 4u * (i - 16u))) = odd[rnd() % (sizeof odd / sizeof odd[0])];
+        }
+    }
+    arg2 = galloc(0x340u);
+    fill(arg2, 0x340u, 0);
+    o1 = arg2 + NATIVE_MINV_C1, o2 = arg2 + NATIVE_MINV_C2;
+    dst1 = galloc(0x50u) + (rnd() % 2u ? 4u * (rnd() % 4u) : 0u), dst2 = galloc(0x40u);
+    cnt1 = galloc(0x28u), cnt2 = galloc(0x28u);
+    fill(dst1, 0x40u, 0), fill(dst2, 0x40u, 0), fill(cnt1, 0x28u, 0), fill(cnt2, 0x28u, 0);
+    f1 = bench ? 1u : rnd() % 4u == 0u ? 0u : rnd() % 2u ? 1u : rnd() | 1u;
+    f2 = bench ? 1u : rnd() % 4u == 0u ? 0u : rnd() % 2u ? 1u : rnd() | 1u;
+    if (kind == 11u) {
+        static const uint32_t at[] = {0x38u, 0x100u, 0x140u, 0x78u, 0x14cu, 0xbcu, 0x180u};
+        f1 = f2 = 1u;
+        switch (sub) {
+        case 0: dst1 = E + at[rnd() % 7u] + 4u * (rnd() % 4u); break;
+        case 1: dst2 = E + at[rnd() % 7u] + 4u * (rnd() % 4u); break;
+        case 2: dst1 = E - 8u - 4u * (rnd() % 4u); break;
+        case 3: cnt1 = E + 0x140u + 4u * (rnd() % 16u) - 0x24u; break;
+        case 4: cnt2 = o1 + 0x10u - 0x24u; cnt1 = cnt2; break;
+        case 5: dst2 = dst1 + 4u * (rnd() % 8u); break;
+        case 6: cnt1 = dst2 + 4u * (rnd() % 16u) - 0x24u; break;
+        default: cnt1 = o1 + 0x10u - 0x24u; break;
+        }
+    } else if (kind == 12u) {
+        f2 = 1u;
+        dst2 = E + 0x140u;
+    } else if (kind == 13u) {
+        f1 = f2 = 1u;
+        switch (sub) {
+        case 0: dst1 = ebp + 0xcu - 4u * (rnd() % 16u); break;
+        case 1: dst1 = o2 + 0x14u - 4u * (rnd() % 16u); break;
+        case 2: dst1 = o1 + 0xcu - 4u * (rnd() % 4u); break;
+        case 3: cnt1 = o2 + 0x60u - 0x24u; break;
+        case 4: cnt2 = ebp + 0xcu - 0x24u; break;
+        case 5: dst2 = o2 + 0x60u - 4u * (rnd() % 16u); break;
+        case 6: ebp = E - 0x10u + 4u * (rnd() % 0x64u); s->r[LM_EBP] = ebp; break;
+        default: dst1 = o2 + 0xcu - 4u * (rnd() % 16u); break;
+        }
+    } else if (kind == 17u) {
+        f1 = f2 = 1u;
+        if (sub & 1u) dst2 = UNMAPPED + (rnd() & 0xfffu); else cnt1 = UNMAPPED + (rnd() & 0xfffu);
+    }
+    G32(o1 + 0x14u) = f1, G32(o1 + 0x60u) = dst1, G32(o1 + 0xcu) = cnt1;
+    G32(o2 + 0x14u) = f2, G32(o2 + 0x60u) = dst2, G32(o2 + 0xcu) = cnt2;
+    G32(ebp + 0xcu) = kind == 16u ? UNMAPPED + (rnd() & 0xfffu) : arg2;
+    if (!bench) {
+        s->mxcsr = kind == 14u ? csrs[rnd() % (sizeof csrs / sizeof csrs[0])]
+                   : kind == 15u ? 0x1f80u | rnd() % 64u
+                                 : 0x1f80u | (rnd() % 4u == 0u ? rnd() % 64u : 0u);
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u/%u, E %08x, ebp %08x, arg2 %08x, flags %x/%x, rows %08x/%08x, counts "
+             "%08x/%08x, mxcsr %04x", kind, sub, E, ebp, G32(ebp + 0xcu), f1, f2, dst1, dst2, cnt1, cnt2, s->mxcsr);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -1548,6 +1726,7 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     memcpy(c->xmm, k->h->xmm, sizeof c->xmm);
     load_x87(k->h->fx, k->h->mxcsr);
     live_native_set(native);
+    g_stop = k->h->entry == NATIVE_MINV_RESUME ? NATIVE_MINV_EXIT : 0u;
     o->end = drive(c, o);
     o->mxcsr = _mm_getcsr();
     _fxsave64(fxa);
@@ -1563,6 +1742,7 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
                                : k->h->entry == NATIVE_FRUSTUM_RESUME ? esp0 + 0x54u
                                : native_tiles_entry(k->h->entry) >= 0 ? esp0 - 4u
                                : pairs_resume(k->h->entry)            ? pairs_frame(k->h->entry, esp0) + 0x44u
+                               : k->h->entry == NATIVE_MINV_RESUME    ? esp0 - 8u
                                                                       : esp0 + 4u + pop)
                             : esp0;
     o->live_esp = final_esp;
@@ -1592,9 +1772,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     rec_ref *refs = NULL;
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
     int cases[NATIVE_N] = {0}, bad[NATIVE_N] = {0}, back[NATIVE_N] = {0}, unmapped[NATIVE_N] = {0}, image[NATIVE_N] = {0}, fi;
-    uint64_t tiles_ran = 0u, pairs_ran = 0u;
+    uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
-                                                "100ff8f0", "100f28a0", "10d99350", "10d9a080"};
+                                                "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -1628,7 +1808,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u && native_tiles_entry(h->entry) < 0 && h->entry != NATIVE_BLEND_RESUME &&
             h->entry != NATIVE_FRUSTUM_RESUME && h->entry != NATIVE_PAIRS_ENTRY && !pairs_resume(h->entry) &&
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
-            h->entry != NATIVE_DBFIND_ENTRY) {
+            h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME) {
             ++other;
             continue;
         }
@@ -1684,7 +1864,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                           : k->h->entry == NATIVE_EQ_ENTRY                                                                ? 0u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = k->h->entry == NATIVE_DBFIND_ENTRY                             ? 10
+        fi = k->h->entry == NATIVE_MINV_RESUME                              ? 11
+             : k->h->entry == NATIVE_DBFIND_ENTRY                             ? 10
              : k->h->entry == NATIVE_ATTR_ENTRY                               ? 9
              : k->h->entry == NATIVE_EQ_ENTRY                                 ? 8
              : k->h->entry == NATIVE_FIND_ENTRY                               ? 7
@@ -1709,6 +1890,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                                      : pg == SIGN_PAGE     ? g_sign_page
                                      : pg == PAIRS_RDATA_A ? g_rdata_a
                                      : pg == PAIRS_RDATA_B ? g_rdata_b
+                                     : pg == MINV_MONE_PAGE ? g_mone_page
+                                     : pg == MINV_EPS_PAGE  ? g_eps_page
                                                            : NULL;
                 if (img == NULL || (uint64_t)r->addr + r->len > pg + 4096u || memcmp(img + (r->addr - pg), k->bytes[j], r->len) != 0) {
                     image_ok = 0;
@@ -1727,6 +1910,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             G32(k->h->r[LM_ESP] + 0x3cu) = SENTINEL; /* the return address (frustum_classify.h) */
         } else if (fi == 5) {
             G32(pairs_frame(k->h->entry, k->h->r[LM_ESP]) + 0x3cu) = SENTINEL; /* the return address (cell_pairs.h) */
+        } else if (fi == 11) {
+            /* matrix_inverses.h: the run ends at the call of 0x113e0990 (run_rec's g_stop); [ESP] is the frame's */
         } else {
             G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
         }
@@ -1754,6 +1939,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             } else if (fi == 5) {
                 back[fi] += n1[11] != n0[11]; /* declined (the lifted callees run either way) */
                 pairs_ran += n1[10] - n0[10];
+            } else if (fi == 11) {
+                back[fi] += n1[23] != n0[23]; /* declined (the lifted function makes the call at the end either way) */
+                minv_ran += n1[22] - n0[22];
             } else {
                 back[fi] += b.fallback;
             }
@@ -1771,6 +1959,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                cases[fi], bad[fi], back[fi], unmapped[fi], image[fi]);
         if (fi == 2) printf(" core_runs=%llu", (unsigned long long)tiles_ran);
         if (fi == 5) printf(" core_runs=%llu", (unsigned long long)pairs_ran);
+        if (fi == 11) printf(" core_runs=%llu", (unsigned long long)minv_ran);
         printf("\n");
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
@@ -1858,7 +2047,9 @@ int main(int argc, char **argv) {
     if (f == NULL || fseek(f, (long)(TABLE_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(page, 1u, sizeof page, f) != sizeof page ||
         fseek(f, (long)(SIGN_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_sign_page, 1u, sizeof g_sign_page, f) != sizeof g_sign_page ||
         fseek(f, (long)(PAIRS_RDATA_A - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_a, 1u, sizeof g_rdata_a, f) != sizeof g_rdata_a ||
-        fseek(f, (long)(PAIRS_RDATA_B - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_b, 1u, sizeof g_rdata_b, f) != sizeof g_rdata_b) {
+        fseek(f, (long)(PAIRS_RDATA_B - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_b, 1u, sizeof g_rdata_b, f) != sizeof g_rdata_b ||
+        fseek(f, (long)(MINV_MONE_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_mone_page, 1u, sizeof g_mone_page, f) != sizeof g_mone_page ||
+        fseek(f, (long)(MINV_EPS_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_eps_page, 1u, sizeof g_eps_page, f) != sizeof g_eps_page) {
         fprintf(stderr, "test_native64: cannot read %s\n", argv[1]);
         return 2;
     }
@@ -1882,12 +2073,14 @@ int main(int argc, char **argv) {
     map_region(STACK_LO, STACK_SIZE, 0u);
     map_region(TABLE_PAGE, 4096u, 0u);
     memcpy(GP(TABLE_PAGE), page, sizeof page);
-    map_region(SIGN_PAGE, 4096u, 0u);
+    map_region(SIGN_PAGE, 4096u, 0u); /* reserves from 0x11740000: MINV_MONE_PAGE is in it */
     memcpy(GP(SIGN_PAGE), g_sign_page, sizeof g_sign_page);
+    memcpy(GP(MINV_MONE_PAGE), g_mone_page, sizeof g_mone_page);
     map_region(DEVICE_PAGE, 4096u, 0u);
     device_page();
-    map_region(PAIRS_RDATA_A, 4096u, 0u);
+    map_region(PAIRS_RDATA_A, MINV_EPS_PAGE + 4096u - PAIRS_RDATA_A, 0u); /* to MINV_EPS_PAGE, in the same 64 KiB block */
     memcpy(GP(PAIRS_RDATA_A), g_rdata_a, sizeof g_rdata_a);
+    memcpy(GP(MINV_EPS_PAGE), g_eps_page, sizeof g_eps_page);
     map_region(PAIRS_RDATA_B, 4096u, 0u);
     memcpy(GP(PAIRS_RDATA_B), g_rdata_b, sizeof g_rdata_b);
     map_region(PAIRS_GLOBALS, 0x2000u, 0u);
@@ -1903,6 +2096,8 @@ int main(int argc, char **argv) {
     set_pages(DEVICE_PAGE, 4096u);
     set_pages(PAIRS_RDATA_A, 4096u);
     set_pages(PAIRS_RDATA_B, 4096u);
+    set_pages(MINV_MONE_PAGE, 4096u);
+    set_pages(MINV_EPS_PAGE, 4096u);
     set_pages(PAIRS_GLOBALS, 0x2000u);
     set_pages(PAIRS_T_LO, PAIRS_T_HI - PAIRS_T_LO);
     g_snap_data = malloc(DATA_SIZE);
@@ -2030,6 +2225,19 @@ int main(int argc, char **argv) {
             (void)f21;
             (void)f22;
         }
+        {
+            uint64_t c0[2 * NATIVE_N], c1[2 * NATIVE_N];
+            int f19, f20;
+            double l10 = bench_one(make_minv, 0, 2000, &f19), n10;
+            live_native_counts(c0);
+            n10 = bench_one(make_minv, 1, 2000, &f20);
+            live_native_counts(c1);
+            printf("0x11450ea0 (synthetic: a view and a projection matrix, three inverses, both stores, from the resume point "
+                   "to the call of 0x113e0990): lifted %.2f us, native %.2f us per call (%.1fx), %llu core runs, %llu declined\n",
+                   l10 * 1e6, n10 * 1e6, l10 / n10, (unsigned long long)(c1[22] - c0[22]), (unsigned long long)(c1[23] - c0[23]));
+            (void)f19;
+            (void)f20;
+        }
         (void)f1;
         (void)f3;
         return 0;
@@ -2148,6 +2356,17 @@ int main(int argc, char **argv) {
         printf("0x10d9a080: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran %llu "
                "times\n", iterations, bad11, fb11, g_changed, (unsigned long long)(n1[20] - n0[20]));
         bad += bad11;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+        int fb10, bad10;
+        live_native_counts(n0);
+        bad10 = differential("0x11450ea0", make_minv, iterations, &fb10, 23);
+        live_native_counts(n1);
+        printf("0x11450ea0: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran %llu "
+               "times\n", iterations, bad10, fb10, g_changed, (unsigned long long)(n1[22] - n0[22]));
+        bad += bad10;
     }
     return bad != 0;
 }
