@@ -40,6 +40,7 @@
 #include "matrix_inverses.h"
 #include "native_cases.h"
 #include "ray_vertices.h"
+#include "spatial_insert.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -5158,6 +5159,430 @@ static void rec_rays(const native_case_head *h, const char *head, rays_stats *st
     for (i = 0u; i < g_nruns; ++i) rays_pt_mark(g_runs[i].lo, g_runs[i].hi, 0);
 }
 
+/* ==== 0x1033fd90: an object pushed onto the lists of the grid cells its box covers (spatial_insert.h) ================
+ * A case runs the original bytes from the entry (jump_guest, ESP = E) to the `ret`, whose return address [E] is
+ * seg_stop. The composition runs the core from the same state under the case's FP state (fp_setup) and, when it hands
+ * back at 0x1033fef0, the original bytes on from there with the frame the core wrote, the XMM registers it computed (XMM6
+ * and XMM7 the case's), its MXCSR and the x87 state its four roundings left, as live_native_1033fd90 and then the lifted
+ * function run. Compared: every byte of the case block and of the stack outside the dead stack below the final ESP
+ * (E + 4), EAX..EDI, ESP, CF PF AF ZF SF OF (of 0x1033ff53 add esp, 0x14), XMM0-7, MXCSR and the x87 state; when both
+ * fault, at the same instruction and address, memory outside the stack below the frame. A case the core declines must
+ * leave memory and the FP state as they were, and must have a field read before the loop unmapped (in the page table
+ * the random cases give it: the case block, the stack and the .data pages) or over the frame [E - 0x24, E + 4); a case
+ * whose FP state live_native.c declines (native_fp_default: ST7 in use, an x87 exception or an MXCSR bit unmasked, DAZ
+ * or FTZ) runs the original only. The case block's filler and the saved registers are small aligned values: a list's
+ * first record the original reads from memory a case does not lay out is an unmapped address (the first 64 KiB), so
+ * the original's write through it faults instead of landing in harness memory. */
+#define SINS_LO NATIVE_SINS_ENTRY
+#define SINS_HI 0x1033ff57u /* one past `ret` at 0x1033ff56 */
+#define SINS_NINSN 131u     /* instructions in 0x1033fd90..0x1033ff56 (linear disassembly) */
+enum { SK_ODD = 6, SK_WRAP, SK_NODES_OVER_CELLS, SK_HEADS_INTO, SK_COUNT_GRID, SK_PRE_FRAME, SK_LOOP_FRAME, SK_UNMAPPED, SK_FP,
+       SK_MANY, SK_N };
+static uint8_t g_cov_sins[SINS_HI - SINS_LO];
+static uint8_t *g_sins_pt[0x100000]; /* the random cases' page table: non-NULL for a page the case may use */
+
+typedef struct sins_stats {
+    int cases, mismatches, compared, raised, declined, fp, handed_back, done, stepped, kinds[SK_N];
+    int own, moved, unmapped, image_differs; /* recorded calls */
+    unsigned long long cells;
+} sins_stats;
+
+static void sins_mark(uint32_t lo, uint32_t hi) {
+    uint32_t p;
+    for (p = lo >> 12; p <= (hi - 1u) >> 12; ++p) g_sins_pt[p] = NATIVE_GP(p << 12);
+}
+
+static uint32_t s_small(void) { return rn(0x4000u) << 2; } /* an aligned address in the first 64 KiB, never mapped */
+
+static uint32_t s_float(float lo, float hi) { return bitsf(lo + (hi - lo) * frand()); }
+
+static uint32_t s_odd(void) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu, 0x4f000000u, 0xcf000001u};
+    return rn(4) == 0u ? nan_bits() : k[rn(sizeof k / sizeof k[0])];
+}
+
+/* What the core must check before it does anything (spatial_insert.h): 1 when every field read before the loop is
+ * mapped in pt and none lies over the frame [E - 0x24, E + 4). Read from the bytes' order of reads: 0x1033fd99..fdce. */
+static int sins_pre_ok(uint8_t *const *pt, uint32_t self, uint32_t E) {
+    const uint32_t lo = E - 0x24u;
+    uint32_t a, gp, grid;
+#define S_OK(at, n) (native_mapped(pt, (at), (n)) && !ovl((at), (n), lo, 0x28u))
+    if (!native_mapped(pt, lo, 0x28u) || !S_OK(self + 0x30u, 0xa0u)) return 0;
+    a = native_rd32(self + 0x30u);
+    if (!S_OK(a + 0x68u, 4u)) return 0;
+    gp = native_rd32(a + 0x68u) + ((NATIVE_GP(self + 0xc1u)[0] & 0x20u) != 0u ? 0xbcu : 0xb0u);
+    if (!S_OK(gp, 4u)) return 0;
+    grid = native_rd32(gp);
+    if (!S_OK(grid, 0x28u)) return 0;
+    if (NATIVE_GP(self + 0x3bu)[0] == 1u && !S_OK(NATIVE_SINS_PAD, 4u)) return 0;
+#undef S_OK
+    return 1;
+}
+
+static __declspec(noinline) int sins_core(uint8_t *const *pt, const uint32_t r[8], native_sins_out *o) {
+    return native_sins_run(pt, r, o);
+}
+
+/* The core under the case's FP state (fp_setup), then fp_capture: -1 when it raised. */
+static __declspec(noinline) int run_native_sins(uint8_t *const *pt, const uint32_t r[8], native_sins_out *o) {
+    int st = 1;
+    __try {
+        fp_setup();
+        st = sins_core(pt, r, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+/* The range a state gives (the core's plan, under the case's FP state): only to aim a case's aliases. */
+static __declspec(noinline) int sins_aim(uint32_t self, uint32_t E, native_sins_range *p) {
+    int ok;
+    fp_setup();
+    ok = native_sins_plan(NULL, self, E, p);
+    fp_capture();
+    return ok;
+}
+
+/* The case: memory in g_runs (snapshot taken, [E] = seg_stop), registers r at the entry (ESP r[4] = E), flags fl,
+ * XMM0-7 x as fp_setup loads them, pt the page table given to the core, fp_default native_fp_default's answer. 1 when
+ * the original ran from the entry and returned. */
+static int sins_compare(uint8_t *const *pt, const uint32_t r[8], uint32_t fl, const uint8_t *x, int fp_default,
+                         const char *head, sins_stats *st) {
+    native_sins_out o;
+    cpu_state so, sn;
+    DWORD oc = 0u;
+    uint32_t i, E = r[4], S = E - 0x24u, oe = 0u, oa = 0u;
+    int nat, ok = 0, ok2 = 1, bad = 0, pre = sins_pre_ok(pt, r[1], E);
+    memset(&o, 0, sizeof o);
+    if (!fp_default) {
+        ++st->fp; /* live_native_1033fd90 hands the call to the lifted function before the core */
+        rep_clear();
+        return 0;
+    }
+    nat = run_native_sins(pt, r, &o);
+    save_state(&sn);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+        fp_roundtrip();
+        save_state(&so);
+        bad |= cmp_fp(&so, &sn);
+        if (pre) {
+            rep("  the core declined, but every field read before the loop is mapped and off the frame\n");
+            bad = 1;
+        }
+    } else {
+        if (!pre) {
+            rep("  the core ran a state whose fields read before the loop are unmapped or over the frame\n");
+            bad = 1;
+        }
+        runs_copy(2);
+        ok = run_seg(NATIVE_SINS_ENTRY, r, fl);
+        save_state(&so);
+        oc = g_exc_code;
+        oe = g_exc_eip;
+        oa = g_exc_addr;
+        runs_copy(1);
+        runs_copy(2);
+        memset(&o, 0, sizeof o);
+        (void)run_native_sins(pt, r, &o);
+        save_state(&sn);
+        if (o.done) {
+            sn.r[0] = o.r[0];
+            sn.r[1] = o.r[1];
+            sn.r[2] = o.r[2];
+            sn.r[3] = r[3];
+            sn.r[4] = E + 4u;
+            sn.r[5] = r[5];
+            sn.r[6] = r[6];
+            sn.r[7] = r[7];
+            sn.fl = add_flags(o.fl_a, o.fl_b);
+            for (i = 0u; i < 8u; ++i) memcpy(sn.xmm[i], i < 6u ? o.xmm[i] : x + 16u * i, 16u);
+        } else { /* the original on from 0x1033fef0, with the FP state the core left and the XMM registers it computed */
+            static __declspec(align(16)) uint8_t keep[512];
+            uint32_t keep_mode = g_fx_mode;
+            memcpy(keep, g_fx_in, sizeof keep);
+            memcpy(g_fx_in, sn.fx, sizeof g_fx_in);
+            for (i = 0u; i < 8u; ++i) memcpy(g_fx_in + 160u + 16u * i, i < 6u ? o.xmm[i] : x + 16u * i, 16u);
+            g_fx_mode = 1u;
+            ok2 = run_seg(NATIVE_SINS_LOOP, o.r, sub_flags(o.fl_a, o.fl_b));
+            g_fx_mode = keep_mode;
+            memcpy(g_fx_in, keep, sizeof keep);
+            save_state(&sn);
+        }
+        if (!ok && !ok2 && oc == g_exc_code && oe == g_exc_eip && oa == g_exc_addr) {
+            ++st->raised; /* both fault at the same instruction and address */
+            bad |= rec_cmp("memory at the fault", 1, S - REC_MARGIN, S, 0);
+        } else if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)oc, oe, oa);
+            if (!ok2) {
+                rep("  the composition raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip,
+                    g_exc_addr);
+            }
+            bad = 1;
+        } else if (!ok2) {
+            rep("  the original, run on from the core's hand-back, raised 0x%08lx at eip 0x%08x (address 0x%08x)\n",
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            bad |= rec_cmp("memory", 1, E + 4u - REC_MARGIN, E + 4u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+        st->handed_back += !o.done;
+        st->done += o.done != 0u;
+        st->cells += o.cells;
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, %u cells; registers in", nat > 0 ? (o.done ? "ran to the ret" : "handed back at 0x1033fef0") : nat == 0 ? "declined" : "raised",
+            o.cells);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+    return nat == 1 && ok;
+}
+
+/* Kinds: 0-5 ordinary; SK_ODD odd floats (NaN, infinities, denormals, huge) in the position, radius, pad or scale;
+ * SK_WRAP the largest index 0xfffffffe or 0xffffffff, a bias of -2..2 and a shift with high bits (indices that wrap,
+ * an end of 0); SK_NODES_OVER_CELLS the records written over the cells; SK_HEADS_INTO lists whose first record lies so
+ * that its +0x10 is a cell or a record; SK_COUNT_GRID the one cell over this+0xcc, or the first record's +0x14 over the
+ * grid's cells pointer or over this+0xcc (empty lists); SK_PRE_FRAME the object, the grid pointer's holder or the grid
+ * over the frame (declined); SK_LOOP_FRAME the last cell, the last record or the last cell's first record's +0x10 over
+ * the saved registers (a hand-back; half of them with the saved registers 0 and the frame 0 before the call); SK_UNMAPPED the object or the grid unmapped (declined), or the last cell, the last record or a first
+ * record's +0x10 unmapped (handed back; both fault); SK_FP an FCW rounding mode or precision, ST7 in use, an MXCSR
+ * the glue declines; SK_MANY up to 41 x 41 cells. */
+static int sins_case(int it, sins_stats *st) {
+    uint32_t kind = rn(SK_N), sub = rn(3), E, S, self, self0, A, own, gp, grid, data, base, count0, largest, shift, bias, ncells;
+    uint32_t i, r[8], fl, depth, fcw, total, slack = 64u, pick = 0u, pool, nodes;
+    float cs = (float)(1u + rn(8)) * 0.5f;
+    native_sins_range p;
+    int fp_default, ok;
+    char head[384];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, s_small());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, s_small());
+    g_thp = g_treg + 0x40u;
+    E = g_stack_top - 0x10u - 4u * rn(64);
+    S = E - 0x24u;
+    /* the grid, the owner, its holder, the object and 64 records lists may start at; then the cells and the records the
+     * call fills, last, so that records written past the cells (SK_NODES_OVER_CELLS) land on nothing the call reads */
+    largest = kind == SK_MANY ? 20u + rn(21) : kind == SK_COUNT_GRID && sub == 0u ? rn(4) : rn(12);
+    for (shift = 0u; (1u << shift) <= largest; ++shift) {
+    }
+    shift += rn(2);
+    bias = rn(4) != 0u ? 0u : rn(9) - 4u;
+    ncells = (largest << shift) + largest + 1u;
+    total = ncells + 2u * slack;
+    grid = t_take(0x28u, 4u);
+    own = t_take(0xc0u, 4u);
+    A = t_take(0x6cu, 4u);
+    self = self0 = t_take(0xd0u, 4u);
+    pool = t_take(0x14u * 64u, 4u);
+    data = t_take(4u * total, 4u) + 4u * slack;
+    nodes = (largest + 1u) * (largest + 1u) < 256u ? 256u : (largest + 1u) * (largest + 1u);
+    for (i = 0u; i < total; ++i) { /* a third of the lists empty; the others start at one of the 64 records */
+        native_wr32(data - 4u * slack + 4u * i, rn(3) == 0u ? 0u : pool + 0x14u * rn(64));
+    }
+    native_wr32(grid, data);
+    native_wr32(grid + 8u, shift);
+    native_wr32(grid + 0x10u, bias);
+    native_wr32(grid + 0x14u, largest);
+    native_wr32(grid + 0x24u, bitsf(1.0f / cs));
+    native_wr32(A + 0x68u, own);
+    native_wr32(self + 0x30u, A);
+    NATIVE_GP(self + 0x3bu)[0] = (uint8_t)(rn(3) == 0u ? 1u : rn(4));
+    NATIVE_GP(self + 0xc1u)[0] = (uint8_t)rnd();
+    gp = own + ((NATIVE_GP(self + 0xc1u)[0] & 0x20u) != 0u ? 0xbcu : 0xb0u);
+    native_wr32(gp, grid);
+    native_wr32(self + 0x50u, s_float(-2.0f * cs, ((float)largest + 3.0f) * cs));
+    native_wr32(self + 0x58u, s_float(-2.0f * cs, ((float)largest + 3.0f) * cs));
+    native_wr32(self + 0x60u, kind == SK_MANY ? s_float(0.0f, 24.0f * cs) : rn(6) == 0u ? 0u : s_float(0.0f, 3.0f * cs));
+    native_wr32(NATIVE_SINS_PAD, rn(4) == 0u ? 0u : s_float(0.0f, cs));
+    /* the records: the first the call fills is base + 0x1c * count0 (32-bit), at the block's +0x1c */
+    count0 = rn(8) == 0u ? 0u : rn(4) == 0u ? 0xffffffffu : rn(16);
+    base = t_take(0x1cu * (nodes + 2u) + 0x20u, 4u) + 0x1cu - 0x1cu * count0;
+    native_wr32(self + 0xc8u, base);
+    native_wr32(self + 0xccu, count0);
+    if (kind == SK_ODD && sub != 0u) {
+        static const uint32_t at[3] = {0x50u, 0x58u, 0x60u};
+        uint32_t n = 1u + rn(2), k;
+        for (i = 0u; i < n; ++i) {
+            k = rn(5);
+            if (k < 3u) native_wr32(self + at[k], s_odd());
+            else if (k == 3u) native_wr32(NATIVE_SINS_PAD, s_odd());
+            else native_wr32(grid + 0x24u, s_odd());
+        }
+    }
+    if (kind == SK_ODD && sub == 0u) { /* NaNs of different payloads in both operands (which one an SSE operation keeps) */
+        native_wr32(grid + 0x24u, nan_bits());
+        if (rn(2)) native_wr32(self + 0x50u, nan_bits());
+        if (rn(2)) native_wr32(self + 0x58u, nan_bits());
+        if (rn(2)) native_wr32(self + 0x60u, nan_bits());
+        if (rn(2)) native_wr32(NATIVE_SINS_PAD, nan_bits());
+    }
+    if (kind == SK_WRAP) {
+        native_wr32(grid + 8u, (rnd() & ~31u) | rn(3));
+        native_wr32(grid + 0x10u, rn(5) - 2u);
+        native_wr32(grid + 0x14u, 0xfffffffeu | rn(2));
+        native_wr32(grid + 0x24u, bitsf(1.0f));
+        native_wr32(self + 0x50u, bitsf((float)(int)rn(7) - 3.0f + (float)rn(4) * 0.25f));
+        native_wr32(self + 0x58u, bitsf((float)(int)rn(7) - 3.0f + (float)rn(4) * 0.25f));
+        native_wr32(self + 0x60u, bitsf((float)rn(7) * 0.25f));
+        NATIVE_GP(self + 0x3bu)[0] = 0u;
+    }
+    if (kind == SK_NODES_OVER_CELLS) {
+        native_wr32(self + 0xc8u, data + 4u * rn(ncells) - 0x1cu * count0);
+    }
+    if (kind == SK_HEADS_INTO) { /* some lists start where the +0x10 is a cell, or a record the call writes */
+        for (i = 0u; i < ncells; ++i) {
+            if (rn(3) == 0u) {
+                native_wr32(data + 4u * i, rn(2) ? data + 4u * rn(ncells) - 0x10u : base + 0x1cu * (count0 + rn(nodes)));
+            }
+        }
+    }
+    if (kind == SK_COUNT_GRID && sub == 0u) { /* one cell (radius 0, no pad), aimed below at this+0xcc */
+        native_wr32(self + 0x60u, 0u);
+        NATIVE_GP(self + 0x3bu)[0] = 0u;
+    }
+    if (kind == SK_COUNT_GRID && sub != 0u) { /* the first record's +0x14 over the grid's cells pointer or this+0xcc */
+        for (i = 0u; i < total; ++i) native_wr32(data - 4u * slack + 4u * i, 0u); /* empty lists: it stores 0 there */
+        if (sub == 2u) {
+            count0 = rn(4);
+            native_wr32(self + 0xccu, count0);
+        }
+        native_wr32(self + 0xc8u, (sub == 1u ? grid : self + 0xccu) - 0x14u - 0x1cu * count0);
+    }
+    if (kind == SK_PRE_FRAME) {
+        uint32_t at = S - 0x40u + 4u * rn(0x20u);
+        if (sub == 0u) { /* the object over the frame: its fields copied there */
+            uint32_t to = S - 0xd0u + 4u + 4u * rn(0x2au);
+            for (i = 0x30u; i < 0xd0u; i += 4u) native_wr32(to + i, native_rd32(self + i));
+            self = to;
+        } else if (sub == 1u) { /* the grid pointer's holder */
+            native_wr32(at, grid);
+            native_wr32(A + 0x68u, at - ((NATIVE_GP(self + 0xc1u)[0] & 0x20u) != 0u ? 0xbcu : 0xb0u));
+        } else { /* the grid */
+            for (i = 0u; i < 0x28u; i += 4u) native_wr32(at + i, native_rd32(grid + i));
+            native_wr32(gp, at);
+        }
+    }
+    if (kind == SK_UNMAPPED && sub == 0u) { /* the object or the grid in the reserved, uncommitted space after the block */
+        if (rn(2)) self = g_treg + TREG_SIZE - 0xd0u + 4u * (1u + rn(0x40u));
+        else native_wr32(gp, g_treg + TREG_SIZE - 0x28u + 4u * (1u + rn(0x20u)));
+    }
+    /* the FP state */
+    depth = kind == SK_FP ? pick_depth() : rn(4);
+    fcw = kind == SK_FP || rn(8) == 0u ? k_fcw[rn(5)] : k_fcw[0];
+    fp_case_setup((uint16_t)fcw, depth);
+    if (kind == SK_FP && rn(3) == 0u) {
+        static const uint32_t csrs[] = {0x9f80u, 0x3f80u, 0x1fc0u, 0x1f00u, 0x1e80u, 0x1d80u, 0x1b80u, 0x1780u, 0x0f80u};
+        g_mx_in = csrs[rn(sizeof csrs / sizeof csrs[0])];
+    }
+    g_fx_mode = 0u;
+    fp_default = depth < 8u && (g_mx_in & ~0x3fu) == 0x1f80u;
+    /* aliases aimed at the last cell the call visits: over the saved registers (a hand-back), unmapped (a hand-back; both
+     * fault) or over this+0xcc (one cell); the other cells it visits get lists of their own */
+    if ((kind == SK_LOOP_FRAME || (kind == SK_UNMAPPED && sub != 0u) || (kind == SK_COUNT_GRID && sub == 0u)) &&
+        sins_aim(self, E, &p) && p.y0 < p.y_end && p.x0 < p.x_end && (uint64_t)(p.y_end - p.y0) * (p.x_end - p.x0) <= 128u) {
+        const uint32_t s = native_rd32(grid + 8u) & 31u, idx = ((p.y_end - 1u) << s) + (p.x_end - 1u);
+        const uint32_t n = (p.y_end - p.y0) * (p.x_end - p.x0);
+        const uint32_t to = kind == SK_LOOP_FRAME ? S + 4u * rn(5) : kind == SK_UNMAPPED ? g_treg + TREG_SIZE + 4u * rn(4)
+                                                                                        : self + 0xccu;
+        uint32_t y, x, cells;
+        if (kind == SK_COUNT_GRID || sub == 0u || (sub == 1u && rn(2))) { /* the last cell */
+            native_wr32(grid, to - 4u * idx);
+            pick = 1u;
+        } else if (sub == 1u) { /* the last record's +0x14 (SK_LOOP_FRAME: or +0x18) */
+            native_wr32(self + 0xc8u, to - (kind == SK_LOOP_FRAME ? 4u * rn(2) : 0u) - 0x14u - 0x1cu * (count0 + n - 1u));
+            pick = 2u;
+        } else {
+            pick = 3u;
+        }
+        cells = native_rd32(grid);
+        for (y = p.y0; y < p.y_end; ++y) {
+            for (x = p.x0; x < p.x_end; ++x) {
+                const uint32_t c = cells + 4u * ((y << s) + x);
+                if (g_sins_pt[c >> 12] != NULL && !ovl(c, 4u, S, 0x28u) && !ovl(c, 4u, self + 0x30u, 0xa0u)) {
+                    native_wr32(c, rn(3) == 0u ? 0u : pool + 0x14u * rn(64));
+                }
+            }
+        }
+        if (pick == 3u) { /* the last cell's first record's +0x10 */
+            native_wr32(cells + 4u * idx, to - 0x10u);
+        }
+    }
+    r[0] = rnd();
+    r[1] = self;
+    r[2] = rnd();
+    r[3] = rn(4) == 0u ? 0u : s_small();
+    r[4] = E;
+    r[5] = s_small();
+    r[6] = s_small();
+    r[7] = s_small();
+    if (kind == SK_LOOP_FRAME && rn(2)) { /* a list's first record read from the frame is 0 before the call and after */
+        r[3] = r[5] = r[6] = r[7] = 0u;
+        for (i = S; i < E; i += 4u) native_wr32(i, 0u);
+    }
+    fl = rnd() & FLAGS_MASK;
+    native_wr32(E, (uint32_t)(uintptr_t)&seg_stop);
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x1033fd90 case %d: kind %u/%u (aimed %u), fcw %04x depth %u mxcsr %04x, this 0x%08x (fields from 0x%08x) grid "
+                  "0x%08x (cells 0x%08x shift %08x bias %08x largest %08x scale %08x), x %08x y %08x r %08x pad byte %u %08x, records "
+                  "0x%08x count %08x, E 0x%08x",
+            it, kind, sub, pick, fcw, depth, g_mx_in, self, self0, native_rd32(gp), native_rd32(grid), native_rd32(grid + 8u),
+            native_rd32(grid + 0x10u), native_rd32(grid + 0x14u), native_rd32(grid + 0x24u), native_rd32(self0 + 0x50u),
+            native_rd32(self0 + 0x58u), native_rd32(self0 + 0x60u), NATIVE_GP(self0 + 0x3bu)[0], native_rd32(NATIVE_SINS_PAD),
+            native_rd32(self0 + 0xc8u), native_rd32(self0 + 0xccu), E);
+    ok = sins_compare((uint8_t *const *)g_sins_pt, r, fl, g_xmm_in, fp_default, head, st);
+    if ((it & 15) == 0 && ok) { /* coverage sample: the original returned; single-stepped, not compared */
+        runs_copy(2);
+        memcpy(g_in, r, sizeof g_in);
+        g_esp0 = E;
+        g_target = SINS_LO;
+        run_orig_stepped(SINS_LO, SINS_HI, g_cov_sins);
+        ++st->stepped;
+    }
+    g_runs = NULL;
+    g_nruns = 0u;
+    return ok;
+}
+
+/* A recorded call: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_sins(const native_case_head *h, const char *head, sins_stats *st) {
+    uint32_t r[8], i, fl = 0u, fcw = (uint32_t)h->fx[0] | (uint32_t)h->fx[1] << 8, top = ((uint32_t)h->fx[3] >> 3) & 7u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    int st7 = (h->fx[4] >> ((top + 7u) & 7u)) & 1;
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    /* live_native.c native_fp_default */
+    (void)sins_compare(NULL, r, fl, (const uint8_t *)h->xmm, (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && !st7, head, st);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -5172,6 +5597,7 @@ static int run_cases(const char *path) {
     dbfind_stats dst;
     minv_stats mst;
     rays_stats ryst;
+    sins_stats sst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -5193,6 +5619,7 @@ static int run_cases(const char *path) {
     memset(&dst, 0, sizeof dst);
     memset(&mst, 0, sizeof mst);
     memset(&ryst, 0, sizeof ryst);
+    memset(&sst, 0, sizeof sst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -5202,7 +5629,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -5228,14 +5655,15 @@ static int run_cases(const char *path) {
         dbf = h.entry == DBFIND_LO;
         minv = h.entry == NATIVE_MINV_RESUME;
         rays = h.entry == NATIVE_RAYS_ENTRY || h.entry == NATIVE_RAYS_RESUME_H || h.entry == NATIVE_RAYS_RESUME_W;
+        sins = h.entry == NATIVE_SINS_ENTRY;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays) {
+            !dbf && !minv && !rays && !sins) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays ? &tiles_dummy
-                                                                                                  : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins ? &tiles_dummy
+                                                                                                          : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -5248,6 +5676,7 @@ static int run_cases(const char *path) {
         dst.cases += dbf;
         mst.cases += minv;
         ryst.cases += rays;
+        sst.cases += sins;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -5275,6 +5704,7 @@ static int run_cases(const char *path) {
             dst.unmapped += dbf;
             mst.unmapped += minv;
             ryst.unmapped += rays;
+            sst.unmapped += sins;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -5314,6 +5744,9 @@ static int run_cases(const char *path) {
         }
         if (rays) {
             if (delta == 0u) ++ryst.own; else ++ryst.moved;
+        }
+        if (sins) {
+            if (delta == 0u) ++sst.own; else ++sst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -5392,6 +5825,8 @@ static int run_cases(const char *path) {
             mst.mismatches += minv;
             ryst.image_differs += rays;
             ryst.mismatches += rays;
+            sst.image_differs += sins;
+            sst.mismatches += sins;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -5416,6 +5851,8 @@ static int run_cases(const char *path) {
             rec_minv(&h, head, &mst);
         } else if (rays) {
             rec_rays(&h, head, &ryst);
+        } else if (sins) {
+            rec_sins(&h, head, &sst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -5515,13 +5952,22 @@ static int run_cases(const char *path) {
            "at_other=%d rows=%llu near=%llu far=%llu simple=%llu\n", ryst.cases, ryst.mismatches, ryst.compared, ryst.raised,
            ryst.declined, ryst.own, ryst.moved, ryst.unmapped, ryst.image_differs, ryst.at[0], ryst.at[1], ryst.at[2],
            ryst.stop[0], ryst.stop[1], ryst.stop[2], ryst.stop[3], ryst.rows, ryst.near_pts, ryst.far_pts, ryst.simple_pts);
+    printf("recorded 0x1033fd90: %d cases, %d mismatches, %d compared (%d ran to the ret, %d handed back at 0x1033fef0; %llu "
+           "cells), %d faulted alike, %d declined by the core, %d by the FP state, %d at their own addresses, %d moved, %d not "
+           "mapped\n", sst.cases, sst.mismatches, sst.compared, sst.done, sst.handed_back, sst.cells, sst.raised, sst.declined,
+           sst.fp, sst.own, sst.moved, sst.unmapped);
+    printf("RESULT original recorded 1033fd90 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d declined=%d fp=%d done=%d cells=%llu\n", sst.cases, sst.mismatches, sst.compared,
+           sst.raised, sst.handed_back, sst.own, sst.moved, sst.unmapped, sst.image_differs, sst.declined, sst.fp, sst.done,
+           sst.cells);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
                    fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0 &&
                    fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
                    ast.mismatches == 0 && ast.unmapped == 0 && dst.mismatches == 0 && dst.unmapped == 0 &&
-                   mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0
+                   mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
+                   sst.mismatches == 0 && sst.unmapped == 0
                ? 0
                : 1;
 }
@@ -5573,6 +6019,8 @@ int main(int argc, char **argv) {
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
+    static const uint8_t sins_head[9] = {0x83u, 0xecu, 0x14u, 0x53u, 0x8bu, 0xd9u, 0x55u, 0x56u, 0x57u}; /* sub esp, 0x14; push ebx; mov ebx, ecx; push ebp; push esi; push edi */
+    sins_stats sst;
     dxt_stats ds;
     cells_stats cst;
     tiles_stats tst;
@@ -5612,6 +6060,7 @@ int main(int argc, char **argv) {
     map_fixed(SEGS_LO, NATIVE_RAYS_HEIGHT_FN + 6u, "0x11366550 and the stub at 0x11368fd0");
     map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
     map_fixed(ATTR_LO, DBFIND_HI, "0x10d99350 and 0x10d9a080");
+    map_fixed(SINS_LO, SINS_HI, "0x1033fd90");
     map_fixed(PAIRS_RDATA_A, MINV_EPS_PAGE + 0x1000u, "image pages 0x11750000-0x11758fff"); /* MINV_EPS_PAGE is RAYS_RDATA */
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
@@ -5632,6 +6081,7 @@ int main(int argc, char **argv) {
     read_image(f, BILIN_LO, BILIN_HI - BILIN_LO);
     read_image(f, ATTR_LO, ATTR_HI - ATTR_LO);
     read_image(f, DBFIND_LO, DBFIND_HI - DBFIND_LO);
+    read_image(f, SINS_LO, SINS_HI - SINS_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
     map_fixed(MINV_LO, MINV_HI, "0x11450ea0");
@@ -5694,6 +6144,8 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_RAYS_AT_HEIGHT, rays_call_h, 5u);
     expect_bytes(0x113e1878u, rays_call_w, 5u);
     expect_bytes(NATIVE_RAYS_LIMIT, rays_limit, 4u);
+    expect_bytes(SINS_LO, sins_head, 9u);
+    expect_bytes(SINS_HI - 1u, ret1, 1u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -5749,6 +6201,9 @@ int main(int argc, char **argv) {
         g_trun[it].snap = (uint8_t *)malloc(g_trun[it].hi - g_trun[it].lo);
         g_trun[it].res = (uint8_t *)malloc(g_trun[it].hi - g_trun[it].lo);
     }
+    sins_mark(g_trun[0].lo, g_trun[0].hi);
+    sins_mark(g_trun[1].lo, g_trun[1].hi);
+    sins_mark(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u);
     if (g_trun[0].snap == NULL || g_trun[0].res == NULL || g_trun[1].snap == NULL || g_trun[1].res == NULL) {
         fatal("out of memory");
     }
@@ -5797,6 +6252,10 @@ int main(int argc, char **argv) {
     rays_pt_image(1);
     for (it = 0; it < iters; ++it) {
         rays_case(it, &ryst);
+    }
+    memset(&sst, 0, sizeof sst);
+    for (it = 0; it < iters; ++it) {
+        (void)sins_case(it, &sst);
     }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
@@ -5874,6 +6333,16 @@ int main(int argc, char **argv) {
            "(kinds 11-12 are cases it must decline: %d/%d), %d faulted alike\n", ryst.cases, ryst.mismatches, ryst.compared,
            ryst.at[0], ryst.at[1], ryst.at[2], ryst.stop[0], ryst.stop[1], ryst.stop[2], ryst.stop[3], ryst.rows,
            ryst.near_pts, ryst.far_pts, ryst.simple_pts, ryst.declined, ryst.kinds[11], ryst.kinds[12], ryst.raised);
+    printf("0x1033fd90: %d cases, %d mismatches, %d compared (%d ran to the ret, %d handed back at 0x1033fef0; %llu cells), "
+           "%d faulted alike, %d declined by the core, %d handed to the lifted body for their FP state (kinds ordinary 0-5 "
+           "%d/%d/%d/%d/%d/%d, odd floats %d, wrapping indices %d, records over the cells %d, lists into cells or records %d, "
+           "a cell over the count, a record over the grid or the count %d, a field over the frame %d, a cell, record or list over the "
+           "frame %d, unmapped %d, FP control %d, many cells %d), single-stepped %d cases: %u of %u instructions reached\n",
+           sst.cases, sst.mismatches, sst.compared, sst.done, sst.handed_back, sst.cells, sst.raised, sst.declined, sst.fp,
+           sst.kinds[0], sst.kinds[1], sst.kinds[2], sst.kinds[3], sst.kinds[4], sst.kinds[5], sst.kinds[SK_ODD],
+           sst.kinds[SK_WRAP], sst.kinds[SK_NODES_OVER_CELLS], sst.kinds[SK_HEADS_INTO], sst.kinds[SK_COUNT_GRID],
+           sst.kinds[SK_PRE_FRAME], sst.kinds[SK_LOOP_FRAME], sst.kinds[SK_UNMAPPED], sst.kinds[SK_FP], sst.kinds[SK_MANY],
+           sst.stepped, cov_count(g_cov_sins, sizeof g_cov_sins), SINS_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -5892,11 +6361,17 @@ int main(int argc, char **argv) {
                 fprintf(f, "%08x\n", CELLS_ENTRY + a);
             }
         }
+        for (a = 0u; a < sizeof g_cov_sins; ++a) {
+            if (g_cov_sins[a]) {
+                fprintf(f, "%08x\n", SINS_LO + a);
+            }
+        }
         fclose(f);
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
-                   ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0
+                   ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
+                   sst.mismatches == 0
                ? 0
                : 1;
 }
