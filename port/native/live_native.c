@@ -36,6 +36,7 @@
 #include <stdlib.h>
 
 #include "cell_pairs.h"
+#include "db_find_row.h"
 #include "dxt1_strip.h"
 #include "frustum_classify.h"
 #include "grid_cells.h"
@@ -45,6 +46,7 @@
 #include "string_find.h"
 #include "terrain_sample.h"
 #include "tile_feedback.h"
+#include "unit_attribute.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
@@ -52,12 +54,14 @@ LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
 LIFT_NORETURN void atomic_11357e10(lift_ctx *c);
 LIFT_NORETURN void atomic_11448aa0(lift_ctx *c);
 LIFT_NORETURN void atomic_1038a6a0(lift_ctx *c);
-void atomic_103c0230(lift_ctx *c); /* these three return (live_ops.NATIVE_RETURNS) */
+void atomic_103c0230(lift_ctx *c); /* these return (live_ops.NATIVE_RETURNS) */
 void atomic_100ff8f0(lift_ctx *c);
 void atomic_100f28a0(lift_ctx *c);
+void atomic_10d99350(lift_ctx *c);
+void atomic_10d9a080(lift_ctx *c);
 
-#define NATIVE_N 9u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
-                      0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0 */
+#define NATIVE_N 11u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+                       0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -87,7 +91,7 @@ int live_native_set(int on) {
  * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
-                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u};
+                                               0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] == entry) {
@@ -102,8 +106,8 @@ int live_native_skip(uint32_t entry) {
  * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70), 2 (0x1156d710, whose "entries" are its four
  * resume points, tile_feedback.h), 3 (0x11357e10, whose "entry" is its resume point, layer_blend.h), 4
  * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
- * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0) and
- * 8 (0x100f28a0). live.exe prints them in its report. */
+ * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0),
+ * 8 (0x100f28a0), 9 (0x10d99350, unit_attribute.h) and 10 (0x10d9a080, db_find_row.h). live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -135,7 +139,9 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * (cell_pairs.h) hold the rest of an object's walk; they are sampled as CAP_PAIRS_FIRST and CAP_PAIRS_EVERY say, with a
  * budget of their own (CAP_PAIRS_BYTES). 0x103c0230's records (terrain_sample.h) are small (its frame, point, grid
  * fields and four cells), and its calls are many on every pool thread: they are sampled as CAP_BILIN_FIRST and
- * CAP_BILIN_EVERY say.
+ * CAP_BILIN_EVERY say. 0x10d99350's records (unit_attribute.h) are small (its frame and two qwords) and its calls many:
+ * CAP_ATTR_FIRST and CAP_ATTR_EVERY. 0x10d9a080's (db_find_row.h) hold a table's pointer array and a field or two of
+ * each row it reads: CAP_DBFIND_FIRST and CAP_DBFIND_EVERY, with a budget of their own (CAP_DBFIND_BYTES).
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -154,6 +160,11 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_STR_EVERY 4096u
 #define CAP_STR_BYTES 0x4000000ull     /* 64 MiB each */
 #define CAP_STR_CASE_BYTES 0x40000u    /* 256 KiB: a call with a longer string is not recorded */
+#define CAP_ATTR_FIRST 256u
+#define CAP_ATTR_EVERY 1024u
+#define CAP_DBFIND_FIRST 256u
+#define CAP_DBFIND_EVERY 256u
+#define CAP_DBFIND_BYTES 0x4000000ull  /* 64 MiB */
 #define CAP_PAIRS_RANGES 16384u
 #define CAP_PAIRS_PTRS 16384u
 #define CAP_CASES 16384u
@@ -184,7 +195,8 @@ int live_native_capture_open(const char *path) {
 }
 
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
- * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0: calls at the entry, records written, sampled calls not recorded. */
+ * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080: calls
+ * at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -265,6 +277,8 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 4u ? CAP_FRUSTUM_FIRST
                      : idx == 5u ? CAP_PAIRS_FIRST
                      : idx == 6u ? CAP_BILIN_FIRST
+                     : idx == 9u ? CAP_ATTR_FIRST
+                     : idx == 10u ? CAP_DBFIND_FIRST
                      : idx >= 7u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -272,6 +286,8 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 4u ? CAP_FRUSTUM_EVERY
                      : idx == 5u ? CAP_PAIRS_EVERY
                      : idx == 6u ? CAP_BILIN_EVERY
+                     : idx == 9u ? CAP_ATTR_EVERY
+                     : idx == 10u ? CAP_DBFIND_EVERY
                      : idx >= 7u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -351,7 +367,8 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         (idx < 7u || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES);
+         ((idx != 7u && idx != 8u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
+         (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
@@ -1376,4 +1393,161 @@ void live_native_100f28a0(lift_ctx *c) {
     }
     c->eip = native_rd32(esp0); /* 0x100f28b0 / 0x100f28d0 / 0x100f28d4 ret: the stack was found mapped */
     c->r[LM_ESP] = esp0 + 4u;
+}
+
+/* ---- 0x10d99350: whether a land unit has an attribute bit set (unit_attribute.h) ----------------------------------
+ * Capture at the entry: the frame [esp0 - 4, esp0 + 8) at the early return (attr_id >= 0x22, signed), else the frame
+ * [esp0 - 12, esp0 + 8), the qword at ECX + (attr_id >> 6) * 8 + 0xe8 and, when that one has not the bit, the qword after
+ * it. Pointers: ESP, and ECX (the unit) when the qwords are recorded. */
+static void cap_10d99350(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[9]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], self = c->r[LM_ECX], attr_id, bit, base;
+    cap_case kc;
+    if (!cap_wanted(9u, call)) {
+        return;
+    }
+    cap_init(&kc);
+    cap_range(&kc, c->pt, esp0 - 4u, 12u, 0u);
+    if (kc.bad) {
+        cap_write(c, 9u, call, &kc);
+        return;
+    }
+    cap_ptr(&kc, NATIVE_PTR_REG, LM_ESP);
+    attr_id = native_rd32(esp0 + 4u);
+    if ((int32_t)attr_id < 0x22) {
+        bit = attr_id & 63u;
+        base = (uint32_t)(self + ((attr_id >> 6) << 3) + 0xe8u);
+        cap_range(&kc, c->pt, esp0 - 12u, 20u, 0u);
+        cap_range(&kc, c->pt, base, 8u, 0u);
+        if (!kc.bad && ((native_rd32(base + 4u * (bit >> 5)) >> (bit & 31u)) & 1u) == 0u) {
+            cap_range(&kc, c->pt, base + 8u, 8u, 0u);
+        }
+        cap_ptr(&kc, NATIVE_PTR_REG, LM_ECX);
+    }
+    cap_write(c, 9u, call, &kc);
+}
+
+/* The stand-in runs the whole function from its entry and returns (live_ops.NATIVE_RETURNS), as atomic_10d99350 does,
+ * to which it hands every call while it is off, a call entered elsewhere, and a state the core declines. */
+void live_native_10d99350(lift_ctx *c) {
+    native_attr_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    if (c->eip == NATIVE_ATTR_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_10d99350(c);
+    }
+    if (c->eip != NATIVE_ATTR_ENTRY || !native_on_k(9u)) {
+        atomic_10d99350(c);
+        return;
+    }
+    if (!native_attr_run(c->pt, c->r[LM_ECX], c->r[LM_EAX], esp0, &o)) {
+        native_count(19u);
+        atomic_10d99350(c);
+        return;
+    }
+    native_count(18u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    (void)lift_logic32(c, o.fl_val); /* 0x10d9938d / 0x10d993a3 or ecx, eax; 0x10d993a9 / 0x10d993b7 xor al, al */
+    c->eip = native_rd32(esp0);      /* 0x10d993ac / 0x10d993b4 / 0x10d993ba ret 4: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 8u;
+}
+
+/* ---- 0x10d9a080: the first row of a table's pointer array with two fields equal to the keys (db_find_row.h) -------
+ * Capture at the entry: the frame [esp0 - 8, esp0 + 12), [ECX + 0x10, ECX + 0x18), the array [arr, arr + count * 4) and
+ * the fields of the rows the search reads (+0xc, and +4 when +0xc is key_c) up to the match; a call whose count the
+ * core declines (0x40000000 or more with a non-empty array) is not recorded. Pointers: ESP, ECX, ECX + 0x14 (the array)
+ * and each element read (a row). */
+static void cap_10d9a080(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[10]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], self = c->r[LM_ECX], arr, count, key_c, key_4, i;
+    cap_case *kc;
+    if (!cap_wanted(10u, call)) {
+        return;
+    }
+    kc = malloc(sizeof *kc);
+    if (kc == NULL) {
+        _InterlockedIncrement64(&cap_skipped[10]);
+        return;
+    }
+    cap_init(kc);
+    kc->rg = malloc(CAP_PAIRS_RANGES * sizeof *kc->rg);
+    kc->ptr = malloc(CAP_PAIRS_PTRS * sizeof *kc->ptr);
+    kc->rg_cap = CAP_PAIRS_RANGES;
+    kc->ptr_cap = CAP_PAIRS_PTRS;
+    if (kc->rg == NULL || kc->ptr == NULL) {
+        _InterlockedIncrement64(&cap_skipped[10]);
+        goto done;
+    }
+    cap_range(kc, c->pt, esp0 - 8u, 20u, 0u);
+    cap_range(kc, c->pt, (uint32_t)(self + 0x10u), 8u, 0u);
+    if (kc->bad) {
+        cap_write(c, 10u, call, kc);
+        goto done;
+    }
+    cap_ptr(kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(kc, NATIVE_PTR_REG, LM_ECX);
+    arr = native_rd32((uint32_t)(self + 0x14u));
+    count = native_rd32((uint32_t)(self + 0x10u));
+    if (arr != (uint32_t)(arr + (count << 2))) {
+        if (count >= 0x40000000u) {
+            kc->bad = 1;
+            cap_write(c, 10u, call, kc);
+            goto done;
+        }
+        cap_range(kc, c->pt, arr, (uint64_t)count * 4u, 0u);
+        cap_ptr(kc, NATIVE_PTR_MEM, (uint32_t)(self + 0x14u));
+        key_c = native_rd32(esp0 + 4u);
+        key_4 = native_rd32(esp0 + 8u);
+        for (i = 0u; i < count && !kc->bad; ++i) {
+            uint32_t elem = arr + i * 4u, row = native_rd32(elem);
+            cap_ptr(kc, NATIVE_PTR_MEM, elem);
+            cap_range(kc, c->pt, (uint32_t)(row + 0xcu), 4u, 0u);
+            if (kc->bad) {
+                break;
+            }
+            if (native_rd32((uint32_t)(row + 0xcu)) == key_c) {
+                cap_range(kc, c->pt, (uint32_t)(row + 4u), 4u, 0u);
+                if (!kc->bad && native_rd32((uint32_t)(row + 4u)) == key_4) {
+                    break;
+                }
+            }
+            if (kc->n > kc->rg_cap - 8u) {
+                cap_merge(kc);
+                if (kc->n > kc->rg_cap - 8u) {
+                    kc->bad = 1;
+                }
+            }
+        }
+    }
+    cap_write(c, 10u, call, kc);
+done:
+    if (kc->rg != kc->rg_own) free(kc->rg);
+    if (kc->ptr != kc->ptr_own) free(kc->ptr);
+    free(kc);
+}
+
+/* As 0x10d99350: the whole function from its entry, else the lifted function; both return. */
+void live_native_10d9a080(lift_ctx *c) {
+    native_dbfind_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    if (c->eip == NATIVE_DBFIND_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_10d9a080(c);
+    }
+    if (c->eip != NATIVE_DBFIND_ENTRY || !native_on_k(10u)) {
+        atomic_10d9a080(c);
+        return;
+    }
+    if (!native_dbfind_run(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(21u);
+        atomic_10d9a080(c);
+        return;
+    }
+    native_count(20u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    (void)lift_logic32(c, 0u); /* 0x10d9a0ab xor eax, eax, or the equal cmp at 0x10d9a09e: the same flags */
+    c->eip = native_rd32(esp0); /* 0x10d9a0ae / 0x10d9a0b5 ret 8: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 12u;
 }

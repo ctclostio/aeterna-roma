@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "cell_pairs.h"
+#include "db_find_row.h"
 #include "dxt1_strip.h"
 #include "frustum_classify.h"
 #include "grid_cells.h"
@@ -41,6 +42,7 @@
 #include "string_find.h"
 #include "terrain_sample.h"
 #include "tile_feedback.h"
+#include "unit_attribute.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -3876,6 +3878,512 @@ static void rec_bilin(const native_case_head *h, const char *head, bilin_stats *
     }
 }
 
+/* ==== 0x10d99350: whether a land unit has an attribute bit set (unit_attribute.h) ============================
+ * A case calls the original at its entry (thiscall: ECX the unit, [esp0+4] attr_id) and runs the core on the same
+ * memory. Compared: the case's memory, the stack above the final ESP (esp0 + 8), EAX..EDI, ESP, CF PF AF ZF SF OF,
+ * XMM0-7, MXCSR and the x87 state; the core's flags are derived as live_native.c derives them (those of the 32-bit
+ * logic result fl_val). Whether the core must decline comes from the case's memory before either run (attr_must):
+ * a qword the original reads after its pushes lies over them, [esp0 - 12, esp0). */
+#define ATTR_LO NATIVE_ATTR_ENTRY
+#define ATTR_HI 0x10d993bdu /* one past `ret 4` at 0x10d993ba */
+#define ATTR_NINSN 43u      /* instructions in 0x10d99350..0x10d993ba (linear disassembly) */
+static uint8_t g_cov_attr[ATTR_HI - ATTR_LO];
+enum { AK_EARLY, AK_HIT1, AK_HIT2, AK_HIT_BOTH, AK_MISS, AK_NEG, AK_OVER_FRAME, AK_UNMAPPED, AK_N };
+
+typedef struct attr_stats {
+    int cases, mismatches, compared, handed_back, raised, own, moved, unmapped, image_differs;
+    int hits, early, stepped, kinds[AK_N];
+} attr_stats;
+
+static __declspec(noinline) int run_native_attr(uint32_t self, uint32_t eax0, uint32_t esp0, native_attr_out *o) {
+    int st;
+    __try {
+        fp_setup();
+        st = native_attr_run(NULL, self, eax0, esp0, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+/* From memory as the call finds it: 1 when the core must decline (a qword read after the pushes lies over them, or runs
+ * past 4 GiB), 0 when it must run, -1 when reading a qword faults (both must fault, or the core decline). */
+static __declspec(noinline) int attr_must(uint32_t self, uint32_t esp0) {
+    uint32_t attr_id = native_rd32(esp0 + 4u), bit = attr_id & 63u, base, k;
+    int r = 0;
+    if ((int32_t)attr_id >= 0x22) {
+        return 0;
+    }
+    __try {
+        for (k = 0u; k < 2u; ++k) {
+            base = self + ((attr_id >> 6) << 3) + 0xe8u + 8u * k;
+            if ((uint64_t)base + 8u > 0x100000000ull || ovl(base, 8u, esp0 - 12u, 12u)) {
+                r = 1;
+                break;
+            }
+            if (((native_rd32(base + 4u * (bit >> 5)) >> (bit & 31u)) & 1u) != 0u) {
+                break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = -1;
+    }
+    return r;
+}
+
+/* The verdict on one call, random or recorded: ok the original returned, nat the core's result, must attr_must's. */
+static int attr_judge(int ok, int nat, int must, const cpu_state *so, const cpu_state *sn, const native_attr_out *o,
+                      const uint32_t in[8], uint32_t esp0, const uint8_t *xmm_in, attr_stats *st) {
+    int bad = 0, i;
+    if (nat < 0) {
+        if (ok || must == 0) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original %s\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr, ok ? "returned" : "raised too, but no read of the unit faults before it");
+            bad = 1;
+        }
+        ++st->raised;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        if (must == 0) {
+            rep("  the core declined a call it takes\n");
+            bad = 1;
+        }
+    } else if (must != 0) {
+        rep("  the core ran a call it must decline (%s)\n", must > 0 ? "a qword over the pushed registers" : "a qword unmapped");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+            g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        st->hits += (o->eax & 0xffu) != 0u;
+        bad |= cmp_u32("EAX", so->r[0], o->eax);
+        bad |= cmp_u32("ECX", so->r[1], o->ecx);
+        bad |= cmp_u32("EDX", so->r[2], o->edx);
+        bad |= cmp_u32("EBX", so->r[3], in[3]);
+        bad |= cmp_u32("ESP", so->r[4], esp0 + 8u);
+        bad |= cmp_u32("EBP", so->r[5], in[5]);
+        bad |= cmp_u32("ESI", so->r[6], in[6]);
+        bad |= cmp_u32("EDI", so->r[7], in[7]);
+        bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, logic_flags(o->fl_val));
+        for (i = 0; i < 8; ++i) {
+            bad |= cmp_xmm(i, so->xmm[i], xmm_in + 16 * i);
+        }
+        bad |= cmp_fp(so, sn);
+    }
+    return bad;
+}
+
+static void attr_case(int it, attr_stats *st) {
+    static const char *const names[AK_N] = {"early (attr_id >= 0x22)", "bit in the first qword", "bit in the second qword",
+                                            "bit in both", "bit in neither", "negative attr_id", "a qword over the frame",
+                                            "the unit unmapped"};
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), self, attr_id, bit, base, w[4], k;
+    native_attr_out o;
+    cpu_state so, sn;
+    int ok, nat, must, bad = 0, stk_orig, stk_nat;
+    char head[512];
+    kind = r < 150u ? AK_EARLY : r < 330u ? AK_HIT1 : r < 510u ? AK_HIT2 : r < 570u ? AK_HIT_BOTH : r < 770u ? AK_MISS
+         : r < 880u ? AK_NEG : r < 960u ? AK_OVER_FRAME : AK_UNMAPPED;
+    ar_reset();
+    (void)ar_take(rn(64));
+    if (kind == AK_EARLY) {
+        attr_id = rn(3) == 0u ? 0x22u : rn(2) ? 0x22u + rn(100) : 0x7fffffffu - rn(16);
+        self = rn(2) ? ar_take(0x100u) : rn(0x1000u) & ~3u; /* an unmapped unit: the early return reads none of it */
+    } else if (kind == AK_NEG) {
+        attr_id = 0xffffffffu - rn(64); /* signed < 0x22; word_idx 0x3ffffff: the address wraps */
+        self = ar_take(0x110u) - ((attr_id >> 6) << 3);
+    } else if (kind == AK_OVER_FRAME) {
+        attr_id = rn(0x22u);
+        self = esp0 - 0xe8u - 24u + 4u * rn(6); /* the first qword at esp0 - 24 .. esp0 - 4: never over [esp0, esp0 + 4),
+                                                   whose value differs between the two runs here (stack_prep) */
+    } else if (kind == AK_UNMAPPED) {
+        attr_id = rn(0x22u);
+        self = rn(0x1000u) & ~3u;
+    } else {
+        attr_id = rn(0x22u);
+        self = ar_take(0x110u);
+    }
+    bit = attr_id & 63u;
+    if (kind != AK_EARLY && kind != AK_OVER_FRAME && kind != AK_UNMAPPED) {
+        base = self + ((attr_id >> 6) << 3) + 0xe8u;
+        for (k = 0u; k < 4u; ++k) {
+            w[k] = rn(4) == 0u ? 0u : rnd();
+        }
+        w[bit >> 5] &= ~(1u << (bit & 31u)); /* neither qword has the bit, unless the kind sets it */
+        w[2u + (bit >> 5)] &= ~(1u << (bit & 31u));
+        k = kind == AK_NEG ? rn(4) : kind == AK_HIT1 ? 1u : kind == AK_HIT2 ? 2u : kind == AK_HIT_BOTH ? 3u : 0u;
+        if (k & 1u) w[bit >> 5] |= 1u << (bit & 31u);
+        if (k & 2u) w[2u + (bit >> 5)] |= 1u << (bit & 31u);
+        for (k = 0u; k < 4u; ++k) {
+            native_wr32(base + 4u * k, w[k]);
+        }
+    }
+    sprintf(head, "0x10d99350 iteration %d (%s): unit 0x%08x, attr_id 0x%08x, esp0=0x%08x", it, names[kind], self, attr_id,
+            esp0);
+    ++st->cases;
+    ++st->kinds[kind];
+    st->early += kind == AK_EARLY;
+    fp_case_setup(k_fcw[rn(5)], pick_depth());
+    g_in[0] = rnd();
+    g_in[1] = self;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = ATTR_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    memcpy(g_snap, g_arena, g_ar_used);
+    stack_prep(esp0, &attr_id, 1u);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    must = attr_must(self, esp0);
+    if (it % 16 == 0 && kind != AK_UNMAPPED && kind != AK_OVER_FRAME) {
+        run_orig_stepped(ATTR_LO, ATTR_HI, g_cov_attr);
+        ++st->stepped;
+        memcpy(g_arena, g_snap, g_ar_used);
+        stack_prep(esp0, &attr_id, 1u);
+    }
+    ok = run_orig();
+    save_state(&so);
+    stk_orig = stack_above_same(esp0, esp0 + 8u);
+    memcpy(g_res, g_arena, g_ar_used);
+    memcpy(g_arena, g_snap, g_ar_used);
+    stack_prep(esp0, &attr_id, 1u);
+    memset(&o, 0, sizeof o);
+    nat = run_native_attr(self, g_in[0], esp0, &o);
+    save_state(&sn);
+    stk_nat = stack_above_same(esp0, esp0 - STK_LO);
+    bad |= cmp_bytes("case memory (the core writes none)", g_ar, g_snap, g_arena, g_ar_used);
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    if (nat == 1 && ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    bad |= attr_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* A recorded call: the original from the record's state, then the core on the record's memory. */
+static void rec_attr(const native_case_head *h, const char *head, attr_stats *st) {
+    native_attr_out o;
+    cpu_state so, sn;
+    uint32_t esp0 = g_esp0, dead = esp0 - REC_MARGIN;
+    int ok, nat, must, bad = 0;
+    must = attr_must(g_in[1], esp0);
+    ok = run_orig();
+    save_state(&so);
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = run_native_attr(g_in[1], g_in[0], esp0, &o);
+    save_state(&sn);
+    bad |= rec_cmp("memory the core wrote (it writes none)", 0, 0u, 0u, 0);
+    if (nat == 1 && ok) {
+        bad |= rec_cmp("memory", 1, dead, esp0 + 8u, 0);
+    }
+    bad |= attr_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, (const uint8_t *)h->xmm, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* ==== 0x10d9a080: the first row of a table's pointer array with two fields equal to the keys (db_find_row.h) ====
+ * A case calls the original at its entry (thiscall: ECX the table, [esp0+4] key_c, [esp0+8] key_4) and runs the core
+ * on the same memory. Compared: the case's memory, the stack above the final ESP (esp0 + 12), EAX..EDI, ESP, CF PF AF
+ * ZF SF OF, XMM0-7, MXCSR and the x87 state; the core's flags are those of a 32-bit logic result 0, as live_native.c
+ * sets them. Whether the core must decline comes from the case's memory before either run (dbfind_must). */
+#define DBFIND_LO NATIVE_DBFIND_ENTRY
+#define DBFIND_HI 0x10d9a0b8u /* one past `ret 8` at 0x10d9a0b5 */
+#define DBFIND_NINSN 25u      /* instructions in 0x10d9a080..0x10d9a0b5 (linear disassembly) */
+static uint8_t g_cov_dbfind[DBFIND_HI - DBFIND_LO];
+enum { DK_EMPTY, DK_HIT_FIRST, DK_HIT_MID, DK_HIT_LAST, DK_MISS, DK_NEAR, DK_DUP, DK_SHARED, DK_OVER_FRAME, DK_ROW_OVER_FRAME,
+       DK_WRAP_COUNT, DK_UNMAPPED, DK_N };
+
+typedef struct dbfind_stats {
+    int cases, mismatches, compared, handed_back, raised, own, moved, unmapped, image_differs;
+    int hits, stepped, kinds[DK_N];
+} dbfind_stats;
+
+static __declspec(noinline) int run_native_dbfind(uint32_t self, uint32_t esp0, native_dbfind_out *o) {
+    int st;
+    __try {
+        fp_setup();
+        st = native_dbfind_run(NULL, self, esp0, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+/* From memory as the call finds it: 1 when the core must decline (a count of 0x40000000 or more with a non-empty array,
+ * a read past 4 GiB, or the array or a row field read after the pushes over them), 0 when it must run, -1 when a read
+ * the original makes faults (both must fault, or the core decline). */
+static __declspec(noinline) int dbfind_must(uint32_t self, uint32_t esp0) {
+    uint32_t arr, count, end, key_c = native_rd32(esp0 + 4u), key_4 = native_rd32(esp0 + 8u), i, row, pc, p4;
+    int r = 0;
+    __try {
+        if ((uint64_t)self + 0x18u > 0x100000000ull) {
+            r = 1;
+            __leave;
+        }
+        arr = native_rd32(self + 0x14u);
+        count = native_rd32(self + 0x10u);
+        end = arr + (count << 2);
+        if (arr == end) {
+            __leave;
+        }
+        if (count >= 0x40000000u || (uint64_t)arr + 4ull * count > 0x100000000ull || ovl(arr, 4ull * count, esp0 - 8u, 8u)) {
+            r = 1;
+            __leave;
+        }
+        for (i = 0u; i < count; ++i) {
+            row = native_rd32(arr + 4u * i);
+            pc = row + 0xcu;
+            if ((uint64_t)pc + 4u > 0x100000000ull || ovl(pc, 4u, esp0 - 8u, 8u)) {
+                r = 1;
+                break;
+            }
+            if (native_rd32(pc) == key_c) {
+                p4 = row + 4u;
+                if ((uint64_t)p4 + 4u > 0x100000000ull || ovl(p4, 4u, esp0 - 8u, 8u)) {
+                    r = 1;
+                    break;
+                }
+                if (native_rd32(p4) == key_4) {
+                    break;
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = -1;
+    }
+    return r;
+}
+
+static int dbfind_judge(int ok, int nat, int must, const cpu_state *so, const cpu_state *sn, const native_dbfind_out *o,
+                        const uint32_t in[8], uint32_t esp0, const uint8_t *xmm_in, dbfind_stats *st) {
+    int bad = 0, i;
+    if (nat < 0) {
+        if (ok || must == 0) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original %s\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr, ok ? "returned" : "raised too, but no read the original makes faults before it");
+            bad = 1;
+        }
+        ++st->raised;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        if (must == 0) {
+            rep("  the core declined a call it takes\n");
+            bad = 1;
+        }
+    } else if (must != 0) {
+        rep("  the core ran a call it must decline (%s)\n", must > 0 ? "a count, a wrap or an overlap" : "a read faults");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+            g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        st->hits += o->eax != 0u;
+        bad |= cmp_u32("EAX", so->r[0], o->eax);
+        bad |= cmp_u32("ECX", so->r[1], o->ecx);
+        bad |= cmp_u32("EDX", so->r[2], o->edx);
+        bad |= cmp_u32("EBX", so->r[3], in[3]);
+        bad |= cmp_u32("ESP", so->r[4], esp0 + 12u);
+        bad |= cmp_u32("EBP", so->r[5], in[5]);
+        bad |= cmp_u32("ESI", so->r[6], in[6]);
+        bad |= cmp_u32("EDI", so->r[7], in[7]);
+        bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, logic_flags(0u));
+        for (i = 0; i < 8; ++i) {
+            bad |= cmp_xmm(i, so->xmm[i], xmm_in + 16 * i);
+        }
+        bad |= cmp_fp(so, sn);
+    }
+    return bad;
+}
+
+static void dbfind_case(int it, dbfind_stats *st) {
+    static const char *const names[DK_N] = {"empty array", "match first", "match inside", "match last", "no match",
+                                            "rows with key_c only", "two matches", "rows shared by elements",
+                                            "array over the frame", "a row field over the frame",
+                                            "count 0x40000000 or more", "a row unmapped"};
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), self, arr, count, n_el, i, hit, args[2];
+    uint32_t key_c = rnd(), key_4 = rnd();
+    native_dbfind_out o;
+    cpu_state so, sn;
+    int ok, nat, must, bad = 0, stk_orig, stk_nat;
+    char head[512];
+    kind = r < 100u ? DK_EMPTY : r < 240u ? DK_HIT_FIRST : r < 420u ? DK_HIT_MID : r < 540u ? DK_HIT_LAST : r < 660u ? DK_MISS
+         : r < 740u ? DK_NEAR : r < 790u ? DK_DUP : r < 830u ? DK_SHARED : r < 880u ? DK_OVER_FRAME
+         : r < 920u ? DK_ROW_OVER_FRAME : r < 960u ? DK_WRAP_COUNT : DK_UNMAPPED;
+    ar_reset();
+    (void)ar_take(rn(64));
+    self = ar_take(0x20u);
+    n_el = kind == DK_EMPTY ? 0u : kind == DK_DUP ? 2u + rn(23) : 1u + rn(24);
+    count = kind == DK_EMPTY && rn(3) == 0u ? 0x40000000u * (1u + rn(3)) : kind == DK_WRAP_COUNT ? 0x40000000u * (1u + rn(3)) + n_el : n_el;
+    hit = kind == DK_HIT_FIRST ? 0u : kind == DK_HIT_LAST ? n_el - 1u : n_el != 0u ? rn(n_el) : 0u;
+    if (kind == DK_DUP) hit = rn(n_el - 1u);
+    arr = n_el != 0u ? ar_take(4u * n_el) : count != 0u ? rnd() : rn(2) ? 0u : ar_take(4u); /* an empty array is not read */
+    for (i = 0u; i < n_el; ++i) {
+        uint32_t row = kind == DK_SHARED && i != 0u && rn(2) ? native_rd32(arr + 4u * rn(i)) : ar_take(0x14u), rc, r4;
+        if (kind == DK_UNMAPPED && i == hit) {
+            row = rn(0x1000u) & ~3u;
+        } else if (kind == DK_ROW_OVER_FRAME && i == hit) {
+            row = rn(2) ? esp0 - 8u - 0xcu + 4u * rn(2) : esp0 - 8u; /* +0xc over [esp0 - 8, esp0); or +0xc = key_c, +4 over it */
+        }
+        native_wr32(arr + 4u * i, row);
+        if (row < g_ar || row >= g_ar + g_ar_used) {
+            continue;
+        }
+        rc = rnd();
+        r4 = rnd();
+        if (rc == key_c && r4 == key_4) rc ^= 1u;
+        if ((kind == DK_HIT_FIRST || kind == DK_HIT_MID || kind == DK_HIT_LAST || kind == DK_DUP || kind == DK_SHARED) && i == hit) {
+            rc = key_c;
+            r4 = key_4;
+        } else if (kind == DK_DUP && i == n_el - 1u) { /* the second match: the first one wins */
+            rc = key_c;
+            r4 = key_4;
+        } else if (kind == DK_NEAR && rn(2) == 0u) {
+            rc = key_c;
+            r4 = key_4 ^ (1u + rn(255));
+        }
+        native_wr32(row + 4u, r4);
+        native_wr32(row + 0xcu, rc);
+    }
+    if (kind == DK_OVER_FRAME) {
+        arr = esp0 - 4u - 4u * rn(n_el + 1u); /* [arr, arr + 4 * n_el) meets [esp0 - 8, esp0) */
+    }
+    native_wr32(self + 0x10u, count);
+    native_wr32(self + 0x14u, arr);
+    args[0] = key_c;
+    args[1] = key_4;
+    sprintf(head, "0x10d9a080 iteration %d (%s): table 0x%08x, array 0x%08x, count 0x%08x, keys 0x%08x 0x%08x, esp0=0x%08x",
+            it, names[kind], self, arr, count, key_c, key_4, esp0);
+    ++st->cases;
+    ++st->kinds[kind];
+    fp_case_setup(k_fcw[rn(5)], pick_depth());
+    g_in[0] = rnd();
+    g_in[1] = self;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = DBFIND_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    memcpy(g_snap, g_arena, g_ar_used);
+    stack_prep(esp0, args, 2u);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    must = dbfind_must(self, esp0);
+    if (kind == DK_OVER_FRAME) { /* must be declined; the original is not run (it would follow the stack's bytes as rows) */
+        memset(&o, 0, sizeof o);
+        nat = run_native_dbfind(self, esp0, &o);
+        if (nat != 0 || must != 1) {
+            rep("  the core %s a call it must decline (dbfind_must %d)\n", nat > 0 ? "ran" : nat < 0 ? "raised on" : "declined", must);
+            bad = 1;
+        } else if (memcmp(g_arena, g_snap, g_ar_used) != 0 || !stack_above_same(esp0, esp0 - STK_LO)) {
+            rep("  the core wrote memory before declining\n");
+            bad = 1;
+        }
+        st->handed_back += nat == 0;
+        if (bad) {
+            ++st->mismatches;
+            rep_print(head);
+        } else {
+            rep_clear();
+        }
+        return;
+    }
+    if (it % 16 == 0 && kind != DK_UNMAPPED && kind != DK_OVER_FRAME && kind != DK_ROW_OVER_FRAME) {
+        run_orig_stepped(DBFIND_LO, DBFIND_HI, g_cov_dbfind);
+        ++st->stepped;
+        memcpy(g_arena, g_snap, g_ar_used);
+        stack_prep(esp0, args, 2u);
+    }
+    ok = run_orig();
+    save_state(&so);
+    stk_orig = stack_above_same(esp0, esp0 + 12u);
+    memcpy(g_res, g_arena, g_ar_used);
+    memcpy(g_arena, g_snap, g_ar_used);
+    stack_prep(esp0, args, 2u);
+    memset(&o, 0, sizeof o);
+    nat = run_native_dbfind(self, esp0, &o);
+    save_state(&sn);
+    stk_nat = stack_above_same(esp0, esp0 - STK_LO);
+    bad |= cmp_bytes("case memory (the core writes none)", g_ar, g_snap, g_arena, g_ar_used);
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    if (nat == 1 && ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    bad |= dbfind_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* A recorded call: the original from the record's state, then the core on the record's memory. */
+static void rec_dbfind(const native_case_head *h, const char *head, dbfind_stats *st) {
+    native_dbfind_out o;
+    cpu_state so, sn;
+    uint32_t esp0 = g_esp0, dead = esp0 - REC_MARGIN;
+    int ok, nat, must, bad = 0;
+    must = dbfind_must(g_in[1], esp0);
+    ok = run_orig();
+    save_state(&so);
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = run_native_dbfind(g_in[1], esp0, &o);
+    save_state(&sn);
+    bad |= rec_cmp("memory the core wrote (it writes none)", 0, 0u, 0u, 0);
+    if (nat == 1 && ok) {
+        bad |= rec_cmp("memory", 1, dead, esp0 + 12u, 0);
+    }
+    bad |= dbfind_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, (const uint8_t *)h->xmm, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -3886,6 +4394,8 @@ static int run_cases(const char *path) {
     bilin_stats lst;
     find_stats fist;
     eq_stats eqst;
+    attr_stats ast;
+    dbfind_stats dst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -3903,6 +4413,8 @@ static int run_cases(const char *path) {
     memset(&lst, 0, sizeof lst);
     memset(&fist, 0, sizeof fist);
     memset(&eqst, 0, sizeof eqst);
+    memset(&ast, 0, sizeof ast);
+    memset(&dst, 0, sizeof dst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -3912,7 +4424,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -3934,12 +4446,15 @@ static int run_cases(const char *path) {
         bilin = h.entry == NATIVE_BILIN_ENTRY;
         fnd = h.entry == FIND_LO;
         eqs = h.entry == EQ_LO;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs) {
+        attr = h.entry == ATTR_LO;
+        dbf = h.entry == DBFIND_LO;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
+            !dbf) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -3948,6 +4463,8 @@ static int run_cases(const char *path) {
         lst.cases += bilin;
         fist.cases += fnd;
         eqst.cases += eqs;
+        ast.cases += attr;
+        dst.cases += dbf;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -3971,6 +4488,8 @@ static int run_cases(const char *path) {
             lst.unmapped += bilin;
             fist.unmapped += fnd;
             eqst.unmapped += eqs;
+            ast.unmapped += attr;
+            dst.unmapped += dbf;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -3998,6 +4517,12 @@ static int run_cases(const char *path) {
         }
         if (eqs) {
             if (delta == 0u) ++eqst.own; else ++eqst.moved;
+        }
+        if (attr) {
+            if (delta == 0u) ++ast.own; else ++ast.moved;
+        }
+        if (dbf) {
+            if (delta == 0u) ++dst.own; else ++dst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -4066,6 +4591,10 @@ static int run_cases(const char *path) {
             fist.mismatches += fnd;
             eqst.image_differs += eqs;
             eqst.mismatches += eqs;
+            ast.image_differs += attr;
+            ast.mismatches += attr;
+            dst.image_differs += dbf;
+            dst.mismatches += dbf;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -4082,6 +4611,10 @@ static int run_cases(const char *path) {
             rec_find(&h, head, &fist);
         } else if (eqs) {
             rec_eq(&h, head, &eqst);
+        } else if (attr) {
+            rec_attr(&h, head, &ast);
+        } else if (dbf) {
+            rec_dbfind(&h, head, &dst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -4154,11 +4687,24 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 100f28a0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d equal=%d differ=%d\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.raised,
            eqst.handed_back, eqst.own, eqst.moved, eqst.unmapped, eqst.image_differs, eqst.equal, eqst.differ);
+    printf("recorded 0x10d99350: %d cases, %d mismatches, %d compared (%d with the bit), %d handed back to the lifted body, "
+           "%d faulted alike, %d at their own addresses, %d moved, %d not mapped\n", ast.cases, ast.mismatches, ast.compared,
+           ast.hits, ast.handed_back, ast.raised, ast.own, ast.moved, ast.unmapped);
+    printf("RESULT original recorded 10d99350 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d hits=%d\n", ast.cases, ast.mismatches, ast.compared, ast.raised, ast.handed_back,
+           ast.own, ast.moved, ast.unmapped, ast.image_differs, ast.hits);
+    printf("recorded 0x10d9a080: %d cases, %d mismatches, %d compared (%d found), %d handed back to the lifted body, "
+           "%d faulted alike, %d at their own addresses, %d moved, %d not mapped\n", dst.cases, dst.mismatches, dst.compared,
+           dst.hits, dst.handed_back, dst.raised, dst.own, dst.moved, dst.unmapped);
+    printf("RESULT original recorded 10d9a080 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d found=%d\n", dst.cases, dst.mismatches, dst.compared, dst.raised, dst.handed_back,
+           dst.own, dst.moved, dst.unmapped, dst.image_differs, dst.hits);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
                    fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0 &&
-                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0
+                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
+                   ast.mismatches == 0 && ast.unmapped == 0 && dst.mismatches == 0 && dst.unmapped == 0
                ? 0
                : 1;
 }
@@ -4187,6 +4733,10 @@ int main(int argc, char **argv) {
     pairs_stats pst;
     find_stats fist;
     eq_stats eqst;
+    attr_stats ast;
+    dbfind_stats dst;
+    static const uint8_t attr_head[7] = {0x8bu, 0x54u, 0x24u, 0x04u, 0x56u, 0x8bu, 0xf1u}; /* mov edx, [esp+4]; push esi; mov esi, ecx */
+    static const uint8_t dbfind_head[8] = {0x8bu, 0x41u, 0x14u, 0x8bu, 0x49u, 0x10u, 0x56u, 0x57u}; /* mov eax, [ecx+0x14]; mov ecx, [ecx+0x10]; push esi; push edi */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -4228,6 +4778,7 @@ int main(int argc, char **argv) {
     map_fixed(VPUSH_LO, VPUSH_HI, "0x101a2d50");
     map_fixed(SEGS_LO, SEGS_HI, "0x11366550");
     map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
+    map_fixed(ATTR_LO, DBFIND_HI, "0x10d99350 and 0x10d9a080");
     map_fixed(PAIRS_RDATA_A, PAIRS_RDATA_A + 0x1000u, "image page 0x11750000");
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
@@ -4246,6 +4797,8 @@ int main(int argc, char **argv) {
     read_image(f, VPUSH_LO, VPUSH_HI - VPUSH_LO);
     read_image(f, SEGS_LO, SEGS_HI - SEGS_LO);
     read_image(f, BILIN_LO, BILIN_HI - BILIN_LO);
+    read_image(f, ATTR_LO, ATTR_HI - ATTR_LO);
+    read_image(f, DBFIND_LO, DBFIND_HI - DBFIND_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
     fclose(f);
@@ -4278,6 +4831,10 @@ int main(int argc, char **argv) {
     expect_bytes(BILIN_LO, bilin_head, 7u);
     expect_bytes(BILIN_HI - 3u, ret4, 3u);
     expect_bytes(NATIVE_BILIN_ONE, one, 4u);
+    expect_bytes(ATTR_LO, attr_head, 7u);
+    expect_bytes(ATTR_HI - 3u, ret4, 3u);
+    expect_bytes(DBFIND_LO, dbfind_head, 8u);
+    expect_bytes(DBFIND_HI - 3u, ret8, 3u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -4360,6 +4917,14 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         eq_case(it, &eqst);
     }
+    memset(&ast, 0, sizeof ast);
+    for (it = 0; it < iters; ++it) {
+        attr_case(it, &ast);
+    }
+    memset(&dst, 0, sizeof dst);
+    for (it = 0; it < iters; ++it) {
+        dbfind_case(it, &dst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -4413,6 +4978,16 @@ int main(int argc, char **argv) {
            "reached\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.equal, eqst.differ, eqst.kinds[0], eqst.kinds[1],
            eqst.kinds[2], eqst.kinds[3], eqst.kinds[4], eqst.kinds[5], eqst.kinds[6], eqst.kinds[7], eqst.kinds[8],
            eqst.handed_back, eqst.kinds[EK_HUGE], cov_count(g_cov_eq, sizeof g_cov_eq), EQ_NINSN);
+    printf("0x10d99350: %d cases, %d mismatches, %d compared (%d with the bit, %d early; kinds %d/%d/%d/%d/%d/%d/%d/%d), %d handed "
+           "to the lifted body (declined: kind 6 holds the cases that may be), %d faulted alike, single-stepped %d cases: %u of %u "
+           "instructions reached\n", ast.cases, ast.mismatches, ast.compared, ast.hits, ast.early, ast.kinds[0], ast.kinds[1],
+           ast.kinds[2], ast.kinds[3], ast.kinds[4], ast.kinds[5], ast.kinds[6], ast.kinds[7], ast.handed_back, ast.raised,
+           ast.stepped, cov_count(g_cov_attr, sizeof g_cov_attr), ATTR_NINSN);
+    printf("0x10d9a080: %d cases, %d mismatches, %d compared (%d found; kinds %d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d), %d handed to "
+           "the lifted body (declined: kinds 8-10 hold the cases that may be), %d faulted alike, single-stepped %d cases: %u of %u "
+           "instructions reached\n", dst.cases, dst.mismatches, dst.compared, dst.hits, dst.kinds[0], dst.kinds[1], dst.kinds[2],
+           dst.kinds[3], dst.kinds[4], dst.kinds[5], dst.kinds[6], dst.kinds[7], dst.kinds[8], dst.kinds[9], dst.kinds[10],
+           dst.kinds[11], dst.handed_back, dst.raised, dst.stepped, cov_count(g_cov_dbfind, sizeof g_cov_dbfind), DBFIND_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -4434,7 +5009,8 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
-                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0
+                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
+                   ast.mismatches == 0 && dst.mismatches == 0
                ? 0
                : 1;
 }
