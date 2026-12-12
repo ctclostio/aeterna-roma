@@ -1093,6 +1093,66 @@ evidence: `port/lifted_live/milestones.json`.
     75 calls, then the original creates an Adapter where the lifted run
     creates a 2560x1440 texture); TIME TO FIRST FRAME 82 s; the battle
     probe at 185.544 s; the display mode the same before and after.
+- [x] Two lanes (2026-12-12), merged on `lane/t-integ2` from `95069bf`, in
+  the order t-present, t-rungs:
+  - t-present (`dadfcc1`, documentation only): `docs/live_import_policy.md`
+    on the first Present rung of the integrated build (`b99d4d9`,
+    `dadfcc1`). The image asks `nvapi_QueryInterface` for 11 ids, two of
+    them (`0xd7c61344`, `0xd22bdd7e`) only on the unload path `0x10002430`
+    (called from `0x10002bc0`). `0x1146f770` writes a count to
+    `[ebp+0x1624]` that `0x11461670` takes from the display driver through
+    `EnumDisplayDevicesW`, `D3DKMTOpenAdapterFromHdc` and `D3DKMTEscape`;
+    `live.exe`'s gdi32 row answers the last two with `STATUS_UNSUCCESSFUL`
+    ("ERROR: Could Not Get Primary Adapter Handle" in the lane's run), so on
+    the lifted path the count is 1. The rung stays not compared; its
+    remaining differences wait on seven owner questions there (the seventh,
+    new: pass the two D3DKMT calls to the host's gdi32).
+  - t-rungs (`02bfd27`): the gameplay record's `campaign_from_menu` and
+    `next_turn`, recorded from run cfm3 at `d1d0694` (`show_cpu_moves_level
+    0`; archive `20261212-111359-d1d0694d06`; Start Campaign at 84.972 s,
+    the first tick of the new campaign at 336.657 s, FactionTurnEnd at
+    514.001 s, the AI's round time logged at 744.365 s): 17 of 18 rungs.
+    `live_input`'s `F:dblclick` (`340d97a`): a unit card of the Custom
+    Battle set-up adds its unit only on a double click (window class style
+    `0xb` at `0x100e9e0f`; `0x101038d0` turns `0x203` into event 3;
+    `0x1115ddf0` adds the unit). While a script runs, `live.exe` answers the
+    game's `TrackMouseEvent(TME_LEAVE)` for the scripted pointer
+    (`08f6436`), does not give the game the real mouse's messages to its
+    window (`9fb3484`; the first 64 printed, `a92a3ca`), and does not carry
+    out the game's `SW_MINIMIZE` of its own window at `0x113ea28b`
+    (`d1d0694`; no run has exercised it yet); real keys and DirectInput
+    reads still reach the game. `session.py`: `campaign_from_menu`'s map
+    clicks come 900, 950 and 1000 frames after the council line, past the
+    new campaign's camera pan; `custom_battle` double-clicks the roster
+    cards and takes End Battle (1920,1158), not Rematch, on the defeat
+    panel. `custom_battle_from_menu` is not established: its rule ends with
+    the battle script's Complete (`0x102224d8` or `0x10222516`), and the
+    battle-script interface `[battle+0x643ec]` is made only when the battle
+    has a script path (`0x102d85e8`-`0x102d8630`); runs cb_menu6 and
+    cb_menu7 reached the set-up's Ready (`111cc53f`), the conflict phase
+    (`1018583f`) and the concede dialog (`11211180`), cb_menu7 also the
+    filled results screen (`110a47c9` at 202.0 s), with both Complete
+    probes at 0. Changing the rule is the owner's decision.
+  - The integration: `build_live.py` (compile 0.0 s), the step 16 tests
+    (205, OK), `test_session.py` and `test_gameplay_ladder.py` (54, OK, 7
+    skipped), `test_live_import_policy.py` (4, OK), `gameplay_ladder.py
+    --check`, `milestones.py --check` and `gate.py --quick` passed. The
+    first `gate.py --record` (at `edf4909`) failed its run step: t-rungs'
+    `live_main.c` made a new `live.exe` (`549ccb68...`; `lifted.dll`
+    `55be5a55...` unchanged), so VFS, adapter enumeration, device, window
+    and battle were lost, their records being of r-integ's `live.exe`
+    `15a3b55e...`. Made again for this build: the Pydna replay's ticks
+    (`b5ddc45`: run br_windowed, 388 of 388 ticks identical to the
+    original's run `20261201_212129`, the conflict phase at tick 276 on
+    both) and a watched run to the menu in the original's conditions
+    (records `20261212_115002`, file opens from 0.026 s, the game folder
+    unchanged). `gate.py --record` at `b5ddc45` then passed every step (9
+    min 43 s; `eaeae16`; run log `20261212-120212-b5ddc45ec6`): 8 of 9
+    rungs compared, first Present reached and not compared (260 lines
+    against 267; thread 1 the same for 75 calls, then the original creates
+    an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
+    FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
+    background; the display mode the same before and after.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
