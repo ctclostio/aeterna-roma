@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 15,
+  "reached": 16,
   "rungs": 18,
   "rung": [
     {
@@ -877,7 +877,56 @@
       "run": [
         "mode=front_end"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 11056dba, first at 80.169 s, thread 23204 (main)",
+        "REACHED: guest address 111ca43c, first at 82.595 s, thread 23204 (main)",
+        "REACHED: guest address 111c9c6e, first at 85.360 s, thread 23204 (main)",
+        "REACHED: guest address 106bc068, first at 247.906 s, thread 23204 (main)",
+        "REACHED: guest address 106bc09b, first at 247.917 s, thread 23204 (main)",
+        "REACHED: guest address 106c3a5e, first at 333.446 s, thread 23204 (main)",
+        "summary.json: mode front_end"
+      ],
+      "archive": "20261212-100847-f7adfa5cf4",
+      "log_sha256": "db4181206c893f80461ae601c49f33dfbfb0f483e6e19376a08e52d0c425c9ad",
+      "log": "generated/lifted/battle_ticks/cfm1/run.txt",
+      "build": {
+        "live_exe_sha256": "d59467f8e75e5e964a18bf73e8afdd4b7e6a0363e32c4fba45e22515263e2d56",
+        "lifted_dll_sha256": "55be5a551789f579fb81c92a4c0aea56c05694a3be13fb4130baf924d2f8f1ef",
+        "source_commit": "0f89ef258b2b70d64e4aca5ab71fadecca689b80",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [
+          "show_cpu_moves_level 0"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cfm1\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "2700",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cfm1\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,917@3840x2160;290:move:150,917@3840x2160;310:click:220,967@3840x2160;500:click:1916,1075@3840x2160;600:click:1933,1508@3840x2160;on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160",
+          "--stop-after",
+          "106c3d21+20",
+          "--screenshots",
+          "on1+380:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+380.bmp;on1+560:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+560.bmp;on1+640:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+640.bmp;on1+700:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+700.bmp;on1+800:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+800.bmp;on2+150:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+150.bmp;on2+230:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+230.bmp;on2+280:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+280.bmp;on2+330:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+330.bmp;on2+400:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+400.bmp;on2+600:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+600.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cfm1\\shots\\last_frame.bmp",
+          "--native",
+          "1"
+        ]
+      },
+      "recorded": "2026-12-12"
     },
     {
       "id": "next_turn",
