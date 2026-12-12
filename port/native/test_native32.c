@@ -37,6 +37,7 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "native_cases.h"
+#include "steer_blend.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -3876,6 +3877,366 @@ static void rec_bilin(const native_case_head *h, const char *head, bilin_stats *
     }
 }
 
+/* ==== 0x10340da0: a segment from the entry or a return to the next call or the ret (steer_blend.h) ===============
+ * A case starts at the entry or at the return of one of the ten calls and runs the original bytes (jump_guest) until
+ * the next call or the `ret` reaches seg_stop: the virtual calls' slots (+0x50, +0x10 of the object's vtable, +0x2c of
+ * the one at [[+0x18]+0x44]) hold seg_stop, 0x10341c30 and 0x103751a0 are `push seg_stop; ret` stubs, and the return
+ * address ([E] at the entry, [S+0x28] at a return) is seg_stop. The core runs one segment from the same state, under
+ * the case's MXCSR and x87 state (fp_setup, fp_capture: the x87 instructions of G run there). Compared: EAX..EDI, ESP,
+ * CF PF AF ZF SF OF (from the core's fl_kind, as live_native.c sets them), XMM0-7, MXCSR, the x87 state, the target the
+ * core stopped at (the stub's address, or seg_stop for a virtual call and the ret), every byte of the case arena, of the
+ * stack window but the dword seg_stop's pushfd writes below the final ESP, and of the .data pages 0x11bd1000-0x11bd2fff;
+ * a recorded call's blocks likewise. With ST7 in use live_native.c hands back before the core (native_fp_default): such
+ * a case runs the original only. The harness passes no page table, so the core never hands back here (test_native64.c
+ * has its unmapped cases). Kinds of state: the entry's paths A and B (bit 0x10 of [+0x1b0], [+0x18]); at the return of
+ * the second +0x50 call ax - [S+4] of 0x8000, [+0x18] nonzero (C), bits 8 of [+0x139] and [+0x1b0], 0x2000 and 0x40 of
+ * [+0x130], 6 of [+0x1b0], 4 of [+0x138] and the byte [0x11bd1b20] (D, F, G); EAX of a +0x50 call a word in the frame
+ * (S+4, S+8, as 0x1026ce40 returns its argument) or the arena, of 0x103751a0 S+0x1c (its argument) or the arena; equal
+ * differences and lengths (comiss equal), odd floats (NaNs, infinities, denormals, zeros) in the floats read. */
+#define STEER_LO NATIVE_STEER_ENTRY
+#define STEER_HI 0x10341220u     /* one past the `ret` at 0x1034121f */
+#define STEER_CALL_A 0x10341c30u /* 0x10340e08 / 0x10340e57 call 0x10341c30 */
+#define STEER_CALL_G 0x103751a0u /* 0x10340f8c call 0x103751a0 */
+#define STEER_STK 0x100u         /* the stack window: [esp0 - STEER_STK, esp0 + STK_HI) */
+
+typedef struct steer_stats {
+    int cases, mismatches, compared, declined, raised, from[11], ends[4], sites[10], paths[16];
+    int own, moved, unmapped, image_differs; /* recorded calls */
+} steer_stats;
+
+/* steer_blend.h leaves these to the includer (live_native.c: byte thunks). */
+static void native_steer_x87_atan(uint32_t y, uint32_t x, uint32_t out) {
+    __asm {
+        mov eax, y
+        fld dword ptr [eax]
+        mov eax, x
+        fld dword ptr [eax]
+        fpatan
+        mov eax, out
+        fstp dword ptr [eax]
+    }
+}
+
+static void native_steer_x87_fistp(uint32_t src, uint32_t dst) {
+    __asm {
+        mov eax, src
+        fld dword ptr [eax]
+        mov eax, dst
+        fistp dword ptr [eax]
+    }
+}
+
+static int steer_start_index(uint32_t eip) { /* 0 the entry, 1 + k the return of call k; -1 neither */
+    uint32_t k;
+    if (eip == NATIVE_STEER_ENTRY) return 0;
+    for (k = 0u; k < NATIVE_STEER_N_SITES; ++k) {
+        if (native_steer_resume[k] == eip) return (int)k + 1;
+    }
+    return -1;
+}
+
+static uint32_t sub_flags_n(uint32_t a, uint32_t b, uint32_t bits) {
+    const uint32_t m = bits == 32u ? 0xffffffffu : (1u << bits) - 1u;
+    uint32_t r;
+    a &= m;
+    b &= m;
+    r = (a - b) & m;
+    return (a < b ? 1u : 0u) | parity_flag(r) | ((a ^ b ^ r) & 0x10u) | (r == 0u ? 0x40u : 0u) |
+           (((r >> (bits - 1u)) & 1u) << 7) | (((((a ^ b) & (a ^ r)) >> (bits - 1u)) & 1u) << 11);
+}
+
+/* EFLAGS (CF PF AF ZF SF OF) at the core's stop: fl_in when no instruction of the segment set them. */
+static uint32_t steer_eflags(const native_steer_out *o, uint32_t fl_in) {
+    switch (o->fl_kind) {
+    case NATIVE_STEER_FL_KEEP: return fl_in & FLAGS_MASK;
+    case NATIVE_STEER_FL_LOGIC8: return parity_flag(o->fl_a) | ((o->fl_a & 0xffu) == 0u ? 0x40u : 0u) | (o->fl_a & 0x80u);
+    case NATIVE_STEER_FL_LOGIC32: return logic_flags(o->fl_a);
+    case NATIVE_STEER_FL_SUB8: return sub_flags_n(o->fl_a, o->fl_b, 8u);
+    case NATIVE_STEER_FL_SUB16: return sub_flags_n(o->fl_a, o->fl_b, 16u);
+    case NATIVE_STEER_FL_SUB32: return sub_flags(o->fl_a, o->fl_b);
+    case NATIVE_STEER_FL_ADD32: return add_flags(o->fl_a, o->fl_b);
+    default: return ((o->fl_a >> 8) & 0xd5u) | ((o->fl_a & 1u) != 0u ? 0x800u : 0u);
+    }
+}
+
+/* The core as live_native_10340da0 runs it, with the case's FP state on the unit. */
+static __declspec(noinline) int run_native_steer(uint32_t eip, const uint32_t r[8], const uint8_t x[8][16],
+                                                 native_steer_out *o) {
+    int st = -1;
+    __try {
+        fp_setup();
+        st = native_steer_run(NULL, eip, r, x, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+/* Random cases' memory beyond the arena: the stack window and the .data pages. what 0: snapshot, 1: result,
+ * 2: restore the snapshot. */
+static uint8_t g_steer_stk[3][STEER_STK + STK_HI], g_steer_glob[3][0x2000];
+static uint32_t g_steer_esp0;
+
+static void steer_mem(int what) {
+    uint8_t *stk = NATIVE_GP(g_steer_esp0 - STEER_STK), *glob = NATIVE_GP(PAIRS_GLOBALS);
+    if (what == 0) {
+        memcpy(g_snap, g_arena, g_ar_used);
+        memcpy(g_steer_stk[0], stk, sizeof g_steer_stk[0]);
+        memcpy(g_steer_glob[0], glob, sizeof g_steer_glob[0]);
+    } else if (what == 1) {
+        memcpy(g_res, g_arena, g_ar_used);
+        memcpy(g_steer_stk[1], stk, sizeof g_steer_stk[1]);
+        memcpy(g_steer_glob[1], glob, sizeof g_steer_glob[1]);
+    } else {
+        memcpy(g_arena, g_snap, g_ar_used);
+        memcpy(stk, g_steer_stk[0], sizeof g_steer_stk[0]);
+        memcpy(glob, g_steer_glob[0], sizeof g_steer_glob[0]);
+    }
+}
+
+/* The native run's memory against the original's (ref 1) or the snapshot (ref 0); the dword below final_esp (the
+ * stub's push, seg_stop's pushfd) is left out. */
+static int steer_mem_cmp(const char *what, int ref, uint32_t final_esp) {
+    const uint32_t lo = g_steer_esp0 - STEER_STK;
+    uint8_t *stk = NATIVE_GP(lo);
+    uint32_t a;
+    int bad = 0;
+    bad |= cmp_bytes(what, g_ar, ref ? g_res : g_snap, g_arena, g_ar_used);
+    memcpy(g_steer_stk[2], stk, sizeof g_steer_stk[2]);
+    for (a = final_esp - 4u; a < final_esp; ++a) {
+        if (a >= lo && a < lo + sizeof g_steer_stk[2]) g_steer_stk[2][a - lo] = g_steer_stk[ref ? 1 : 0][a - lo];
+    }
+    bad |= cmp_bytes(what, lo, g_steer_stk[ref ? 1 : 0], g_steer_stk[2], sizeof g_steer_stk[2]);
+    bad |= cmp_bytes(what, PAIRS_GLOBALS, g_steer_glob[ref ? 1 : 0], NATIVE_GP(PAIRS_GLOBALS), sizeof g_steer_glob[0]);
+    return bad;
+}
+
+/* The case: memory snapshot taken (random: steer_mem(0); recorded: runs_copy(0)); the start eip, registers r (ESP r[4]),
+ * flags fl, XMM0-7 x as fp_setup loads them; fp_default: native_fp_default would hold. */
+static void steer_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const uint8_t x[8][16], int rec, int fp_default,
+                          const char *head, steer_stats *st) {
+    native_steer_out o;
+    cpu_state so, sn;
+    uint32_t i, want;
+    int ok, nat, bad = 0;
+    ++st->from[steer_start_index(eip)];
+    ok = run_seg(eip, r, fl);
+    save_state(&so);
+    if (rec) {
+        runs_copy(1);
+        runs_copy(2);
+    } else {
+        steer_mem(1);
+        steer_mem(2);
+    }
+    if (!fp_default) {
+        ++st->declined;
+        rep_clear();
+        return;
+    }
+    memset(&o, 0, sizeof o);
+    nat = run_native_steer(eip, r, x, &o);
+    save_state(&sn);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        ++st->raised;
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        rep("  the core declined a start it must run\n");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        ++st->ends[o.end <= 3u ? o.end : 0u];
+        for (i = 0u; i < 16u; ++i) st->paths[i] += (o.path >> i) & 1u;
+        memcpy(sn.r, o.r, sizeof sn.r);
+        sn.fl = steer_eflags(&o, fl);
+        memcpy(sn.xmm, o.xmm, sizeof sn.xmm);
+        if (o.end == NATIVE_STEER_END_CALL) {
+            ++st->sites[o.site];
+            want = !o.direct ? (uint32_t)(uintptr_t)&seg_stop : o.site == 5u ? STEER_CALL_G : STEER_CALL_A;
+            bad |= cmp_u32("the call's target", want, o.eip);
+            bad |= cmp_u32("the return address pushed", native_steer_resume[o.site], native_rd32(o.r[4]));
+        } else if (o.end == NATIVE_STEER_END_RET) {
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+        } else {
+            rep("  the core handed back at 0x%08x with every page mapped\n", o.eip);
+            bad = 1;
+        }
+        for (i = 0u; i < 8u; ++i) {
+            static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+            bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+        }
+        bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+        for (i = 0u; i < 8u; ++i) {
+            bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+        }
+        bad |= cmp_fp(&so, &sn);
+        if (rec) {
+            bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+        } else {
+            bad |= steer_mem_cmp("memory", 1, so.r[4]);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: start 0x%08x, end %u at 0x%08x (site %u), flags kind %u, path 0x%04x; registers in", eip, o.end, o.eip,
+            o.site, o.fl_kind, o.path);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static uint32_t st_nan(void) { /* a NaN of any sign and payload, quiet or signalling */
+    uint32_t m = rnd() & 0x7fffffu;
+    return (rnd() & 0x80000000u) | 0x7f800000u | (m != 0u ? m : 1u);
+}
+
+/* odd 2: NaNs half the time (which operand's payload an SSE instruction keeps) */
+static uint32_t st_f(int odd) {
+    return odd == 2 && rn(2) ? st_nan() : p_float(-4.0f, 4.0f, odd != 0);
+}
+
+static void steer_case(int it, steer_stats *st) {
+    static int filled;
+    uint32_t r[8], fl, kind = rn(13), eip, esp0, S, obj, vt, i, w, fcw, depth;
+    int odd = rn(8) == 0u ? 2 : rn(4) == 0u;
+    char head[512];
+    if (!filled) { /* the pairs at 0x120351f0: whatever index the rounding of G picks */
+        for (i = PAIRS_T_LO; i < PAIRS_T_HI; i += 4u) native_wr32(i, rn(16) == 0u ? st_nan() : st_f(rn(64) == 0u));
+        filled = 1;
+    }
+    ++st->cases;
+    eip = kind < 3u ? NATIVE_STEER_ENTRY : native_steer_resume[kind - 3u];
+    ar_reset();
+    obj = ar_take(NATIVE_STEER_OBJ);
+    vt = ar_take(0x60u);
+    native_wr32(obj, vt);
+    native_wr32(vt + 0x10u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(vt + 0x50u, (uint32_t)(uintptr_t)&seg_stop);
+    if (rn(2) == 0u) {
+        native_wr32(obj + 0x18u, 0u);
+    } else {
+        const uint32_t o18 = ar_take(0x48u), o44 = ar_take(8u), vt44 = ar_take(0x30u);
+        native_wr32(obj + 0x18u, o18);
+        native_wr32(o18 + 0x44u, o44);
+        native_wr32(o44, vt44);
+        native_wr32(vt44 + 0x2cu, (uint32_t)(uintptr_t)&seg_stop);
+    }
+    {
+        static const uint32_t fo[] = {0x20u, 0x50u, 0x58u, 0x98u, 0x9cu, 0xa0u, 0x14cu, 0x168u, 0x16cu, 0x17cu, 0x180u,
+                                      0x184u, 0x1a0u, 0x1a4u, 0x1a8u, 0x1b8u, 0x1bcu, 0x1c4u};
+        for (i = 0u; i < sizeof fo / sizeof fo[0]; ++i) native_wr32(obj + fo[i], st_f(odd));
+    }
+    if (rn(3) == 0u) native_wr32(obj + 0x9cu, 0u);
+    NATIVE_GP(obj + 0x139u)[0] = (uint8_t)(rn(4) == 0u ? rnd() | 8u : rnd() & ~8u);
+    NATIVE_GP(obj + 0x1b0u)[0] = (uint8_t)(rn(3) == 0u ? rnd() & ~0xeu : rnd());
+    NATIVE_GP(0x11bd1b20u)[0] = (uint8_t)(rn(3) == 0u ? 1u + rn(255) : 0u);
+    switch (rn(4)) { /* the choice after B: D, F or G, or as drawn */
+    case 0u: NATIVE_GP(obj + 0x1b0u)[0] |= 8u; break;
+    case 1u:
+        NATIVE_GP(obj + 0x1b0u)[0] &= (uint8_t)~0xeu;
+        NATIVE_GP(0x11bd1b20u)[0] = 0u;
+        native_wr32(obj + 0x130u, native_rd32(obj + 0x130u) & ~0x40u);
+        NATIVE_GP(obj + 0x138u)[0] &= (uint8_t)~4u;
+        break;
+    case 2u:
+        NATIVE_GP(obj + 0x1b0u)[0] &= (uint8_t)~0xeu;
+        NATIVE_GP(0x11bd1b20u)[0] = 1u;
+        break;
+    default: break;
+    }
+    native_wr32(0x11bd16dcu, rnd());
+    for (i = 0u; i < 0xcu; i += 4u) native_wr32(0x11bd193cu + i, st_f(odd));
+
+    esp0 = (g_stack_top - 0x400u - 4u * rn(64)) & ~3u;
+    S = eip == NATIVE_STEER_ENTRY ? esp0 - 0x28u : esp0;
+    stack_pattern();
+    memcpy(NATIVE_GP(esp0 - STEER_STK), g_stk_pat, sizeof g_stk_pat < STEER_STK + STK_HI ? sizeof g_stk_pat : STEER_STK + STK_HI);
+    for (i = 8u; i <= 0x24u; i += 4u) native_wr32(S + i, st_f(odd));
+    native_wr32(S + 4u, rnd());
+    if (rn(3) == 0u) native_wr32(S + 0x14u, 0u);
+    native_wr32(S + 0x28u, (uint32_t)(uintptr_t)&seg_stop); /* the return address ([E] at the entry) */
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = esp0;
+    if (eip == NATIVE_STEER_ENTRY) r[1] = obj; else r[6] = obj;
+    switch (eip) {
+    case 0x10340e68u: /* after the second +0x50: a word, ax - [S+4] */
+    case 0x10340f31u: /* F, D, E: a word, its pair */
+    case 0x10341094u:
+    case 0x10341053u:
+        r[0] = rn(3) == 0u ? ar_take(2u) : rn(2) ? S + 8u : S + 4u;
+        w = rn(4) == 0u ? rnd() & 0xffffu : rn(64);
+        NATIVE_GP(r[0])[0] = (uint8_t)w;
+        NATIVE_GP(r[0])[1] = (uint8_t)(w >> 8);
+        if (eip == 0x10340e68u && rn(8) == 0u && r[0] != S + 4u) { /* ax - [S+4] = 0x8000 */
+            NATIVE_GP(S + 4u)[0] = (uint8_t)(w - 0x8000u);
+            NATIVE_GP(S + 4u)[1] = (uint8_t)((w - 0x8000u) >> 8);
+        }
+        w = (uint32_t)*(const uint16_t *)NATIVE_GP(r[0]);
+        native_wr32(NATIVE_STEER_PAIRS + 8u * w, st_f(odd));
+        native_wr32(NATIVE_STEER_PAIRS + 8u * w + 4u, st_f(odd));
+        break;
+    case 0x103410d9u: /* after +0x2c (C): its block */
+        r[0] = ar_take(0x3cu);
+        for (i = 0x24u; i < 0x3cu; i += 4u) native_wr32(r[0] + i, st_f(odd));
+        if (rn(4) == 0u) {
+            for (i = 0x24u; i < 0x30u; i += 4u) native_wr32(r[0] + i + 0xcu, native_rd32(r[0] + i)); /* d = 0 */
+        }
+        break;
+    case 0x10340f91u: /* after 0x103751a0 (G): its argument S+0x1c, or the arena */
+        r[0] = rn(4) == 0u ? ar_take(0xcu) : S + 0x1cu;
+        for (i = 0u; i < 0xcu; i += 4u) native_wr32(r[0] + i, st_f(odd));
+        if (rn(6) == 0u) { /* no difference: the sum is 0, compared with [S+0x14] */
+            native_wr32(r[0], native_rd32(S + 8u));
+            native_wr32(r[0] + 8u, native_rd32(S + 0x18u));
+        }
+        break;
+    case 0x103411b4u: /* after +0x10: its +0x1d4 */
+        r[0] = ar_take(0x1d8u);
+        if (rn(4) == 0u) native_wr32(S + 0x14u, native_rd32(obj + (rn(2) ? 0x1bcu : 0x168u)));
+        break;
+    default:
+        break;
+    }
+    if (eip == NATIVE_STEER_ENTRY && rn(2)) NATIVE_GP(obj + 0x1b0u)[0] |= 0x10u; /* A, with [+0x18] zero */
+    fl = rnd() & FLAGS_MASK;
+    depth = pick_depth();
+    fcw = rn(4) == 0u ? k_fcw[rn(5)] : k_fcw[0];
+    fp_case_setup((uint16_t)fcw, depth);
+    g_fx_mode = 0u;
+    g_steer_esp0 = esp0;
+    steer_mem(0);
+    sprintf(head, "0x10340da0 iteration %d: start 0x%08x, object 0x%08x ([+0x18] %08x, [+0x1b0] %02x, [+0x139] %02x, "
+                  "[+0x130] %08x, [+0x138] %02x), eax 0x%08x, esp0 0x%08x, fcw %04x, x87 depth %u, mxcsr %04x, flags %03x",
+            it, eip, obj, native_rd32(obj + 0x18u), NATIVE_GP(obj + 0x1b0u)[0], NATIVE_GP(obj + 0x139u)[0],
+            native_rd32(obj + 0x130u), NATIVE_GP(obj + 0x138u)[0], r[0], esp0, fcw, depth, g_mx_in, fl);
+    steer_compare(eip, r, fl, (const uint8_t(*)[16])g_xmm_in, 0, depth < 8u, head, st);
+}
+
+/* A recorded call: the registers g_in (ESP g_esp0), its blocks mapped and snapshot taken by run_cases (the virtual
+ * calls' slots there hold seg_stop). */
+static void rec_steer(const native_case_head *h, const char *head, steer_stats *st) {
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    uint32_t r[8], i, fl = 0u, tw = h->fx[4], top = ((uint32_t)h->fx[3] >> 3) & 7u;
+    const uint32_t fcw = (uint32_t)h->fx[0] | (uint32_t)h->fx[1] << 8;
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(h->entry == NATIVE_STEER_ENTRY ? g_esp0 : g_esp0 + 0x28u, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    steer_compare(h->entry, r, fl, (const uint8_t(*)[16])h->xmm, 1,
+                  (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && ((tw >> ((top + 7u) & 7u)) & 1u) == 0u, head, st);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -3886,6 +4247,7 @@ static int run_cases(const char *path) {
     bilin_stats lst;
     find_stats fist;
     eq_stats eqst;
+    steer_stats sst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -3903,6 +4265,7 @@ static int run_cases(const char *path) {
     memset(&lst, 0, sizeof lst);
     memset(&fist, 0, sizeof fist);
     memset(&eqst, 0, sizeof eqst);
+    memset(&sst, 0, sizeof sst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -3912,7 +4275,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, steer;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -3934,12 +4297,14 @@ static int run_cases(const char *path) {
         bilin = h.entry == NATIVE_BILIN_ENTRY;
         fnd = h.entry == FIND_LO;
         eqs = h.entry == EQ_LO;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs) {
+        steer = steer_start_index(h.entry) >= 0;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs &&
+            !steer) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || steer ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -3948,6 +4313,7 @@ static int run_cases(const char *path) {
         lst.cases += bilin;
         fist.cases += fnd;
         eqst.cases += eqs;
+        sst.cases += steer;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -3971,6 +4337,7 @@ static int run_cases(const char *path) {
             lst.unmapped += bilin;
             fist.unmapped += fnd;
             eqst.unmapped += eqs;
+            sst.unmapped += steer;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -3998,6 +4365,9 @@ static int run_cases(const char *path) {
         }
         if (eqs) {
             if (delta == 0u) ++eqst.own; else ++eqst.moved;
+        }
+        if (steer) {
+            if (delta == 0u) ++sst.own; else ++sst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -4034,7 +4404,7 @@ static int run_cases(const char *path) {
         }
         for (i = 0u; i < h.n_ranges; ++i) { /* a slot the function calls through: this process's stub */
             if ((rg[i]->flags & NATIVE_RANGE_VCALL) && rg[i]->len == 4u) {
-                native_wr32(rg[i]->addr + delta, (uint32_t)(uintptr_t)&pairs_vcall);
+                native_wr32(rg[i]->addr + delta, steer ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&pairs_vcall);
             }
         }
         g_in[4] = 0u;
@@ -4066,6 +4436,8 @@ static int run_cases(const char *path) {
             fist.mismatches += fnd;
             eqst.image_differs += eqs;
             eqst.mismatches += eqs;
+            sst.image_differs += steer;
+            sst.mismatches += steer;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -4082,6 +4454,8 @@ static int run_cases(const char *path) {
             rec_find(&h, head, &fist);
         } else if (eqs) {
             rec_eq(&h, head, &eqst);
+        } else if (steer) {
+            rec_steer(&h, head, &sst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -4154,11 +4528,20 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 100f28a0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d equal=%d differ=%d\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.raised,
            eqst.handed_back, eqst.own, eqst.moved, eqst.unmapped, eqst.image_differs, eqst.equal, eqst.differ);
+    printf("recorded 0x10340da0: %d cases, %d mismatches, %d compared (from the entry %d, from a return %d; ended at a call "
+           "%d, at the ret %d), %d handed back to the lifted body (ST7 in use), %d raised, %d at their own addresses, %d "
+           "moved, %d not mapped\n", sst.cases, sst.mismatches, sst.compared, sst.from[0], sst.cases - sst.unmapped - sst.from[0],
+           sst.ends[NATIVE_STEER_END_CALL], sst.ends[NATIVE_STEER_END_RET], sst.declined, sst.raised, sst.own, sst.moved,
+           sst.unmapped);
+    printf("RESULT original recorded 10340da0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", sst.cases, sst.mismatches, sst.compared, sst.raised,
+           sst.declined, sst.own, sst.moved, sst.unmapped, sst.image_differs, sst.from[0], sst.ends[NATIVE_STEER_END_RET]);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
                    fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0 &&
-                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0
+                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
+                   sst.mismatches == 0 && sst.unmapped == 0
                ? 0
                : 1;
 }
@@ -4187,6 +4570,8 @@ int main(int argc, char **argv) {
     pairs_stats pst;
     find_stats fist;
     eq_stats eqst;
+    steer_stats sst;
+    static const uint8_t steer_head[6] = {0x83u, 0xecu, 0x24u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x24; push esi; mov esi, ecx */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -4232,6 +4617,8 @@ int main(int argc, char **argv) {
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
     map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
+    map_fixed(STEER_LO, STEER_CALL_A + 6u, "0x10340da0 and the stub at 0x10341c30");
+    map_fixed(STEER_CALL_G, STEER_CALL_G + 6u, "the stub at 0x103751a0");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, FIND_LO, FIND_HI - FIND_LO);
@@ -4248,6 +4635,7 @@ int main(int argc, char **argv) {
     read_image(f, BILIN_LO, BILIN_HI - BILIN_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
+    read_image(f, STEER_LO, STEER_HI - STEER_LO);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -4278,12 +4666,16 @@ int main(int argc, char **argv) {
     expect_bytes(BILIN_LO, bilin_head, 7u);
     expect_bytes(BILIN_HI - 3u, ret4, 3u);
     expect_bytes(NATIVE_BILIN_ONE, one, 4u);
+    expect_bytes(STEER_LO, steer_head, 6u);
+    expect_bytes(STEER_HI - 1u, ret1, 1u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
     native_wr32(DEVICE_VT + 0x9cu, (uint32_t)(uintptr_t)&seg_stop);
     put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
     put_stub(FREE_ENTRY, (uint32_t)(uintptr_t)&h_free);
+    put_stub(STEER_CALL_A, (uint32_t)(uintptr_t)&seg_stop);
+    put_stub(STEER_CALL_G, (uint32_t)(uintptr_t)&seg_stop);
     FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
     memcpy(g_table_pristine, NATIVE_GP(TABLE_PAGE), 4096u);
 
@@ -4360,6 +4752,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         eq_case(it, &eqst);
     }
+    memset(&sst, 0, sizeof sst);
+    for (it = 0; it < iters; ++it) {
+        steer_case(it, &sst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -4413,6 +4809,16 @@ int main(int argc, char **argv) {
            "reached\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.equal, eqst.differ, eqst.kinds[0], eqst.kinds[1],
            eqst.kinds[2], eqst.kinds[3], eqst.kinds[4], eqst.kinds[5], eqst.kinds[6], eqst.kinds[7], eqst.kinds[8],
            eqst.handed_back, eqst.kinds[EK_HUGE], cov_count(g_cov_eq, sizeof g_cov_eq), EQ_NINSN);
+    printf("0x10340da0: %d cases, %d mismatches, %d compared (from the entry %d, from the returns of calls 0-9 "
+           "%d/%d/%d/%d/%d/%d/%d/%d/%d/%d; ended at a call %d (calls 0-9 %d/%d/%d/%d/%d/%d/%d/%d/%d/%d), at the ret %d; blocks "
+           "A %d, B %d, 0x8000 %d, C %d, [+0x139] %d, D %d, F %d, G %d, C unit %d, C length %d, G atan %d, G sqrt %d, end set "
+           "%d, end clear %d, clamped %d/%d), %d handed to the lifted body (declined: ST7 in use), %d raised\n", sst.cases,
+           sst.mismatches, sst.compared, sst.from[0], sst.from[1], sst.from[2], sst.from[3], sst.from[4], sst.from[5],
+           sst.from[6], sst.from[7], sst.from[8], sst.from[9], sst.from[10], sst.ends[NATIVE_STEER_END_CALL], sst.sites[0],
+           sst.sites[1], sst.sites[2], sst.sites[3], sst.sites[4], sst.sites[5], sst.sites[6], sst.sites[7], sst.sites[8],
+           sst.sites[9], sst.ends[NATIVE_STEER_END_RET], sst.paths[0], sst.paths[1], sst.paths[2], sst.paths[3],
+           sst.paths[4], sst.paths[5], sst.paths[6], sst.paths[7], sst.paths[8], sst.paths[9], sst.paths[10], sst.paths[11],
+           sst.paths[12], sst.paths[13], sst.paths[14], sst.paths[15], sst.declined, sst.raised);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -4434,7 +4840,8 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
-                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0
+                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
+                   sst.mismatches == 0
                ? 0
                : 1;
 }
