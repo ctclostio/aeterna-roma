@@ -468,7 +468,11 @@ ROUTES: dict[str, Route] = {
                  "units with 25 of the funds left (cb_menu1 frame_on1+770), so no card is added to it"),
             Step("start battle", (f"950:click:1980,1526{CLIENT}",), "the screen's Start Battle (cbx1 frame_on1+700)"),
             Step("battle loading", ("on:Imposter quality",), "frontend_pydna's step"),
-            *CONCEDE,
+            *CONCEDE[:-1],
+            Step("end battle", (f"730:click:1920,1158{CLIENT}",),
+                 "End Battle, the fourth button of a custom battle's Decisive Defeat panel (Save Replay, Load Replay, "
+                 "Rematch, End Battle: cb_menu6 frame_on2+680); CONCEDE's 1920,1106 is Rematch there, and cb_menu6's "
+                 "battle loaded again (frame_on2+800)"),
         ),
         markers=(
             Marker("front end", probe(0x11056DBA)),

@@ -253,9 +253,12 @@ class RouteTests(unittest.TestCase):
                          "the player's two roster cards double-clicked, then CPU 1's portrait")
         pydna = session.events_of(session.ROUTES["frontend_pydna"]).split(";")
         self.assertEqual(events[:3], pydna[:3], "the Battles panel as frontend_pydna opens it")
-        self.assertEqual(events[ons[1]:], ["on:Imposter quality", *(e for s in session.CONCEDE for e in s.events)],
-                         "the battle conceded and ended as in frontend_pydna")
-        self.assertEqual(events[ons[1]:], pydna[pydna.index("on:Imposter quality"):][:len(events) - ons[1]])
+        self.assertEqual(events[ons[1]:-1], ["on:Imposter quality", *(e for s in session.CONCEDE[:-1] for e in s.events)],
+                         "the battle conceded as in frontend_pydna")
+        self.assertEqual(events[ons[1]:-1], pydna[pydna.index("on:Imposter quality"):][:len(events) - ons[1] - 1])
+        self.assertEqual(events[-1], f"730:click:1920,1158{session.CLIENT}",
+                         "End Battle, a custom battle's defeat panel having a Rematch above it")
+        self.assertEqual(session.CONCEDE[-1].events, (f"730:click:1920,1106{session.CLIENT}",))
         args = session.command("s", route)
         for flag, value in (("--mode", "front_end"), ("--stop-after", "102224d8+40")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
