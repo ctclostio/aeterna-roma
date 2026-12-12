@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-12T11:49:58",
+  "written": "2026-12-12T13:23:23",
   "tool": "scripts/lift/battle_ticks.py compare --record",
   "sides": {
     "original": {
@@ -86,42 +86,42 @@
       }
     },
     "lifted": {
-      "dir": "generated\\lifted\\battle_ticks\\br_windowed\\ticks",
+      "dir": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\br_windowed\\ticks",
       "ticks": 388,
       "first": 0,
       "last": 387,
       "desync": false,
       "provenance": {
         "role": "lifted",
-        "written": "2026-12-12T11:49:34",
+        "written": "2026-12-12T13:23:11",
         "processes": [
           {
-            "pid": 12032,
+            "pid": 5884,
             "image": {
-              "path": "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\live\\live.exe",
-              "sha256": "549ccb682c476c9bc93bc90016827f6e21a3bae3c5395b80863b3783b49bce1f",
-              "timestamp": 3529407358,
-              "size": 1474560
+              "path": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\live.exe",
+              "sha256": "14b12cf2f2069183d59fdb3d9c6f7a2f8f3316756b1f13818e589cf902480986",
+              "timestamp": 2162894305,
+              "size": 1476608
             },
             "bits": 64,
             "started": null,
             "layer": "",
             "dll": {
-              "path": "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\live\\lifted.dll",
-              "sha256": "55be5a551789f579fb81c92a4c0aea56c05694a3be13fb4130baf924d2f8f1ef",
-              "timestamp": 1728375288,
-              "size": 1318032384
+              "path": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\lifted.dll",
+              "sha256": "1652599bf778ed065b1911c7c5f7a4f2eed837dcb2575b967b1e1ce0a075abc7",
+              "timestamp": 2354011292,
+              "size": 1318103040
             }
           }
         ],
         "command": [
-          "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\live\\live.exe",
+          "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\live.exe",
           "--image",
-          "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\live\\image.bin",
+          "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\image.bin",
           "--game-dir",
-          "X:\\Sandbox\\aeterna-t-integ2\\Total War Rome II",
+          "X:\\Sandbox\\aeterna-t-integ\\Total War Rome II",
           "--profile",
-          "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\battle_ticks\\br_windowed\\profile",
+          "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\br_windowed\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -129,7 +129,7 @@
           "--max-seconds",
           "1500",
           "--stop-file",
-          "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\battle_ticks\\br_windowed\\stop.request",
+          "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\br_windowed\\stop.request",
           "--native",
           "1"
         ],
@@ -137,12 +137,12 @@
         "native": true,
         "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
         "verdict": "reached tick 387",
-        "foreground": "live.exe's window in the foreground at 22 of 23 looks (every 3 s from the first tick log); in front from 82.7 s, behind from 149.3 s",
+        "foreground": "live.exe's window in the foreground at 22 of 22 looks (every 3 s from the first tick log); in front from 82.7 s",
         "records_vouched": 388
       },
       "unvouched": null,
       "conditions": {
-        "profile": "generated\\lifted\\battle_ticks\\br_windowed\\profile\\The Creative Assembly\\Rome2",
+        "profile": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\br_windowed\\profile\\The Creative Assembly\\Rome2",
         "replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
         "switches": [
           "constant_random_seed true",
