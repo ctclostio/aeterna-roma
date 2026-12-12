@@ -14,8 +14,10 @@ recompiled for x64, not native-width source. That lifted code runs as one x64
 process (`port/lifted_live/live.exe`). With scripted input it boots to the
 front end, starts the Pydna historical battle from the menus, ends it (by
 conceding) at the results screen, returns to the front end and quits by the
-game's own Quit button; a campaign started through `user.script.txt` ends a
-turn, autosaves and loads that save, fights a battle from the campaign map
+game's own Quit button; a campaign started from the menus ends its first
+turn, and the AI's turns run until the turn is the player's again; a
+campaign started through `user.script.txt` ends a turn, autosaves and loads
+that save, fights a battle from the campaign map
 and returns to it, and is saved through the Game Menu and loaded through the
 front end (the "Live gameplay record" row below). Its start-up is compared
 with the original game as far as the "Live x64 run milestones" row says, and
@@ -61,9 +63,9 @@ These are separate completion axes and must not be blended into one percentage:
 | Handwritten type recovery | Layer 86 · Partition 13 · frozen | Frozen by `CLAUDE.md`: no new layers, partitions or `*_ops` models in `port/recovered_types/` unless a request names the function or file, and no hand reconstruction of the CRT, Win32, OpenSSL, libcurl, Lua or FaceFX. What exists: bounded C17 reconstruction in `port/recovered_types/` pins 2,210 functions, 1,250 globals, 90 vtables and 1,747 instruction witnesses against the original image, across eleven sealed partitions, Layers 84-85 of Partition 12 and Layer 86 of Partition 13, which stays open (`3,219` cumulative REA records), with 143 native CTest suites. The last layer, 86, added 51 libcurl handle-duplication, getinfo, recv, cookie-jar, share-option, multi-init, formpost-chain and connection-cache routines with the OpenSSL close thunks and the CRT `fgets`, `fread`, `_strtoi64` and `_ltod3` helpers behind them (6 DLL exports; `0x10f10380..0x116c7fcf`), keeping 0 open direct CALL edges and 1 remaining non-proc CRT tail jump edge (`0x11695e3c`): code `CLAUDE.md` now keeps from hand reconstruction. All of it is test-only with injected effects; the live x64 build does not link it. See [progress.md](progress.md) and `docs/vfs_recovery.md`. |
 | Lifted C differential tests | 5,605,036 / 6,570,415 instructions (85.3%) | Generated tier, counted apart from the handwritten one: 81,280 of 81,280 functions are translated instruction by instruction into C (`scripts/lift/`) and match the original machine code, run natively in a debugged child process, on every comparable deterministic trial (1,279,715 trials, at least 8 per function). The axis counts the instructions those matching trials reach; 67,215 functions are reached in full and the rest are pinned only on the paths taken. Callees are stubbed, so each function is checked in isolation, at raw offsets with no named types. See `docs/lifted_tier.md` and `port/lifted/manifest.json`. |
 | Live x64 run milestones | 8 / 9 rungs (88.9%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point, VFS, adapter enumeration, device, window, menu, battle. Reached by the last run without a comparison yet: first Present. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
-| Live gameplay record | 15 / 18 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over, manual load, battle results; `campaign_load`: BattleCompleted, load, campaign battle, back on the campaign map; `campaign`: campaign world, campaign turn end, save, manual save (9 run logs). Not established: campaign from the menu, next turn, custom battle from the menu. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
+| Live gameplay record | 17 / 18 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over, manual load, battle results, campaign from the menu, next turn; `campaign_load`: BattleCompleted, load, campaign battle, back on the campaign map; `campaign`: campaign world, campaign turn end, save, manual save (10 run logs). Not established: custom battle from the menu. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
-| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond nine admitted stand-ins, all of them on by default (Open work). |
+| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started from the menus ends its first turn and gets through the AI's turns back to the player's; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond nine admitted stand-ins, all of them on by default (Open work). |
 
 Completed work is recorded in [progress.md](progress.md): analysis milestones,
 x64 port milestones, the lifted tier, the live runner, and the type-recovery
@@ -201,7 +203,7 @@ layers.
   run to the menu of the integrated build in the original's conditions
   (`scripts/lift/watch_lifted.py --menu --original-conditions`: a game
   mirror of real folders and hard links, `game_mirror.py`; the window
-  behind; no DPI declaration; an empty profile; records `20261202_043344`,
+  behind; no DPI declaration; an empty profile; records `20261212_115002`,
   `port/lifted_live/verify_rungs.json`), these are the same: VFS
   (`mods.log.txt`, 108 lines, and the first opens of the 36 packs),
   adapters (73 Direct3D lines), device (74), window (1 window as first
@@ -211,7 +213,9 @@ layers.
   lines). First Present is not compared: 260 lifted lines against the
   original's 267, each difference classed in `docs/live_import_policy.md`
   ("Windowed": every constant answer of the shims, with file:line and
-  callers) and awaiting an owner decision. In every rung the lifted guest
+  callers) and awaiting an owner decision: seven questions there since lane
+  t-present, which also counts the 11 ids the image asks `nvapi_QueryInterface`
+  for and the gdi32 row's part in the third difference. In every rung the lifted guest
   has no `-sptest`. The window rung is the same when the lifted window,
   like the original's, does not get the foreground. Lifted run-to-run noise
   (`rung_noise.py`, two runs): none on any rung part; lane p-rungs found two
@@ -338,9 +342,12 @@ layers.
   start-up rung the original's records allow compared, the battle faster, and
   M4's admission gate with a measured pilot. Where it stands: each part of
   that session is reached by a scripted run of its own (the gameplay record,
-  15 of its 18 rungs; the three lane r-play added, a campaign started from
-  the menu, its next turn and a custom battle from the menu, are not
-  established), not yet by one session; M4's gate (`verify_native.py`) and
+  17 of its 18 rungs; a campaign started from the menu and its next turn
+  since lane t-rungs; a custom battle from the menu is not established: the
+  custom battle the route sets up has no battle script, so the battle
+  script's Complete (`0x102224d8` or `0x10222516`) its rule asks for never
+  came in its runs, and the rule is the owner's to change), not yet by one
+  session; M4's gate (`verify_native.py`) and
   its pilot (`0x1156d710`) are done, and eight more stand-ins are admitted,
   all nine on by default; the first
   Present rung waits on owner decisions about its remaining lines

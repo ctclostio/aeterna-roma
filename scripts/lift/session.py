@@ -87,8 +87,10 @@ Campaign); a click on House of Junia, the second faction coin, is the panel's ch
 what the click names at the panel's +0xf0) and its Start Campaign starts the campaign with it (0x111c9c6e, then
 NewCampaignStarted 0x106bc068, WorldCreated 0x106bc09b, FirstTickAfterNewCampaignStarted 0x106c3a5e). On the map the
 steps of lane m-campaign's t4_next_turn: the objective dialog's tick, End Turn, the end-turn warning's tick (0x111b2a4a,
-FactionTurnEnd 0x107b34ba); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
-"***ROUND TIME for AI was"), with the map at the player's next turn.
+FactionTurnEnd 0x107b34ba), each 700 frames later than there, since a campaign started from the menus opens with a
+camera pan that takes no input (cfm1); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
+"***ROUND TIME for AI was"), with the map at the player's next turn. show_cpu_moves_level 0, as campaign_end_turn and
+t4_next_turn have it (the owner's decision of 2026-12-09 for this route).
 """
 from __future__ import annotations
 
@@ -411,12 +413,19 @@ ROUTES: dict[str, Route] = {
                  "frame_on1+600)"),
             Step("start campaign", (f"600:click:1933,1508{CLIENT}",), "the screen's Start Campaign (nc1_explore "
                                                                        "frame_on1+600)"),
-            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
+            Step("objective dialog", ("on:rom_politics_rome_council", f"900:click:1920,1298{CLIENT}"),
                  "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
-                 "rom_politics_rome_council (the step of t4_next_turn, lane m-campaign, campaign start-up mode)"),
-            Step("end turn", (f"250:click:3723,2123{CLIENT}",),
-                 "End Turn at the bottom right (t4_next_turn: the end-turn warning dialog, probe 111b2a4a, followed)"),
-            Step("end-turn warning", (f"300:click:1883,1038{CLIENT}",),
+                 "rom_politics_rome_council (the position of t4_next_turn's step, lane m-campaign). A campaign started "
+                 "from the menus opens with a camera pan, letterboxed and without the map's interface, which a "
+                 "campaign start-up mode run does not have: in cfm1 it was still on at frame_on2+230 (the line at "
+                 "333.4 s, the frame at about 378 s), the dialog and End Turn up at frame_on2+280 (about 388 s) and the "
+                 "dialog still up at the last frame, on2+861 (435.9 s), so t4_next_turn's frames (200, 250, 300) all "
+                 "fell in the pan or before the dialog and were lost. Frames after the line came at 1.5 to 12.6 a "
+                 "second in cfm1; 900 frames are 71 s or more at that rate, past the pan's 55 s at most"),
+            Step("end turn", (f"950:click:3723,2123{CLIENT}",),
+                 "End Turn at the bottom right (cfm1 frame_on2+330; t4_next_turn: the end-turn warning dialog, probe "
+                 "111b2a4a, followed)"),
+            Step("end-turn warning", (f"1000:click:1883,1038{CLIENT}",),
                  "the warning dialog's tick (t2_end_turn, t4_next_turn: FactionTurnEnd followed)"),
         ),
         markers=(
@@ -431,8 +440,9 @@ ROUTES: dict[str, Route] = {
             Marker("AI's round over", probe(0x106C3D21)),
         ),
         limit=2700, stall=900,
-        screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+150,on2+230,on2+280,on2+330,on2+400,on2+600",
-        stop_after="106c3d21+20", last_frame=True),
+        screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+230,on2+280,on2+880,on2+930,on2+980,on2+1030,"
+                    "on2+1200",
+        stop_after="106c3d21+20", last_frame=True, sets=("show_cpu_moves_level=0",)),
     # The set-up screen's positions are those of cbx1's screenshots (this lane; up by frame_on1+400, its map's preview
     # loaded by frame_on1+700); the battle's are frontend_pydna's, counted from the same loading line.
     "custom_battle": Route(
@@ -447,14 +457,22 @@ ROUTES: dict[str, Route] = {
                  "Custom Battle, the Battles panel's entry under Historical Battle: the Custom Battle screen, Armenia "
                  "against CPU 1, Armenia, no units on either side, its Start Battle greyed (cbx1 frame_on1+400, "
                  "frame_on1+700)"),
-            Step("player's army", (f"600:click:1408,1000{CLIENT}", f"660:click:1408,1136{CLIENT}"),
-                 "the first cards of the Unit Roster's Generals and Melee Infantry (cbx1 frame_on1+700)"),
-            Step("computer's army", (f"730:click:2082,732{CLIENT}", f"800:click:1408,1000{CLIENT}",
-                                     f"860:click:1408,1136{CLIENT}"),
-                 "CPU 1's portrait under Defenders, then the same two cards (cbx1 frame_on1+700)"),
+            Step("player's army", (f"600:dblclick:1408,1000{CLIENT}", f"660:dblclick:1408,1136{CLIENT}"),
+                 "the first cards of the Unit Roster's Generals and Melee Infantry (cbx1 frame_on1+700), each double-"
+                 "clicked: a card's callback (vtable 0x11874700) takes a double click to the adding of its unit "
+                 "0x1115ddf0 and a click's down and up to the card's +0x50 and +0x54, which add none (live_input.c); "
+                 "cb_menu1's single clicks added none (frame_on1+700: no units, funds 11700; frame_on1+1000: Start "
+                 "Battle's tooltip asks for units and a commander)"),
+            Step("computer's army", (f"730:click:2082,732{CLIENT}",),
+                 "CPU 1's portrait under Defenders (cbx1 frame_on1+700): its army is then in the Units list, twenty "
+                 "units with 25 of the funds left (cb_menu1 frame_on1+770), so no card is added to it"),
             Step("start battle", (f"950:click:1980,1526{CLIENT}",), "the screen's Start Battle (cbx1 frame_on1+700)"),
             Step("battle loading", ("on:Imposter quality",), "frontend_pydna's step"),
-            *CONCEDE,
+            *CONCEDE[:-1],
+            Step("end battle", (f"730:click:1920,1158{CLIENT}",),
+                 "End Battle, the fourth button of a custom battle's Decisive Defeat panel (Save Replay, Load Replay, "
+                 "Rematch, End Battle: cb_menu6 frame_on2+680); CONCEDE's 1920,1106 is Rematch there, and cb_menu6's "
+                 "battle loaded again (frame_on2+800)"),
         ),
         markers=(
             Marker("front end", probe(0x11056DBA)),
@@ -463,8 +481,8 @@ ROUTES: dict[str, Route] = {
             Marker("battle over", probe(0x102224D8, 0x10222516)),
         ),
         limit=1800, stall=900,
-        screenshots="on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,on2+540,"
-                    "on2+610,on2+680,on2+800",
+        screenshots="on1+300,on1+330,on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,"
+                    "on2+540,on2+610,on2+680,on2+800",
         stop_after="102224d8+40", last_frame=True),
 }
 

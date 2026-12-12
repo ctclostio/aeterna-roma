@@ -61,6 +61,7 @@ static void test_parse(void) {
         {"5:move:1,2@3840", "wants X,Y or X,Y@WxH", "5:move:1,2@3840"},
         {"5:move:1,2@0x2160", "wants X,Y or X,Y@WxH", "5:move:1,2@0x2160"},
         {"5:rclick:1,2@3840x2160x", "wants X,Y or X,Y@WxH", "5:rclick:1,2@3840x2160x"},
+        {"5:dblclick:1", "wants X,Y or X,Y@WxH", "5:dblclick:1"},
         {"0:move:1,1; 5:key:NOPE", "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)", "5:key:NOPE"},
         {"5:key:0x100", "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)", "5:key:0x100"},
         {"5:wheel:0", "wants a turn of -32768 to 32767, not 0", "5:wheel:0"},
@@ -116,6 +117,18 @@ static void test_click(void) {
     CHECK(take(8u, &m) == WM_LBUTTONUP && g_s.x == 1280 && g_s.y == 98);
     CHECK(take(9u, &m) == WM_MOUSEMOVE && m.lParam == (LPARAM)(int32_t)0x0003fffeu); /* -2,3: rounded */
     CHECK(take(10u, &m) == WM_MOUSEMOVE && m.lParam == 0x00080007);
+    /* a double click: what Windows sends a CS_DBLCLKS window, the second down as WM_LBUTTONDBLCLK */
+    reset("10:dblclick:100,50");
+    CHECK(g_s.n == 6u);
+    CHECK(take(10u, &m) == WM_MOUSEMOVE && take(12u, &m) == WM_MOUSEMOVE);
+    CHECK(take(14u, &m) == WM_LBUTTONDOWN && m.wParam == MK_LBUTTON && take(18u, &m) == WM_LBUTTONUP);
+    CHECK(take(21u, &m) == 0u);
+    CHECK(take(22u, &m) == WM_LBUTTONDBLCLK && m.wParam == MK_LBUTTON && m.lParam == 0x00320064 && m.pt.x == 1100);
+    memset(di, 0, sizeof di);
+    inp_di_mouse(&g_s, di, 16u);
+    CHECK(di[12] == 0x80u && inp_vk_down(&g_s, VK_LBUTTON));
+    CHECK(take(25u, &m) == 0u && take(26u, &m) == WM_LBUTTONUP && m.wParam == 0u && !inp_vk_down(&g_s, VK_LBUTTON));
+    CHECK(take(1000u, &m) == 0u);
 }
 
 static void test_mouse(void) {

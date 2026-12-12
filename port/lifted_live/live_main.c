@@ -2013,6 +2013,29 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
  * is pending. The game drains its queue with while (PeekMessageW(NULL, 0, 0, 0, PM_REMOVE)); at 0x112d8e90, at
  * 0x100e8da6 and in each database table loader (0x10cfc580 the first): one pass natively. Given a host MSG instead, that loop emptied the queue and, with a WM_PAINT pending (never
  * validated: nothing is dispatched), spun for ever. */
+/* While a script runs the game's pointer is the script's (GetCursorPos, TrackMouseEvent): a real mouse message for
+ * the game's window, from Windows' pointer moving over it or a real button, is taken off the queue and not given to
+ * the game, whose window procedure would move its pointer there (0x101038d0). cb_menu5 (a92a3ca): with Windows'
+ * pointer resting over the window at (306,430), 64 real WM_MOUSEMOVE came between frame 28 and frame 437, one every
+ * few frames, among the scripted ones, and the Battles panel's Custom Battle click opened nothing. Real DirectInput
+ * reads and keys still reach the game. The first 64 dropped are printed. */
+static volatile LONG g_real_mouse_dropped;
+static int drop_real_mouse(const MSG *m, UINT flags, uint32_t caller) {
+    MSG gone;
+    if (!inp_active(&g_inp) || g_main_hwnd == NULL || m->hwnd != g_main_hwnd
+        || !((m->message >= WM_MOUSEFIRST && m->message <= WM_MOUSELAST) || m->message == WM_MOUSELEAVE)) {
+        return 0;
+    }
+    if ((flags & PM_REMOVE) == 0u) {
+        PeekMessageW(&gone, m->hwnd, m->message, m->message, PM_REMOVE);
+    }
+    if (_InterlockedIncrement(&g_real_mouse_dropped) <= 64) {
+        printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x peeked at %08x: a real one, not given to the game\n",
+               (unsigned long long)g_present_count, m->message, (uint32_t)m->wParam, (uint32_t)m->lParam, caller);
+    }
+    return 1;
+}
+
 SHIM(PeekMessageW) {
     MSG m;
     HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
@@ -2025,8 +2048,10 @@ SHIM(PeekMessageW) {
         write_msg32(a[0], &m);
         return 1u;
     }
-    ok = PeekMessageW(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
-    LAST_ERROR();
+    do {
+        ok = PeekMessageW(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
+        LAST_ERROR();
+    } while (ok && a[0] != 0u && drop_real_mouse(&m, a[4], a[-1]));
     if (ok && a[0] != 0u) {
         write_msg32(a[0], &m);
     }
@@ -3727,7 +3752,27 @@ SHIM(CallWindowProcW) {
     return (uint32_t)def_window_proc32(a[1], a[2], a[3], a[4]);
 }
 
-SHIM(ShowWindow) { (void)c; return (uint32_t)ShowWindow(H32(HWND, a[0]), (int)(int32_t)a[1]); }
+/* Given a deactivation, 0x113ea240 minimizes the game's window (ShowWindow(SW_MINIMIZE) through 0x101153a0 at
+ * 0x113ea28b), and an activation only gives it the focus and brings it to the top (0x10115080: SetFocus,
+ * BringWindowToTop), so the window stays minimized until Windows restores it. While a script runs the runner answers
+ * that the game's window has the foreground (activate_for_script), and a minimized window is not drawn: cfm2 (9fb3484)
+ * was minimized before its first scripted message (client 0x0, all 24941 frames in the background), its screenshots
+ * kept a loading screen from the campaign's start to its end, and after FactionTurnEnd the game's SPEEDY lines stopped
+ * at 1300 ticks with no ROUND TIME in 1200 s (t4_next_turn, never in the background, logged it after 1800 ticks). So
+ * while a script runs, the game's SW_MINIMIZE of its own window is answered without minimizing it. */
+static volatile LONG g_inp_minimize_noted;
+SHIM(ShowWindow) {
+    HWND hwnd = H32(HWND, a[0]);
+    (void)c;
+    if (inp_active(&g_inp) && hwnd == g_main_hwnd && g_main_hwnd != NULL && (int)(int32_t)a[1] == SW_MINIMIZE) {
+        if (_InterlockedExchange(&g_inp_minimize_noted, 1) == 0) {
+            printf("[input] ShowWindow(SW_MINIMIZE) of the game's window, called from %08x, not done: a script runs\n",
+                   a[-1]);
+        }
+        return (uint32_t)IsWindowVisible(hwnd);
+    }
+    return (uint32_t)ShowWindow(hwnd, (int)(int32_t)a[1]);
+}
 SHIM(UpdateWindow) { (void)c; return (uint32_t)UpdateWindow(H32(HWND, a[0])); }
 SHIM(MoveWindow) {
     BOOL ok = MoveWindow(H32(HWND, a[0]), (int)(int32_t)a[1], (int)(int32_t)a[2],
@@ -4221,6 +4266,13 @@ SHIM(SetKeyboardState) {
     BOOL ok = SetKeyboardState((LPBYTE)PTR(a[0]));
     (void)c; LAST_ERROR(); return (uint32_t)ok;
 }
+/* While a script runs the game's pointer is the scripted one, in the client area (GetCursorPos above). The game asks
+ * for TME_LEAVE on its window with every mouse message but WM_MOUSELEAVE (0x10103976-0x101039a2), and Windows, which
+ * tracks its own pointer, posts WM_MOUSELEAVE at once when that one is not over the window: 0x10103b5b then marks the
+ * mouse out of the window (0x119344d5 = 0) and 0x10103a38-0x10103a60 moves it to within 0.05-0.95 of the client area
+ * (0x11745350, 0x11745354), so a scripted hover over the front end's round buttons (x 35 of 3840) is lost. The request
+ * is answered here as Windows answers one for a pointer over the window, without Windows tracking its own. */
+static volatile LONG g_inp_leave_noted, g_inp_leave_outside;
 SHIM(TrackMouseEvent) {
     TRACKMOUSEEVENT tme;
     BOOL ok;
@@ -4230,6 +4282,16 @@ SHIM(TrackMouseEvent) {
     tme.dwFlags = rd32(a[0] + 4u);
     tme.hwndTrack = H32(HWND, rd32(a[0] + 8u));
     tme.dwHoverTime = rd32(a[0] + 12u);
+    if (inp_active(&g_inp) && g_main_hwnd != NULL && tme.hwndTrack == g_main_hwnd && tme.dwFlags == TME_LEAVE) {
+        POINT pt = {0, 0};
+        int over = GetCursorPos(&pt) && WindowFromPoint(pt) == g_main_hwnd;
+        if (_InterlockedExchange(over ? &g_inp_leave_noted : &g_inp_leave_outside, 1) == 0) {
+            printf("[input] TrackMouseEvent(TME_LEAVE) answered for the scripted mouse, not passed to Windows; Windows' "
+                   "pointer at (%ld,%ld) is %s\n", pt.x, pt.y,
+                   over ? "over the game's window" : "not over the game's window (Windows would post WM_MOUSELEAVE)");
+        }
+        return 1u;
+    }
     ok = TrackMouseEvent(&tme);
     LAST_ERROR();
     return (uint32_t)ok;
