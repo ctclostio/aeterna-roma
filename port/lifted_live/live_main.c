@@ -3752,7 +3752,27 @@ SHIM(CallWindowProcW) {
     return (uint32_t)def_window_proc32(a[1], a[2], a[3], a[4]);
 }
 
-SHIM(ShowWindow) { (void)c; return (uint32_t)ShowWindow(H32(HWND, a[0]), (int)(int32_t)a[1]); }
+/* Given a deactivation, 0x113ea240 minimizes the game's window (ShowWindow(SW_MINIMIZE) through 0x101153a0 at
+ * 0x113ea28b), and an activation only gives it the focus and brings it to the top (0x10115080: SetFocus,
+ * BringWindowToTop), so the window stays minimized until Windows restores it. While a script runs the runner answers
+ * that the game's window has the foreground (activate_for_script), and a minimized window is not drawn: cfm2 (9fb3484)
+ * was minimized before its first scripted message (client 0x0, all 24941 frames in the background), its screenshots
+ * kept a loading screen from the campaign's start to its end, and after FactionTurnEnd the game's SPEEDY lines stopped
+ * at 1300 ticks with no ROUND TIME in 1200 s (t4_next_turn, never in the background, logged it after 1800 ticks). So
+ * while a script runs, the game's SW_MINIMIZE of its own window is answered without minimizing it. */
+static volatile LONG g_inp_minimize_noted;
+SHIM(ShowWindow) {
+    HWND hwnd = H32(HWND, a[0]);
+    (void)c;
+    if (inp_active(&g_inp) && hwnd == g_main_hwnd && g_main_hwnd != NULL && (int)(int32_t)a[1] == SW_MINIMIZE) {
+        if (_InterlockedExchange(&g_inp_minimize_noted, 1) == 0) {
+            printf("[input] ShowWindow(SW_MINIMIZE) of the game's window, called from %08x, not done: a script runs\n",
+                   a[-1]);
+        }
+        return (uint32_t)IsWindowVisible(hwnd);
+    }
+    return (uint32_t)ShowWindow(hwnd, (int)(int32_t)a[1]);
+}
 SHIM(UpdateWindow) { (void)c; return (uint32_t)UpdateWindow(H32(HWND, a[0])); }
 SHIM(MoveWindow) {
     BOOL ok = MoveWindow(H32(HWND, a[0]), (int)(int32_t)a[1], (int)(int32_t)a[2],
