@@ -56,7 +56,7 @@
 #define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu) /* 0x11464040's byte 0x120ffa30: in DEVICE_PAGE's 64 KiB block */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 17 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 18 /* live_native.c NATIVE_N: the stand-ins */
 #define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
@@ -85,6 +85,9 @@ static uint32_t g_rays_n, g_rays_h[64], g_rays_mix;
 void live_native_rbind_stats(uint64_t out[5]);
 /* 0x11464040's runs: [0] to the ret, handed back [1] at an update, [2] at a slot; [3] from an update's return; [4] slots walked */
 void live_native_cbind_stats(uint64_t out[5]);
+/* 0x10340da0's segments: ended [0] at the ret, [1] at a call linked back to its return, [2] at a call left to the dispatch
+ * loop, [3] at a linked call that came back elsewhere, [4] handed back at an instruction */
+void live_native_steer_stats(uint64_t out[5]);
 
 #define G32(a) (*(volatile uint32_t *)(uintptr_t)(uint32_t)(a))
 #define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
@@ -99,7 +102,7 @@ typedef struct {
     uint8_t xmm[8][16];
     uint32_t mxcsr;
     uint8_t x87[160]; /* fxsave image with FOP, FIP and FDP cleared */
-    int end;          /* 0 returned to the sentinel, 1 stopped, 2 no code, 4 too many calls */
+    int end;          /* 0 returned to the sentinel, 1 stopped, 2 no code, 4 too many calls, 5 left 0x10340da0 (g_steer_mode 2) */
     call_ev calls[MAX_CALLS];
     int n_calls;
     uint8_t *mem; /* data [DATA_LO, data_hi) then the live stack [final ESP, stack top) */
@@ -270,6 +273,48 @@ static void rays_stub(lift_ctx *c, outcome *o) {
     c->r[LM_ESP] = esp + 0x14u;
 }
 
+/* 0x10340da0 (steer_blend.h; the header needs the includer's x87 functions): its range, the starts of a segment (the
+ * entry, then native_steer_resume: the return addresses of its ten calls) and its two direct callees. */
+#define STEER_ENTRY 0x10340da0u
+#define STEER_HI 0x10341220u       /* one past its `ret` at 0x1034121f */
+#define STEER_TICK 0x10341c30u     /* 0x10340e08, 0x10340e57: call 0x10341c30 (ECX = ESI, no argument, `ret`) */
+#define STEER_TO_WORLD 0x103751a0u /* 0x10340f8c: call 0x103751a0 (thiscall, one argument, `ret 4`) */
+#define STEER_V10 0xffffffd0u      /* random cases: the +0x10 slot's stub (thiscall, `ret`; EAX g_steer_v10) */
+#define STEER_V2C 0xffffffc0u      /* random cases: C's +0x2c slot's stub (thiscall, one argument, `ret 4`; EAX g_steer_v2c) */
+static const uint32_t steer_resume[10] = {0x10340e0du, 0x10340e55u, 0x10340e5cu, 0x10340e68u, 0x103410d9u,
+                                          0x10340f91u, 0x10340f31u, 0x10341094u, 0x10341053u, 0x103411b4u};
+static int g_steer_mode; /* 1: drive stands in for 0x10341c30 and the two slots; 2: a run ends where EIP leaves the function */
+static uint32_t g_steer_v10, g_steer_v2c;
+
+static int steer_start(uint32_t eip) { /* 0 the entry, 1 + k the return of call k, -1 neither */
+    int k;
+    if (eip == STEER_ENTRY) return 0;
+    for (k = 0; k < 10; ++k) {
+        if (steer_resume[k] == eip) return k + 1;
+    }
+    return -1;
+}
+
+/* 0x10341c30 and the slots' stubs: EAX, ECX, EDX and every XMM register change, as a callee's may. */
+static void steer_stub(lift_ctx *c, outcome *o) {
+    uint32_t esp = c->r[LM_ESP], pop = c->eip == STEER_V2C ? 8u : 4u, k, b;
+    call_ev *e = &o->calls[o->n_calls++];
+    e->target = c->eip;
+    e->ret = G32(esp);
+    e->esp = esp;
+    e->a0 = G32(esp + 4u);
+    e->a1 = c->r[LM_ECX];
+    e->eax = c->eip == STEER_V10 ? g_steer_v10 : c->eip == STEER_V2C ? g_steer_v2c : 0x5eed0004u;
+    c->r[LM_EAX] = e->eax;
+    c->r[LM_ECX] = 0x5eed0005u ^ (uint32_t)o->n_calls;
+    c->r[LM_EDX] = 0x5eed0006u ^ (uint32_t)o->n_calls;
+    for (k = 0u; k < 8u; ++k) {
+        for (b = 0u; b < 16u; ++b) c->xmm[k][b] ^= (uint8_t)(0x5bu + 3u * k + b + (uint32_t)o->n_calls);
+    }
+    c->eip = e->ret;
+    c->r[LM_ESP] = esp + pop;
+}
+
 static int drive(lift_ctx *c, outcome *o) {
     int j = setjmp(c->jb);
     ((_JUMP_BUFFER *)c->jb)->Frame = 0u; /* as live_main.c run(): longjmp without unwinding */
@@ -283,6 +328,16 @@ static int drive(lift_ctx *c, outcome *o) {
         }
         if (g_rays_stubs && (c->eip == RAYS_HEIGHT_FN || c->eip == RAYS_DISPLACE_FN)) {
             rays_stub(c, o);
+            continue;
+        }
+        if (g_steer_mode == 2 && (c->eip < STEER_ENTRY || c->eip >= STEER_HI)) {
+            return 5; /* a recorded segment of 0x10340da0 ends at its call */
+        }
+        if (g_steer_mode == 1 && (c->eip == STEER_TICK || c->eip == STEER_V10 || c->eip == STEER_V2C)) {
+            if (o->n_calls == MAX_CALLS) {
+                return 4;
+            }
+            steer_stub(c, o);
             continue;
         }
         if (c->eip == ALLOC_FN || c->eip == FREE_FN || c->eip == VCALL_FN) {
@@ -2407,6 +2462,259 @@ static void make_aabb(start_state *s, int bench) {
              s->esp0, s->mxcsr);
 }
 
+/* ---- 0x10340da0 (steer_blend.h): a stand-in that calls ----------------------------------------------------
+ * From the entry or the return of one of its ten calls to its `ret` (ESP E + 4, S + 0x2c), every call made: 0x10341c30
+ * and the slots +0x10 and C's +0x2c are drive's stubs (steer_stub), the +0x50 slot is a lifted function, 0x1026ce40
+ * (thiscall, `ret 4`; it stores the word [ECX+0x68] at its argument and returns the argument) or 0x103751a0 (thiscall,
+ * `ret 4`: it stores three floats at its argument and returns it), and G's call of 0x103751a0 is the lifted function;
+ * which functions the slots hold in the game the bytes do not say, these are lifted functions of the slots' calling
+ * convention. Each case runs three times from the same state: stand-ins off; on with links off (each call goes back to
+ * drive's loop, which enters the stand-in again at the call's return through the table row); on with links on
+ * (live_link_set as live.exe's link_init: the lifted callees are called from the stand-in's frame and return to it;
+ * 0x10341c30 and the stubs have no record, so those calls go back to drive as before). Both on runs are compared with
+ * the off run. Kinds: 0-9 ordinary (the choice after B forced to D, F or G in turn, or as drawn), 10-12 the +0x50
+ * slot 0x103751a0 (its matrix pointer [+0x10] zero or a block), 13 odd floats (NaNs of any payload half the time; the
+ * pairs at 0x120351f0 hold one NaN in 16), 14 the vtable unmapped (the core hands
+ * back at the first virtual call, the lifted body faults there), 15 [[+0x18]+0x44] unmapped (C: at 0x103410d4), 16
+ * the +0x2c result unmapped (at 0x103410d9), 17 the +0x10 result unmapped (at 0x103411c2), 18 the +0x50 slot
+ * 0x103751a0 with [+0x10] unmapped (a fault inside the callee: with links on, LIVE_JMP_STOP leaves through the
+ * stand-in's frame), 19 an MXCSR or x87 control word off the default, or ST7 in use (the glue declines), 20 the +0x50
+ * slot 0x10340da0 itself, from the return of the second call with A's conditions: with links on the stand-in enters
+ * the stand-in from its own frame, the inner one leaves at its call of 0x10341c30 (no record), so the outer one's
+ * linked call comes back elsewhere and it returns; the inner `ret` pops no argument, so the outer one goes on 4 bytes
+ * off its frame, as the original does. Besides the three runs' state, the links' own count is checked: a linked call
+ * comes back elsewhere in every case of kind 20 and in no other. */
+static uint32_t g_steer_kind; /* make_steer's kind of the case */
+
+static uint32_t st_nan(void) { /* a NaN of any sign and payload, quiet or signalling */
+    uint32_t m = rnd() & 0x7fffffu;
+    return (rnd() & 0x80000000u) | 0x7f800000u | (m != 0u ? m : 1u);
+}
+
+/* odd: kind 13's odd floats, and NaNs half the time (which operand's payload an SSE instruction keeps) */
+static uint32_t st_val(int odd) {
+    return odd && rnd() % 2u ? st_nan() : fr_val(-4.0f, 4.0f, odd);
+}
+
+static void make_steer(start_state *s, int bench) {
+    static const uint32_t obj_floats[] = {0x20u, 0x50u, 0x58u, 0x98u, 0x9cu, 0xa0u, 0x14cu, 0x168u, 0x16cu, 0x17cu, 0x180u,
+                                          0x184u, 0x1a0u, 0x1a4u, 0x1a8u, 0x1b8u, 0x1bcu, 0x1c4u};
+    static const uint32_t csrs[] = {0x1f00u, 0x1e80u, 0x9f80u, 0x3f80u, 0x1fc0u};
+    static const uint16_t fcws[] = {0x027eu, 0x0e7bu, 0x007fu, 0x037fu};
+    static int filled;
+    uint32_t kind = bench ? 0u : rnd() % 21u, start = kind == 20u ? 3u : rnd() % 3u == 0u ? 1u + rnd() % 10u : 0u, eip, S, obj,
+             vt, i, w;
+    int odd = kind == 13u;
+    if (!filled) { /* the pairs at 0x120351f0: whatever index a word or G's rounding picks */
+        for (i = PAIRS_T_LO; i < PAIRS_T_HI; i += 4u) G32(i) = rnd() % 16u == 0u ? st_nan() : fr_val(-2.0f, 2.0f, rnd() % 64u == 0u);
+        filled = 1;
+    }
+    g_steer_kind = kind;
+    eip = start == 0u ? STEER_ENTRY : steer_resume[start - 1u];
+    g_data_hi = DATA_LO;
+    base_state(s, eip, 0u);
+    s->budget = BLEND_BUDGET;
+    S = start == 0u ? s->esp0 - 0x28u : s->esp0;
+    s->final_esp = S + 0x2cu;
+    fill(S - 0x100u, 0x150u, 0);
+    for (i = 8u; i <= 0x24u; i += 4u) G32(S + i) = st_val(odd);
+    if (rnd() % 3u == 0u) G32(S + 0x14u) = 0u;
+    G32(S + 0x28u) = SENTINEL; /* the return address: [E] */
+    obj = galloc(0x1d0u);
+    fill(obj, 0x1d0u, 0);
+    for (i = 0u; i < sizeof obj_floats / sizeof obj_floats[0]; ++i) G32(obj + obj_floats[i]) = st_val(odd);
+    if (rnd() % 3u == 0u) G32(obj + 0x9cu) = 0u;
+    *(uint16_t *)GP(obj + 0x68u) = (uint16_t)(rnd() % 4u == 0u ? rnd() : rnd() % 96u);
+    vt = galloc(0x60u);
+    G32(obj) = kind == 14u ? UNMAPPED : vt;
+    G32(vt + 0x10u) = STEER_V10;
+    G32(vt + 0x50u) = kind >= 10u && kind <= 12u || kind == 18u ? STEER_TO_WORLD : 0x1026ce40u;
+    G32(obj + 0x10u) = kind == 18u ? UNMAPPED : kind == 10u ? 0u : galloc(0x50u); /* the +0x50 slot 0x103751a0's matrix */
+    G32(obj + 0x18cu) = rnd() % 2u ? 0u : galloc(0x50u);                         /* G's call: ECX = ESI + 0x17c, [+0x10] */
+    for (i = 0u; i < 2u; ++i) {
+        const uint32_t m = G32(i == 0u ? obj + 0x10u : obj + 0x18cu);
+        uint32_t q;
+        if (m != 0u && m != UNMAPPED) {
+            for (q = 0u; q < 0x50u; q += 4u) G32(m + q) = st_val(odd);
+        }
+    }
+    if (kind == 15u || kind == 16u || rnd() % 3u == 0u) { /* C */
+        const uint32_t o18 = galloc(0x48u), o44 = galloc(8u), vt44 = galloc(0x30u);
+        G32(obj + 0x18u) = o18;
+        G32(o18 + 0x44u) = kind == 15u ? UNMAPPED : o44;
+        G32(o44) = vt44;
+        G32(vt44 + 0x2cu) = STEER_V2C;
+    } else {
+        G32(obj + 0x18u) = 0u;
+    }
+    g_steer_v2c = kind == 16u ? UNMAPPED : galloc(0x3cu);
+    if (g_steer_v2c != UNMAPPED) {
+        for (i = 0x24u; i < 0x3cu; i += 4u) G32(g_steer_v2c + i) = st_val(odd);
+        if (rnd() % 4u == 0u) {
+            for (i = 0x24u; i < 0x30u; i += 4u) G32(g_steer_v2c + i + 0xcu) = G32(g_steer_v2c + i); /* no difference */
+        }
+    }
+    g_steer_v10 = kind == 17u ? UNMAPPED : galloc(0x1d8u);
+    if (g_steer_v10 != UNMAPPED) G32(g_steer_v10 + 0x1d4u) = rnd();
+    if (rnd() % 4u == 0u) G32(S + 0x14u) = G32(obj + (rnd() % 2u ? 0x1bcu : 0x168u)); /* the clamps' equal case */
+    GP(obj + 0x139u)[0] = (uint8_t)(rnd() % 4u == 0u ? rnd() | 8u : rnd() & ~8u);
+    GP(obj + 0x1b0u)[0] = (uint8_t)(rnd() % 3u == 0u ? rnd() & ~0xeu : rnd());
+    GP(0x11bd1b20u)[0] = (uint8_t)(rnd() % 3u == 0u ? 1u + rnd() % 255u : 0u);
+    switch (kind % 4u) { /* the choice after B: D, F or G, or as drawn */
+    case 0u: GP(obj + 0x1b0u)[0] |= 8u; break;
+    case 1u:
+        GP(obj + 0x1b0u)[0] &= (uint8_t)~0xeu;
+        GP(0x11bd1b20u)[0] = 0u;
+        G32(obj + 0x130u) &= ~0x40u;
+        GP(obj + 0x138u)[0] &= (uint8_t)~4u;
+        break;
+    case 2u:
+        GP(obj + 0x1b0u)[0] &= (uint8_t)~0xeu;
+        GP(0x11bd1b20u)[0] = 1u;
+        break;
+    default: break;
+    }
+    if (start == 0u && rnd() % 2u) GP(obj + 0x1b0u)[0] |= 0x10u; /* A, with [+0x18] zero */
+    if (kind == 20u) {
+        G32(vt + 0x50u) = STEER_ENTRY;
+        G32(obj + 0x18u) = 0u;
+        GP(obj + 0x1b0u)[0] |= 0x10u;
+    }
+    *(uint16_t *)GP(0x11bd16dcu) = (uint16_t)rnd();
+    for (i = 0u; i < 0xcu; i += 4u) G32(0x11bd193cu + i) = st_val(odd);
+    switch (eip) { /* EAX at a return: what the call returned */
+    case 0x10340e68u: case 0x10340f31u: case 0x10341094u: case 0x10341053u: /* +0x50: the word's address */
+        s->r[LM_EAX] = rnd() % 3u == 0u ? galloc(2u) : rnd() % 2u ? S + 8u : S + 4u;
+        w = rnd() % 4u == 0u ? rnd() & 0xffffu : rnd() % 64u;
+        *(uint16_t *)GP(s->r[LM_EAX]) = (uint16_t)w;
+        if (eip == 0x10340e68u && rnd() % 8u == 0u && s->r[LM_EAX] != S + 4u) {
+            *(uint16_t *)GP(S + 4u) = (uint16_t)(w - 0x8000u); /* ax - [S+4] = 0x8000 */
+        }
+        break;
+    case 0x103410d9u: s->r[LM_EAX] = g_steer_v2c; break;
+    case 0x10340f91u: /* 0x103751a0: its argument S+0x1c, or a block */
+        s->r[LM_EAX] = rnd() % 4u == 0u ? galloc(0xcu) : S + 0x1cu;
+        for (i = 0u; i < 0xcu; i += 4u) G32(s->r[LM_EAX] + i) = st_val(odd);
+        if (rnd() % 6u == 0u) {
+            G32(s->r[LM_EAX]) = G32(S + 8u);
+            G32(s->r[LM_EAX] + 8u) = G32(S + 0x18u);
+        }
+        break;
+    case 0x103411b4u: s->r[LM_EAX] = g_steer_v10; break;
+    default: break;
+    }
+    if (start == 0u) s->r[LM_ECX] = obj; else s->r[LM_ESI] = obj;
+    if (kind == 19u) {
+        switch (rnd() % 3u) {
+        case 0u: s->mxcsr = csrs[rnd() % (sizeof csrs / sizeof csrs[0])]; break;
+        case 1u: s->fcw = fcws[rnd() % (sizeof fcws / sizeof fcws[0])]; break;
+        default:
+            s->x87_depth = 8u; /* ST7 in use */
+            for (i = 0u; i < 8u; ++i) s->x87_vals[i] = fbits((float)(i + 1u));
+            break;
+        }
+    } else if (!bench && rnd() % 8u == 0u) {
+        s->mxcsr = 0x1f80u | rnd() % 64u; /* sticky flags: the default */
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, from %08x, object %08x ([+0x18] %08x, [+0x1b0] %02x, [+0x139] %02x, "
+             "[+0x130] %08x, [+0x138] %02x), S %08x, eax %08x, mxcsr %04x, fcw %04x, depth %u", kind, eip, obj,
+             G32(obj + 0x18u), GP(obj + 0x1b0u)[0], GP(obj + 0x139u)[0], G32(obj + 0x130u), GP(obj + 0x138u)[0], S,
+             s->r[LM_EAX], s->mxcsr, s->fcw, s->x87_depth);
+}
+
+/* Links as live.exe's link_init sets them: a record per function of the table, fn NULL for the stand-ins that leave
+ * by lift_leave (live_main.c: those not in g_native_returns); find gives -1 where drive has a stub. */
+static live_link_rec *g_steer_recs;
+static uint32_t g_steer_entered, g_steer_none;
+static volatile long g_steer_zero[2];
+
+static int steer_find(uint32_t eip) {
+    const lift_fn_entry *fe;
+    if (eip == STEER_TICK) {
+        return -1;
+    }
+    fe = find_fn(eip);
+    return fe != NULL ? (int)(fe - g_core->fns) : -1;
+}
+
+static void steer_links(int on) {
+    static const uint32_t leaves[6] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u};
+    if (g_steer_recs == NULL) {
+        uint32_t i, k;
+        g_steer_recs = calloc(g_core->n_fns + 1u, sizeof *g_steer_recs);
+        if (g_steer_recs == NULL) exit(2);
+        for (i = 0u; i < g_core->n_fns; ++i) {
+            g_steer_recs[i].fn = g_core->fns[i].fn;
+            g_steer_recs[i].cov = g_cov;
+            g_steer_recs[i].entered = &g_steer_entered;
+            for (k = 0u; k < 6u; ++k) {
+                if (g_core->fns[i].entry == leaves[k]) g_steer_recs[i].fn = NULL;
+            }
+        }
+        g_steer_recs[g_core->n_fns].cov = g_cov;
+        g_steer_recs[g_core->n_fns].entered = &g_steer_none;
+    }
+    live_link_set(g_steer_recs, g_core->n_fns, steer_find, &g_steer_zero[0], &g_steer_zero[1], 0x10000u, on);
+}
+
+/* sr[0] the on runs' segments with links off, sr[1] with links on (live_native_steer_stats); *linked the calls the
+ * links made (entries of a lifted callee from the stand-in's frame); *faulted the cases that ended at a fault. */
+static int steer_differential(int iterations, int *handed, uint64_t sr[2][5], uint32_t *linked, int *faulted) {
+    static outcome a, b, l;
+    int i, k, bad = 0;
+    *handed = 0;
+    *faulted = 0;
+    *linked = 0u;
+    memset(sr, 0, 2u * 5u * sizeof sr[0][0]);
+    g_steer_mode = 1;
+    for (i = 0; i < iterations; ++i) {
+        start_state s;
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N], s0[5], s1[5];
+        uint32_t e0;
+        int d;
+        make_steer(&s, 0);
+        snapshot();
+        run_case(&s, 0, &a);
+        live_native_counts(n0);
+        live_native_steer_stats(s0);
+        run_case(&s, 1, &b);
+        live_native_counts(n1);
+        live_native_steer_stats(s1);
+        for (k = 0; k < 5; ++k) sr[0][k] += s1[k] - s0[k];
+        *handed += n1[35] != n0[35] || s1[4] != s0[4];
+        d = compare("0x10340da0", i, &a, &b);
+        steer_links(1);
+        e0 = g_steer_entered;
+        live_native_steer_stats(s0);
+        run_case(&s, 1, &l);
+        live_native_steer_stats(s1);
+        steer_links(0);
+        *linked += g_steer_entered - e0;
+        for (k = 0; k < 5; ++k) sr[1][k] += s1[k] - s0[k];
+        d |= compare("0x10340da0 (linked calls)", i, &a, &l);
+        /* The links themselves: a linked call comes back elsewhere only when a slot holds 0x10340da0 (kind 20), and
+         * there at least once (the inner stand-in leaves at its call of 0x10341c30, which has no record). */
+        if (g_steer_kind == 20u ? s1[3] == s0[3] : s1[3] != s0[3]) {
+            if (g_shown++ < 10) {
+                printf("MISMATCH 0x10340da0 (linked calls) case %d: %llu linked calls came back elsewhere (kind %u)\n  case: %s\n",
+                       i, (unsigned long long)(s1[3] - s0[3]), g_steer_kind, g_case_note);
+            }
+            d = 1;
+        }
+        bad += d != 0;
+        *faulted += a.end == 1;
+        if (!a.fallback && a.end != 2) {
+            printf("INVALID 0x10340da0 case %d: with the stand-ins off the lifted body did not run\n", i);
+            ++bad;
+        }
+        if (memcmp(a.mem, g_snap_data, a.mem_len < g_data_hi - DATA_LO ? a.mem_len : g_data_hi - DATA_LO) != 0) {
+            ++g_changed;
+        }
+    }
+    g_steer_mode = 0;
+    return bad;
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -2573,7 +2881,8 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     o->eip = c->eip;
     memcpy(o->flags, &c->cf, 7u);
     memcpy(o->xmm, c->xmm, sizeof o->xmm);
-    final_esp = o->end == 0 ? (k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? c->r[LM_ESP]
+    final_esp = g_steer_mode == 2 ? (o->end == 0 ? (k->h->entry == STEER_ENTRY ? esp0 + 4u : esp0 + 0x2cu) : o->end == 5 ? c->r[LM_ESP] : esp0)
+                : o->end == 0 ? (k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? c->r[LM_ESP]
                                : k->h->entry == NATIVE_BLEND_RESUME     ? esp0 + 0x30u
                                : k->h->entry == NATIVE_FRUSTUM_RESUME ? esp0 + 0x54u
                                : native_tiles_entry(k->h->entry) >= 0 ? esp0 - 4u
@@ -2609,10 +2918,11 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     rec_ref *refs = NULL;
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
     int cases[NATIVE_N] = {0}, bad[NATIVE_N] = {0}, back[NATIVE_N] = {0}, unmapped[NATIVE_N] = {0}, image[NATIVE_N] = {0}, fi;
-    uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u, rays_ran = 0u, sins_ran = 0u, rbind_ran = 0u, cbind_ran = 0u;
+    uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u, rays_ran = 0u, sins_ran = 0u, rbind_ran = 0u, cbind_ran = 0u,
+             steer_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
                                                 "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550", "1033fd90",
-                                                "11464310", "11464040", "11456d10"};
+                                                "11464310", "11464040", "11456d10", "10340da0"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -2648,7 +2958,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
             h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry) &&
             h->entry != SINS_ENTRY && h->entry != NATIVE_RBIND_ENTRY && h->entry != NATIVE_CBIND_ENTRY &&
-            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY) {
+            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0) {
             ++other;
             continue;
         }
@@ -2701,11 +3011,12 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                                   k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY
                               ? 4u
                           : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
-                          : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY                                   ? 0u
+                          : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY || steer_start(k->h->entry) >= 0 ? 0u
                           : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME                       ? 0x14u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = k->h->entry == NATIVE_AABB_ENTRY                                 ? 16
+        fi = steer_start(k->h->entry) >= 0                                    ? 17
+             : k->h->entry == NATIVE_AABB_ENTRY                               ? 16
              : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? 15
              : k->h->entry == NATIVE_RBIND_ENTRY                              ? 14
              : k->h->entry == SINS_ENTRY                                      ? 13
@@ -2764,6 +3075,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             G32(k->h->r[LM_EBP] + 4u) = SENTINEL; /* the return address, above the frame (ray_vertices.h) */
         } else if (k->h->entry == NATIVE_CBIND_RESUME) {
             G32(k->h->r[LM_ESP] + NATIVE_CBIND_BELOW) = SENTINEL; /* the return address (cbuffer_binds.h) */
+        } else if (fi == 17 && k->h->entry != STEER_ENTRY) {
+            G32(k->h->r[LM_ESP] + 0x28u) = SENTINEL; /* the return address, above the frame (steer_blend.h) */
         } else {
             G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
         }
@@ -2779,14 +3092,19 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         } else {
             char name[64];
             uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+            uint64_t s0[5], s1[5];
             g_rays_stubs = fi == 12;
             for (j = 0u; j < 64u; ++j) g_rays_h[j] = fbits((float)j - 32.0f);
             g_rays_mix = 0x0000ffffu;
+            g_steer_mode = fi == 17 ? 2 : 0; /* one segment: to the next call, or the ret */
             run_rec(k, 0, pop, &a);
             live_native_counts(n0);
+            live_native_steer_stats(s0);
             run_rec(k, 1, pop, &b);
             live_native_counts(n1);
             g_rays_stubs = 0;
+            live_native_steer_stats(s1);
+            g_steer_mode = 0;
             sprintf(name, "%08x recorded call %u", k->h->entry, k->h->call);
             bad[fi] += compare(name, (int)i, &a, &b);
             if (fi == 2) {
@@ -2810,6 +3128,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             } else if (fi == 15) {
                 back[fi] += n1[31] != n0[31]; /* declined (an update's calls run in the lifted function either way) */
                 cbind_ran += n1[30] - n0[30];
+            } else if (fi == 17) {
+                back[fi] += n1[35] != n0[35] || s1[4] != s0[4]; /* declined, or handed back at an instruction */
+                steer_ran += n1[34] - n0[34];
             } else {
                 back[fi] += b.fallback;
             }
@@ -2832,6 +3153,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         if (fi == 13) printf(" core_runs=%llu", (unsigned long long)sins_ran);
         if (fi == 14) printf(" core_runs=%llu", (unsigned long long)rbind_ran);
         if (fi == 15) printf(" core_runs=%llu", (unsigned long long)cbind_ran);
+        if (fi == 17) printf(" core_runs=%llu", (unsigned long long)steer_ran);
         printf("\n");
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
@@ -3394,6 +3716,25 @@ int main(int argc, char **argv) {
         live_native_counts(n1);
         printf("0x11456d10: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran "
                "%llu times\n", iterations, bad10, fb10, g_changed, (unsigned long long)(n1[32] - n0[32]));
+        bad += bad10;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N], sr[2][5];
+        uint32_t linked = 0u;
+        int fb10, bad10, faulted;
+        live_native_counts(n0);
+        bad10 = steer_differential(iterations, &fb10, sr, &linked, &faulted);
+        live_native_counts(n1);
+        printf("0x10340da0: %d cases, %d mismatches, %d handed to the lifted body (declined, or handed back at an unmapped "
+               "read), %d wrote memory, %d ended at a fault; the core ran %llu segments (declined %llu): links off, %llu ended "
+               "at the ret, %llu at a call left to the dispatch loop, %llu handed back; links on, %llu at the ret, %llu at a "
+               "call linked back to its return, %llu at a call left to the dispatch loop, %llu at a linked call back "
+               "elsewhere, %llu handed back; %u linked calls\n", iterations, bad10, fb10, g_changed, faulted,
+               (unsigned long long)(n1[34] - n0[34]), (unsigned long long)(n1[35] - n0[35]), (unsigned long long)sr[0][0],
+               (unsigned long long)sr[0][2], (unsigned long long)sr[0][4], (unsigned long long)sr[1][0],
+               (unsigned long long)sr[1][1], (unsigned long long)sr[1][2], (unsigned long long)sr[1][3],
+               (unsigned long long)sr[1][4], linked);
         bad += bad10;
     }
     return bad != 0;

@@ -266,6 +266,86 @@ What makes one function harder than another, in order:
 
 Integer leaves are the easy ones.
 
+### 2.1 A stand-in that calls guest functions: the decision-B pilot (10340da0)
+
+Lane t-pilot-b wrote the wave-3 pilot, so that decision B can be judged on working code. The pieces:
+
+- `live_native_10340da0` in `port/native/live_native.c`;
+- the core, `port/native/steer_blend.h`;
+- native index 17, listed in `NATIVE_RETURNS`.
+
+It is not admitted. How it works:
+
+- **Segments.** The core runs one segment at a time. A segment starts at the entry or at the return address of one
+  of the function's ten calls (`native_steer_resume`). It ends at the next call, at the `ret`, or at an instruction
+  where the core hands back. At a call, the core does what `call` does: it pushes the return address and sets EIP to
+  the target.
+- **The call is a linked call.** The glue calls `live_link_call` for the two direct calls (0x10341c30, 0x103751a0) and
+  `live_link_icall` for the eight virtual ones. Each site has its own cache, as `LIVE_CALL` / `LIVE_ICALL` sites in a
+  hot form do. If the callee's C function returns with EIP at the return address, the glue runs the next segment in
+  the same host frame.
+- **When the call is not linked, the glue returns.** That happens with links off, with a stop or exit pending, with
+  less than `LINK_ROOM` of host stack left, or when the target has no record (an import, or a stand-in that leaves by
+  `lift_leave`). It also returns when the callee came back with EIP somewhere else. The dispatch loop then makes the
+  call. When the guest returns to one of the return addresses, the table row enters the stand-in again there. Either
+  way the guest runs the same instructions in the same order.
+- **The fallback has no link sites.** `atomic_10340da0` is lifted without them (`live_ops.linked` skips `NATIVE`), so
+  that after each call the stand-in, not the fallback, takes over again.
+- **The native frame is safe to drop.** At a call, all guest state is in `lift_ctx` and guest memory. The stand-in's
+  frame holds no lock, allocation or handler.
+  - `LIVE_JMP_STOP` (a fault, or the budget) longjmps to `run()` without unwinding (`Frame = 0`). It drops the
+    stand-in's frame together with the callee's.
+  - Guest SEH and C++ throws are raised by imports, and imports never link. So by the time an unwind starts, the
+    chain of linked calls has already returned to the loop. 0x10340da0 sets up no SEH frame of its own.
+  - Each thread has its own context. The only shared state is the sites' caches, which `live_rt.c` writes one word at
+    a time.
+  - The host-stack check bounds nesting. A stand-in can enter itself through a slot.
+- **Declines and hand-backs.**
+  - The glue declines under a non-default MXCSR or x87 control word, or with ST7 in use.
+  - The core declines, writing nothing, when the frame, the object or a static address is unmapped.
+  - The core checks every other address where the original reads it. If one is unmapped, the core hands back at that
+    instruction, with the original's state there.
+- **What live.exe reports.** `native 10340da0 segments:` gives how each segment ended: at the ret, at a call linked
+  back to its return, at a call left to the dispatch loop, at a linked call that came back elsewhere, or handed back.
+
+Checks, in `check_native.py`:
+
+- **`test_native32.c`.** One segment per case, against the original bytes. The calls are stubs at seg_stop.
+- **`test_native64.c`.** Whole calls, against `atomic_10340da0`. Each case runs three times:
+  - stand-ins off;
+  - on, with links off;
+  - on, with links on (`live_link_set` set up as `link_init` does).
+
+  Some of its kinds:
+  - a fault inside a linked callee, so `LIVE_JMP_STOP` leaves through the stand-in's frame;
+  - the +0x50 slot set to 0x10340da0 itself (a nested stand-in, whose linked call comes back elsewhere);
+  - every unmapped read, to cover the hand-backs;
+  - NaN payloads.
+
+  The callees are lifted functions of the slots' calling convention (0x1026ce40, 0x103751a0). Which functions the
+  slots hold in the game, the bytes do not say.
+
+  It also checks the links' own count. A linked call comes back elsewhere in every case of that nested kind and in
+  no other case.
+- **Mutants: 13 written, 12 killed.**
+  - Core, 8 of 8: a comparison, the 0x8000 case, an `and` mask, a `jbe`, the `fistp`, the pair's halves, an
+    `addss` operand order (NaN payloads), the flags of `add esp`.
+  - Glue, 4 of 5: no flags at the stop, no check of the return, stale XMM after a call, a virtual call cached as a
+    direct one.
+  - The survivor drops the FP-environment check. It is equivalent wherever the harness can compare. The core runs
+    the guest's own SSE and x87 instructions on the host unit, and an unmasked exception that fires crashes the off
+    run as well.
+  - One mutant was equivalent and was replaced: the `xorps` before `sqrtss`. XMM0 is dead, or XMM1's upper lanes
+    are zero, at all three sites.
+
+What the pilot leaves open:
+
+- **The gain.** None is expected (wave 3's table). It is measured only after admission.
+- **The hot ledger row.** Listing the function in `NATIVE` removes the link sites from its hot form, so its row in
+  `live_hot_ledger.tsv` must be regenerated before `verify_native.py` can admit it.
+- **The callees' C++ throws.** No case throws from inside a callee, because the harnesses have no import that
+  throws. The argument above rests on imports never linking.
+
 ## 3. The order, in waves
 
 Waves are grouped by what blocks them, then ordered by payoff. Only waves 0 and 1 need nothing from the owner.

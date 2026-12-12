@@ -27,7 +27,12 @@
  * (live_main.c link_init).
  *
  * 0x11456d10 (frustum_aabb.h) is another stand-in that leaves by returning (live_ops.NATIVE_RETURNS): its one direct
- * caller, the hot 0x1138fce0, calls it as a linked call. It is stand-in 16 of NATIVE_N; 9-15 and 17 have no entry here.
+ * caller, the hot 0x1138fce0, calls it as a linked call. It is stand-in 16 of NATIVE_N.
+ *
+ * 0x10340da0 (steer_blend.h) is stand-in 17 of NATIVE_N. It returns too (live_ops.NATIVE_RETURNS)
+ * and is the pilot of a stand-in that calls: its core runs from the entry or the return of a call to the next call, and
+ * the stand-in makes that call a linked call itself (live_link_call, live_link_icall), going on at the return when the
+ * callee's C function comes back there (docs/m5_hand_order.md, decision B).
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -51,6 +56,7 @@
 #include "ray_vertices.h"
 #include "spatial_insert.h"
 #include "resource_binds.h"
+#include "steer_blend.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -74,10 +80,11 @@ void atomic_1033fd90(lift_ctx *c);
 void atomic_11464310(lift_ctx *c);
 void atomic_11464040(lift_ctx *c);
 void atomic_11456d10(lift_ctx *c);
+void atomic_10340da0(lift_ctx *c);
 
-#define NATIVE_N 17u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+#define NATIVE_N 18u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
                        0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0,
-                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10 */
+                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -110,7 +117,7 @@ int live_native_set(int on) {
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,
-                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u};
+                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] != 0u && entries[k] == entry) {
@@ -130,7 +137,8 @@ int live_native_skip(uint32_t entry) {
  * is its resume point, matrix_inverses.h), 12 (0x113e1550, whose "entries" are its entry and the returns of its two
  * calls, ray_vertices.h), 13 (0x1033fd90, spatial_insert.h: [27] counts its hand-backs at the entry and at its
  * loop's head), 14 (0x11464310, resource_binds.h), 15 (0x11464040, whose "entries" are its entry and the return of
- * its update's method +0x10, cbuffer_binds.h) and 16 (0x11456d10, frustum_aabb.h). live.exe prints them in its
+ * its update's method +0x10, cbuffer_binds.h), 16 (0x11456d10, frustum_aabb.h) and 17 (0x10340da0, whose "entries"
+ * are its entry and the returns of its ten calls, each segment counted, steer_blend.h). live.exe prints them in its
  * report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
@@ -177,6 +185,10 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
  * small (its frame, box, planes and the image's three constants: about 1 KiB with the header), and its calls are many
  * on the main thread: they are sampled as CAP_AABB_FIRST and CAP_AABB_EVERY say, within the per-function budget of
  * the string functions (CAP_STR_BYTES).
+ * 0x10340da0's records (steer_blend.h) are one segment each, from the entry or the return of a
+ * call (each is recorded where it starts, as a call): its frame, the object and the few words the segment reads, about
+ * 1.5 KiB with the header; they are sampled as CAP_STEER_FIRST and CAP_STEER_EVERY say, within the per-function budget
+ * of the string functions (CAP_STR_BYTES).
  * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
@@ -194,6 +206,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_RAYS_EVERY 512u
 #define CAP_AABB_FIRST 256u
 #define CAP_AABB_EVERY 1024u
+#define CAP_STEER_FIRST 256u
+#define CAP_STEER_EVERY 1024u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
 #define CAP_STR_FIRST 256u             /* 0x100ff8f0 and 0x100f28a0: many calls, each small */
 #define CAP_STR_EVERY 4096u
@@ -244,8 +258,8 @@ int live_native_capture_open(const char *path) {
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
  * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080,
  * 11 = 0x11450ea0 (its resume point), 12 = 0x113e1550 (its entry and resume points), 13 = 0x1033fd90, 14 = 0x11464310,
- * 15 = 0x11464040 (its entry and its resume point), 16 = 0x11456d10: calls at the entry, records written, sampled calls
- * not recorded. */
+ * 15 = 0x11464040 (its entry and its resume point), 16 = 0x11456d10, 17 = 0x10340da0 (its segments): calls at the
+ * entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -333,6 +347,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 13u ? CAP_SINS_FIRST
                      : idx == 14u || idx == 15u ? CAP_BINDS_FIRST
                      : idx == 16u ? CAP_AABB_FIRST
+                     : idx == 17u ? CAP_STEER_FIRST
                      : idx == 7u || idx == 8u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -347,6 +362,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 13u ? CAP_SINS_EVERY
                      : idx == 14u || idx == 15u ? CAP_BINDS_EVERY
                      : idx == 16u ? CAP_AABB_EVERY
+                     : idx == 17u ? CAP_STEER_EVERY
                      : idx == 7u || idx == 8u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -426,7 +442,8 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u) || cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
+         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u) ||
+          cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
          (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES) &&
          ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
     if (ok) {
@@ -1017,6 +1034,8 @@ LIFT_THUNK(native_x87_fadd_st0) = {0xdc, 0xc0, 0xc3};  /* fadd st0, st0 */
 LIFT_THUNK(native_x87_fadd_m32) = {0xd8, 0x01, 0xc3};  /* fadd dword [rcx] */
 LIFT_THUNK(native_x87_fistp_m32) = {0xdb, 0x19, 0xc3}; /* fistp dword [rcx] */
 LIFT_THUNK(native_x87_fnstenv) = {0xd9, 0x31, 0xd9, 0x29, 0xc3}; /* fnstenv [rcx]; fldcw [rcx]: the CW fnstenv masked */
+LIFT_THUNK(native_x87_fpatan) = {0xd9, 0xf3, 0xc3};   /* fpatan */
+LIFT_THUNK(native_x87_fstp_m32) = {0xd9, 0x19, 0xc3}; /* fstp dword [rcx] */
 
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
     int32_t r;
@@ -2473,4 +2492,256 @@ void live_native_11456d10(lift_ctx *c) {
     (void)lift_add32(c, esp0 - 0x10u, 0x10u); /* 0x11456ded / dfc / f05 / f12 add esp, 0x10: the flags at the ret */
     c->eip = native_rd32(esp0);               /* ret 4: the frame was found mapped */
     c->r[LM_ESP] = esp0 + 8u;
+}
+
+/* ---- 0x10340da0: a stand-in that calls (steer_blend.h) ---------------------------------------------------------
+ * The core runs one segment of the function: from the entry, or from the return of one of its ten calls, to the next
+ * call, the ret or an instruction it hands back at. The stand-in, entered at any of those starts, runs a segment and,
+ * when it ended at a call (the return address pushed, EIP the target), makes the call a linked call: live_link_call
+ * for the direct calls of 0x10341c30 and 0x103751a0, live_link_icall for the virtual ones, each site with its own
+ * cache of its target, as LIVE_CALL and LIVE_ICALL do in a hot lifted function (port/lifted_live/live_only.h). When the
+ * callee's C function returns with EIP at the call's return address the stand-in runs the next segment from there;
+ * when the call is not linked (links off, a stop or exit pending, too little host stack, a target with no C function
+ * of its own: an import, a stand-in that leaves by lift_leave) or the callee came back with EIP elsewhere (a guest
+ * unwind, a jump elsewhere), it returns, and the dispatch loop goes on at EIP: a later return to one of the function's
+ * returns enters the stand-in again there (the function table's row). So the guest runs the same instructions in the
+ * same order whether a call is linked or not, and the host frames the stand-in holds are only its own and the linked
+ * callees': guest state lives in the context and guest memory at every call, the frame holds no lock, allocation or
+ * handler, and a LIVE_JMP_STOP longjmp (a fault, the budget) out of a linked callee drops it with the rest (run() longjmps
+ * without unwinding: live_main.c). A guest exception or C++ throw is raised by an import (RaiseException and the like),
+ * which never links: the chain of linked calls has returned to the dispatch loop before the import runs, so a guest
+ * unwind never passes through the stand-in's frame. Every thread has its own context, so the stand-in is reentrant (it
+ * keeps nothing but the sites' caches, which live_link_call and live_link_icall update atomically).
+ *
+ * The stand-in declines (atomic_10340da0 runs from where it was entered, to its next call, then the stand-in comes back
+ * at the call's return through the dispatch loop) while the stand-ins are off or this one is skipped, entered anywhere
+ * but a start, under a non-default MXCSR or x87 control word or with ST7 in use (native_fp_default), and when the core
+ * declines (the frame, the object or a static address unmapped). It hands back (atomic_10340da0 from that instruction)
+ * where the core stopped before an unmapped read.
+ *
+ * Capture: at each start, the frame [S-8, S+0x2c), the object [ESI, ESI+0x1c8) (ECX at the entry), the .data words
+ * the function reads (FIXED), the image's three constants (IMAGE), the vtable slots +0x10 and +0x50 and the slot +0x2c
+ * of the object at [[+0x18]+0x44] (VCALL), and what the segment reads through EAX: the word at a +0x50 call's return
+ * and its pair at 0x120351f0, the block a +0x2c call returned, the three floats 0x103751a0 returned (and the pair the
+ * x87 rounding picks: run on copies between fxsave and fxrstor), the dword +0x1d4 of the +0x10 call's return.
+ * Pointers: ESP, ECX or ESI, EAX at a return, the vtable and the chain's pointers in memory. */
+static void native_steer_x87_atan(uint32_t y, uint32_t x, uint32_t out) {
+    LIFT_TX(native_x87_fld_m32)(NATIVE_GP(y));
+    LIFT_TX(native_x87_fld_m32)(NATIVE_GP(x));
+    LIFT_TX(native_x87_fpatan)(NULL);
+    LIFT_TX(native_x87_fstp_m32)(NATIVE_GP(out));
+}
+
+static void native_steer_x87_fistp(uint32_t src, uint32_t dst) {
+    LIFT_TX(native_x87_fld_m32)(NATIVE_GP(src));
+    LIFT_TX(native_x87_fistp_m32)(NATIVE_GP(dst));
+}
+
+static int native_steer_start(uint32_t eip) {
+    uint32_t k;
+    if (eip == NATIVE_STEER_ENTRY) return 1;
+    for (k = 0u; k < NATIVE_STEER_N_SITES; ++k) {
+        if (native_steer_resume[k] == eip) return 1;
+    }
+    return 0;
+}
+
+/* [0] segments that ended at the ret, [1] at a call that was linked and came back to its return (the stand-in went
+ * on), [2] at a call left to the dispatch loop (not linked), [3] linked calls that came back with EIP elsewhere (the
+ * stand-in returned), [4] segments handed back at an instruction (an unmapped read). */
+static volatile __int64 steer_stats[5];
+
+void live_native_steer_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)steer_stats[k];
+    }
+}
+
+static void cap_10340da0(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[17]) - 1u;
+    const uint32_t eip = c->eip, esp = c->r[LM_ESP], eax = c->r[LM_EAX];
+    const uint32_t S = eip == NATIVE_STEER_ENTRY ? esp - 0x28u : esp, obj = eip == NATIVE_STEER_ENTRY ? c->r[LM_ECX] : c->r[LM_ESI];
+    uint32_t vt, p;
+    cap_case k;
+    if (!cap_wanted(17u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, S - 8u, 0x34u, 0u);
+    cap_range(&k, c->pt, obj, NATIVE_STEER_OBJ, 0u);
+    cap_range(&k, c->pt, 0x11bd16dcu, 2u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x11bd193cu, 0xcu, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x11bd1b20u, 1u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, NATIVE_STEER_ANGLE, 4u, NATIVE_RANGE_IMAGE);
+    cap_range(&k, c->pt, NATIVE_STEER_SCALE, 4u, NATIVE_RANGE_IMAGE);
+    cap_range(&k, c->pt, NATIVE_STEER_ONE, 4u, NATIVE_RANGE_IMAGE);
+    if (k.bad) {
+        cap_write(c, 17u, call, &k);
+        return;
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_REG, eip == NATIVE_STEER_ENTRY ? LM_ECX : LM_ESI);
+    vt = native_rd32(obj);
+    if (native_mapped(c->pt, vt + 0x10u, 4u) && native_mapped(c->pt, vt + 0x50u, 4u)) {
+        cap_range(&k, c->pt, vt + 0x10u, 4u, NATIVE_RANGE_VCALL);
+        cap_range(&k, c->pt, vt + 0x50u, 4u, NATIVE_RANGE_VCALL);
+        cap_ptr(&k, NATIVE_PTR_MEM, obj);
+    }
+    p = native_rd32(obj + 0x18u); /* C: [[+0x18]+0x44], its vtable's +0x2c */
+    if (p != 0u && native_mapped(c->pt, p + 0x44u, 4u)) {
+        const uint32_t o44 = native_rd32(p + 0x44u);
+        cap_range(&k, c->pt, p + 0x44u, 4u, 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, obj + 0x18u);
+        if (native_mapped(c->pt, o44, 4u) && native_mapped(c->pt, native_rd32(o44) + 0x2cu, 4u)) {
+            cap_range(&k, c->pt, o44, 4u, 0u);
+            cap_range(&k, c->pt, native_rd32(o44) + 0x2cu, 4u, NATIVE_RANGE_VCALL);
+            cap_ptr(&k, NATIVE_PTR_MEM, p + 0x44u);
+            cap_ptr(&k, NATIVE_PTR_MEM, o44);
+        }
+    }
+    switch (eip) {
+    case 0x10340e68u: /* after +0x50: the word */
+        if (native_mapped(c->pt, eax, 2u)) {
+            cap_range(&k, c->pt, eax, 2u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        }
+        break;
+    case 0x10340f31u: /* after +0x50: the word and its pair */
+    case 0x10341094u:
+    case 0x10341053u:
+        if (native_mapped(c->pt, eax, 2u)) {
+            const uint32_t w = (uint32_t)*(const uint16_t *)NATIVE_GP(eax);
+            cap_range(&k, c->pt, eax, 2u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+            cap_range(&k, c->pt, NATIVE_STEER_PAIRS + 8u * w, 8u, NATIVE_RANGE_FIXED);
+        }
+        break;
+    case 0x103410d9u: /* after +0x2c: the block it returned */
+        if (native_mapped(c->pt, eax + 0x24u, 0x18u)) {
+            cap_range(&k, c->pt, eax + 0x24u, 0x18u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        }
+        break;
+    case 0x10340f91u: /* after 0x103751a0: its three floats, and the pair the rounding picks (0x10340f91..0x10340fef) */
+        if (native_mapped(c->pt, eax, 0xcu)) {
+            __declspec(align(16)) uint8_t fx[512];
+            uint32_t a, b, t, w;
+            int32_t i;
+            __m128 x0, x1;
+            cap_range(&k, c->pt, eax, 0xcu, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+            if (!native_fp_default()) { /* an unmasked exception would trap here: the record goes without the pair */
+                break;
+            }
+            _fxsave64(fx);
+            x1 = _mm_sub_ss(native_steer_ld(eax), native_steer_ld(S + 8u));
+            x0 = _mm_sub_ss(native_steer_ld(eax + 8u), native_steer_ld(S + 0x18u));
+            _mm_store_ss((float *)&a, x1);
+            _mm_store_ss((float *)&b, x0);
+            x1 = _mm_add_ss(_mm_mul_ss(x1, x1), _mm_mul_ss(x0, x0));
+            if (_mm_comigt_ss(x1, native_steer_ld(S + 0x14u))) {
+                LIFT_TX(native_x87_fld_m32)(&a);
+                LIFT_TX(native_x87_fld_m32)(&b);
+                LIFT_TX(native_x87_fpatan)(NULL);
+                LIFT_TX(native_x87_fstp_m32)(&t);
+                _mm_store_ss((float *)&t, _mm_mul_ss(_mm_load_ss((const float *)&t), native_steer_ld(NATIVE_STEER_SCALE)));
+                LIFT_TX(native_x87_fld_m32)(&t);
+                LIFT_TX(native_x87_fistp_m32)(&i);
+                w = (uint32_t)i & 0xffffu;
+                cap_range(&k, c->pt, NATIVE_STEER_PAIRS + 8u * w, 8u, NATIVE_RANGE_FIXED);
+            }
+            _fxrstor64(fx);
+        }
+        break;
+    case 0x103411b4u: /* after +0x10: its +0x1d4 */
+        if (native_mapped(c->pt, eax + 0x1d4u, 4u)) {
+            cap_range(&k, c->pt, eax + 0x1d4u, 4u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        }
+        break;
+    default:
+        break;
+    }
+    cap_write(c, 17u, call, &k);
+}
+
+/* The arithmetic flags at the core's stop (steer_blend.h fl_kind), as the lifted helpers set them. */
+static void native_steer_flags(lift_ctx *c, const native_steer_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_STEER_FL_KEEP:
+        break;
+    case NATIVE_STEER_FL_LOGIC8:
+        (void)lift_logic8(c, o->fl_a);
+        break;
+    case NATIVE_STEER_FL_LOGIC32:
+        (void)lift_logic32(c, o->fl_a);
+        break;
+    case NATIVE_STEER_FL_SUB8:
+        (void)lift_sub8(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_STEER_FL_SUB16:
+        (void)lift_sub16(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_STEER_FL_SUB32:
+        (void)lift_sub32(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_STEER_FL_ADD32:
+        (void)lift_add32(c, o->fl_a, o->fl_b);
+        break;
+    default: /* comiss: bits 15..8 SF:ZF:0:AF:0:PF:1:CF, bit 0 OF */
+        c->cf = (uint8_t)((o->fl_a >> 8) & 1u);
+        c->pf = (uint8_t)((o->fl_a >> 10) & 1u);
+        c->af = (uint8_t)((o->fl_a >> 12) & 1u);
+        c->zf = (uint8_t)((o->fl_a >> 14) & 1u);
+        c->sf = (uint8_t)((o->fl_a >> 15) & 1u);
+        c->of = (uint8_t)(o->fl_a & 1u);
+        break;
+    }
+}
+
+void live_native_10340da0(lift_ctx *c) {
+    static volatile uint32_t sites[NATIVE_STEER_N_SITES];   /* the direct calls' caches (live_link_call) */
+    static volatile uint64_t isites[NATIVE_STEER_N_SITES];  /* the virtual calls' (live_link_icall) */
+    native_steer_out o;
+    if (!native_steer_start(c->eip) || !native_on_k(17u)) {
+        if (cap_file != INVALID_HANDLE_VALUE && native_steer_start(c->eip)) {
+            cap_10340da0(c);
+        }
+        atomic_10340da0(c);
+        return;
+    }
+    for (;;) {
+        if (cap_file != INVALID_HANDLE_VALUE) {
+            cap_10340da0(c);
+        }
+        if (!native_fp_default() || !native_steer_run(c->pt, c->eip, c->r, (const uint8_t(*)[16])c->xmm, &o)) {
+            native_count(35u);
+            atomic_10340da0(c);
+            return;
+        }
+        native_count(34u);
+        memcpy(c->r, o.r, sizeof o.r);
+        memcpy(c->xmm, o.xmm, sizeof o.xmm);
+        native_steer_flags(c, &o);
+        c->eip = o.eip;
+        if (o.end == NATIVE_STEER_END_RET) {
+            _InterlockedIncrement64(&steer_stats[0]);
+            return;
+        }
+        if (o.end == NATIVE_STEER_END_HAND) {
+            _InterlockedIncrement64(&steer_stats[4]);
+            atomic_10340da0(c);
+            return;
+        }
+        if (!(o.direct ? live_link_call(c, &sites[o.site], o.eip) : live_link_icall(c, &isites[o.site]))) {
+            _InterlockedIncrement64(&steer_stats[2]);
+            return; /* the dispatch loop makes the call */
+        }
+        if (c->eip != native_steer_resume[o.site]) {
+            _InterlockedIncrement64(&steer_stats[3]);
+            return; /* the dispatch loop goes on at c->eip */
+        }
+        _InterlockedIncrement64(&steer_stats[1]);
+    }
 }
