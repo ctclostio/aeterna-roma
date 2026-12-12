@@ -18,11 +18,12 @@
  *   slot    for i from 0 while i < count (0x11464080..0x1146417f): a key of 0 ends the walk (0x11464087). b = 0: arg5[i]
  *           = 0 and 0 appended (0x1146409f..0x114640b3). Else, unless arg5[i] = b, the object's version = b+0x24 and the
  *           byte at 0x120ffa30 is 0 (0x114640bf..0x114640d0), b+0x24 = the version (0x114640d2) and, when the byte
- *           [[b+0x14]+0x10] is 0 (0x114640d8), the update: the device getter [[0x120f5ccc]]+0x9c, b's method +0xc,
- *           memmove 0x116bd8d0 of [b+0x2c] bytes from [b+0x28] (when the method's AL is not 0) and b's method +0x10
- *           (0x114640de..0x11464131). Then (0x11464143), while every slot so far matched (the byte flag [E-0xd], set at
- *           0x11464069) b = arg5[i] counts it in arg3; otherwise the flag is cleared, arg5[i] = b and b+0x1c appended
- *           (0x1146415c..0x11464170).
+ *           [[b+0x14]+0x10] is 0 (0x114640d8), the update (0x114640de..0x11464131): the device getter
+ *           [[0x120f5ccc]]+0x9c and b's method +0xc; when the method's AL is 0, `je 0x11464133` (0x11464107) skips the
+ *           rest, else memmove 0x116bd8d0 of [b+0x2c] bytes from [b+0x28], the device getter again and b's method +0x10
+ *           (0x11464131 call edi). Both ways meet at 0x11464133. Then (0x11464143), while every slot so far matched (the
+ *           byte flag [E-0xd], set at 0x11464069) b = arg5[i] counts it in arg3; otherwise the flag is cleared, arg5[i]
+ *           = b and b+0x1c appended (0x1146415c..0x11464170).
  *   result  EAX = EDI (this + 0xc, 0x11464186 / 0x11464191), ECX the last value loaded into it (the entry's, arg5, the
  *           count read at an append or the list's data), EDX = arg3, EBX EBP ESI EDI the entry's; the flags of
  *           `add esp, 0x10` (0x1146418b / 0x11464196) with ESP = E - 0x10
@@ -33,11 +34,14 @@
  * five arguments in [E+4, E+0x18). ESP after the `ret 0x14` is E + 0x18, so all of it is below the final ESP: the
  * stand-in does not write it when it runs to the ret.
  *
- * The core runs from the entry, and from the return of the update's last call (NATIVE_CBIND_RESUME, ESP = E - 0x20),
- * where the walk goes on with b in ESI and i in EBP, and this, EDI, the flag and the arguments in the frame. It never
- * runs an update: it does the slot up to the update's first instruction (b+0x24 written) and hands back there
- * (NATIVE_CBIND_UPDATE), so that the lifted function makes the calls; their last one's return comes back to the
- * stand-in. Before anything it declines (0) a state whose frame [E-0x20, E+0x18), arg2, arg3 or this+4 is unmapped or
+ * The core runs from the entry, and from the return of b's method +0x10 (0x11464131 call edi, NATIVE_CBIND_RESUME,
+ * ESP = E - 0x20), where the walk goes on with b in ESI and i in EBP, and this, EDI, the flag and the arguments in the
+ * frame. It never runs an update: it does the slot up to the update's first instruction (b+0x24 written) and hands back
+ * there (NATIVE_CBIND_UPDATE), so that the lifted function makes the calls: two, or five when method +0xc's AL is not
+ * 0. Only the return of method +0x10 comes back to the stand-in at 0x11464133 (run() dispatches it there). When the AL
+ * is 0, the lifted function reaches 0x11464133 by its own jump (0x11464107) and goes on with the walk itself, without
+ * the stand-in, to the ret or to the return of a later slot's method +0x10, which comes back to the stand-in again.
+ * Before anything it declines (0) a state whose frame [E-0x20, E+0x18), arg2, arg3 or this+4 is unmapped or
  * (the last three) lies over the frame; at the resume point also a first slot whose rest it would hand back. Then it
  * reads and writes guest memory in the original's order, each slot only after it has checked every address that slot
  * reads or writes: mapped, not over the frame, and no write of the slot over a later read of the same slot whose value
@@ -52,7 +56,7 @@
 #define NATIVE_CBIND_ENTRY 0x11464040u
 #define NATIVE_CBIND_TOP 0x11464080u    /* mov eax, [eax+8]: the first instruction of a slot */
 #define NATIVE_CBIND_UPDATE 0x114640deu /* mov eax, [esi]: the update's first instruction, before its calls */
-#define NATIVE_CBIND_RESUME 0x11464133u /* mov ecx, [esp+0x34]: after the update's last call (0x11464131 call edi) */
+#define NATIVE_CBIND_RESUME 0x11464133u /* mov ecx, [esp+0x34]: the return of b's method +0x10 (0x11464131 call edi) */
 #define NATIVE_CBIND_FORCE 0x120ffa30u  /* cmp byte [0x120ffa30], 0 (0x114640c9): a byte of the image's .data */
 #define NATIVE_CBIND_BELOW 0x20u        /* the frame starts at E - 0x20 (sub esp, 0x10 and four pushes) */
 #define NATIVE_CBIND_FRAME 0x38u        /* [E - 0x20, E + 0x18): the frame, the return address and the five arguments */

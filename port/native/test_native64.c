@@ -1691,8 +1691,9 @@ static int case_pages(const rec_ref *k) {
     if (esp < 0x10000u + REC_MARGIN || esp > 0xfffffff0u) return 0;
     add_pages(esp - REC_MARGIN, (uint64_t)esp + 4u);
     qsort(g_pages, g_npages, sizeof *g_pages, u32_order);
-    for (i = 0u; i < g_npages; ++i) { /* the device pages' block (3) is this harness's, committed: 0x120ffa30 (FIXED) is there */
-        if ((n == 0u || g_pages[n - 1u] != g_pages[i]) && g_block_used[g_pages[i] >> 4] != 3u) g_pages[n++] = g_pages[i];
+    for (i = 0u; i < g_npages; ++i) { /* FORCE_PAGE is this harness's, committed, and holds 0x120ffa30 (FIXED): its ranges
+                                         are copied there. Any other page of its block (3) stays, and map_pages refuses it */
+        if ((n == 0u || g_pages[n - 1u] != g_pages[i]) && g_pages[i] != FORCE_PAGE >> 12) g_pages[n++] = g_pages[i];
     }
     g_npages = n;
     return 1;

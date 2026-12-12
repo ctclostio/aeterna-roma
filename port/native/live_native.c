@@ -110,7 +110,7 @@ int live_native_skip(uint32_t entry) {
  * (0x11448aa0, whose "entry" is its resume point, frustum_classify.h), 5 (0x1038a6a0, whose "entries" are its
  * entry and the returns of its three calls, cell_pairs.h), 6 (0x103c0230, terrain_sample.h), 7 (0x100ff8f0),
  * 8 (0x100f28a0), 14 (0x11464310, resource_binds.h) and 15 (0x11464040, whose "entries" are its entry and the return of
- * its update's last call, cbuffer_binds.h); 9-13, 16 and 17 have no stand-in. live.exe prints them in its report. */
+ * its update's method +0x10, cbuffer_binds.h); 9-13, 16 and 17 have no stand-in. live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -1738,9 +1738,10 @@ write:
     cap_binds_free(k);
 }
 
-/* The stand-in runs from the entry, and from the return of the update's last call (NATIVE_CBIND_RESUME), to the
+/* The stand-in runs from the entry, and from the return of the update's method +0x10 (NATIVE_CBIND_RESUME), to the
  * `ret 0x14` or to where it hands the rest back: at an update (NATIVE_CBIND_UPDATE), whose calls the lifted function
- * makes and whose last call returns to this stand-in, or at a slot a check refused (NATIVE_CBIND_TOP). It returns
+ * makes (when method +0xc's AL is 0, the lifted function jumps to 0x11464133 itself and walks on without this
+ * stand-in; else method +0x10's return comes back here), or at a slot a check refused (NATIVE_CBIND_TOP). It returns
  * (live_ops.NATIVE_RETURNS), as does atomic_11464040, to which it hands every call while it is off, a call entered
  * elsewhere (the update's other calls' returns among them), a state the core declines and the rest of a call it handed
  * back. [0] runs to the ret, handed back [1] at an update, [2] at a slot; [3] runs from the resume point; [4] slots
