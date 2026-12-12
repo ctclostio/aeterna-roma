@@ -41,7 +41,10 @@ dry      (a)'s ledger rules over functions that are not stand-ins, as if each we
          that check's form is not the one today's hot row ran, the row's trials are NOT CHECKED unless --trials
          runs them: the hot check of live_verify.py hot (the trials of the hot row, nothing explored) on those
          forms, in this process, its batches in generated/lifted/native_check/dry (no ledger and no live_batches
-         written). Nothing of (b)-(d). Exit 0 when every entry's rows would pass (a).
+         written). The would-be hot row's live form is the one lifted here, so (a)'s comparison of the hot form
+         lifted now with the hot row cannot fail in dry and is not made; instead today's hot row, whose figures the
+         would-be row carries, must be of these tools (its live and checked forms the ones lifted now with
+         live_ops.NATIVE as in the file). Nothing of (b)-(d). Exit 0 when every entry's rows would pass (a).
 measure  an admitted stand-in's speed effect: builds, then with this checkout's lock and the machine to itself
          (every live-run slot) for all of it, N pairs (default 3) of Pydna replay runs (battle_ticks.py run), the
          stand-in as live.exe runs it by default (--native-on for one off by default) and with --native-skip ENTRY
@@ -220,9 +223,11 @@ def lifted_function(entry: int):
 
 def built_lifting(entry: int) -> dict:
     """What this checkout's build compiles for the lifted function: core/functions.tsv's lift_sha256 (the inventory
-    form, which build_live.py links only when the ledger has it) and the hot form lifted now (needs the image). For a
-    function of extra_functions.tsv, which build_live.py lifts on every build, its bytes and its trial form lifted
-    now (what live_verify.py extra verifies) in core/functions.tsv's place."""
+    form, which build_live.py links only when the ledger has it) and the hot form lifted now (needs the image). A
+    function of extra_functions.tsv has no such record: build_live.write_extra lifts it on every build and compiles
+    one form of it, the hot form when it is hot (as a stand-in's fallback is), never its trial form. So its bytes and
+    its trial form lifted now (what live_verify.py extra verified) stand in core/functions.tsv's place; the hot form
+    is the one lifted now for both kinds."""
     import live_verify  # noqa: PLC0415 (imports the lifter)
     from image import function_index  # noqa: PLC0415
     from meta import build_meta  # noqa: PLC0415
@@ -672,6 +677,27 @@ def dry_hot_rows(fns: list) -> tuple[dict[int, dict], list[str]]:
     return driver.rows_by_address(driver.merge_order(results)), problems
 
 
+def dry_problems(rows: dict, would: dict | None, built: dict, today_forms: tuple[str, str]) -> list[str]:
+    """(a) as dry judges one entry. rows: its ledger rows today; would: the hot row live_verify.py hot and ledger would
+    write with the entry a stand-in (None: not checked); built: its built_lifting as a stand-in; today_forms: its
+    (live, checked) forms lifted now as live_ops.NATIVE is in the file. would's live form is the one lifted here, so
+    (a)'s comparison of the hot form lifted now with the hot row cannot fail in dry and is not made. In its place
+    today's hot row, whose figures would carries, must be of these tools: its live and checked forms the ones lifted
+    now."""
+    today = rows["hot"]
+    as_rows = {**rows, "hot": would}
+    # with no row to stand for the hot row as a stand-in, only the other rows are judged here
+    problems = [p for p in ledger_problems(as_rows) if today is None or not p.startswith("no hot ledger row")]
+    problems += lifting_problems({**as_rows, "hot": None}, built)
+    if today is not None and would is None:
+        problems.append("NOT CHECKED: the stand-in's checked form is not the one today's hot row ran (--trials runs it)")
+    for name, now in zip(("live", "checked"), today_forms if today is not None else ()):
+        if today[f"{name}_sha256"] != now:
+            problems.append(f"today's hot row is not of these tools: its {name} form {today[f'{name}_sha256']} is not "
+                            f"the one lifted now, {now} (live_verify.py hot and ledger)")
+    return problems
+
+
 def cmd_dry(args) -> int:
     import live_verify  # noqa: PLC0415 (imports the lifter)
     from image import function_index  # noqa: PLC0415
@@ -680,12 +706,16 @@ def cmd_dry(args) -> int:
     fns = {e: lifted_function(e) for e in entries}
     missing = [e for e, f in fns.items() if f is None]
     fns = {e: f for e, f in fns.items() if f is not None}
+
+    def both_forms(fn) -> tuple[str, str]:
+        meta = build_meta(fn)
+        return tuple(hashlib.sha256(form(meta).code.encode("ascii")).hexdigest()
+                     for form in (live_verify.live_form, live_verify.checked_form))
+    forms_today = {e: both_forms(fn) for e, fn in fns.items()}  # as today's hot rows were made
     forms, built = {}, {}
     with as_stand_ins(fns):
         for e, fn in fns.items():
-            meta = build_meta(fn)
-            forms[e] = tuple(hashlib.sha256(form(meta).code.encode("ascii")).hexdigest()
-                             for form in (live_verify.live_form, live_verify.checked_form))
+            forms[e] = both_forms(fn)
             built[e] = built_lifting(e)
     rows_today = {e: ledger_rows(e) for e in fns}
     other = [fns[e] for e in fns if rows_today[e]["hot"] is not None and rows_today[e]["hot"]["checked_sha256"] != forms[e][1]]
@@ -709,12 +739,7 @@ def cmd_dry(args) -> int:
             how = "today's hot row: its checked form is the stand-in's"
         if would is not None:
             would.update(live_sha256=live, form="exact" if would["checked_sha256"] == live else "no-atomic")
-        # with no row to stand for the hot row as a stand-in, only the other rows are judged here
-        as_rows = {**rows, "hot": would if would is not None or today is None else None}
-        problems = [p for p in ledger_problems(as_rows) if today is None or not p.startswith("no hot ledger row")]
-        problems += lifting_problems(as_rows, built[e])
-        if today is not None and would is None:
-            problems.append("NOT CHECKED: the stand-in's checked form is not the one today's hot row ran (--trials runs it)")
+        problems = dry_problems(rows, would, built[e], forms_today[e])
         if e in ran and ran[e]["lift_sha256"] != checked:
             problems.append(f"the hot check ran {ran[e]['lift_sha256']}, not the checked form lifted here {checked}")
         problems += [p.split(": ", 1)[1] for p in run_problems if p.startswith(f"{hexa(e)}: ")]
@@ -722,15 +747,19 @@ def cmd_dry(args) -> int:
         base = rows["inventory"] or rows.get("extra")
         print(f"{'would pass' if not problems else 'FAILED    '} {hexa(e)} ({source}): "
               + (f"{source} row {base['status']} {base['matched']} of {base['trials']}; " if base else f"no {source} row; ")
-              + (f"hot row today {today['form']} ({today['status']} {today['matched']} of {today['trials']}); " if today else "no hot row; ")
+              + (f"hot row today {today['form']} ({today['status']} {today['matched']} of {today['trials']}"
+                 + (", of these tools); " if forms_today[e] == (today["live_sha256"], today["checked_sha256"]) else "); ")
+                 if today else "no hot row; ")
               + f"as a stand-in: live form {live[:16]}, checked form {checked[:16]}: "
               + ("exact" if live == checked else "not the same")
               + (f"; hot row {would['form']} {would['status']} {would['matched']} of {would['trials']}, from {how}" if would else ""))
         for p in problems:
             print(f"    {p}")
         passed &= not problems
-        record["entries"][hexa(e)] = {"source": source, "rows_today": rows, "built": built[e], "live_sha256": live,
-                                      "checked_sha256": checked, "hot_row_as_stand_in": would, "from": how, "problems": problems}
+        record["entries"][hexa(e)] = {"source": source, "rows_today": rows, "built": built[e],
+                                      "forms_today": dict(zip(("live_sha256", "checked_sha256"), forms_today[e])),
+                                      "live_sha256": live, "checked_sha256": checked, "hot_row_as_stand_in": would,
+                                      "from": how, "problems": problems}
     for p in run_problems:
         if not any(p.startswith(f"{hexa(e)}: ") for e in fns):
             print(f"FAILED   {p}")
