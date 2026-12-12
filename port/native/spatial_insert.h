@@ -2,10 +2,11 @@
  * spatial_insert.h - native C for 0x1033fd90 (battle_spatial_hash_insert_entity_cell_range_1033fd90 in
  * work/binary_contracts/function_contracts_part1.tsv:15645): an object pushed onto the list of each grid cell that the
  * box of its radius around its position covers. Creative Assembly engine code (work/module_map: battle, engine). The
- * battle worker's model tick runs it (port/lifted_live/worker_profile_on.tsv:24: 2.273 ms of self time a model tick);
- * its call sites are 0x10342a6c and four more in 0x10341c30 and 0x1036eeec in 0x1036ed70. The contracts row says
- * fastcall ECX, EDX; the bytes read ECX only (EDX is first written at 0x1033fe17), and its `ret` pops no argument. A
- * leaf (no call).
+ * battle worker's model tick runs it (port/lifted_live/worker_profile_on.tsv:24: 2.273 ms of self time a model tick).
+ * The image has ten direct calls to it (E8 rel32) and no absolute reference: 0x10342a6c, 0x10342ac0, 0x10342b58,
+ * 0x10342ba1 and 0x10342c0a in 0x10341c30, 0x1036eeec in 0x1036ed70, 0x10373b48 in 0x10373510, 0x10373cc9 in
+ * 0x10373c60, 0x10374673 in 0x103745b0 and 0x103746f1 in 0x10374690. The contracts row says fastcall ECX, EDX; the
+ * bytes read ECX only (EDX is first written at 0x1033fe17), and its `ret` pops no argument. A leaf (no call).
  *
  * What the bytes show (each line of the core below cites the instruction it follows):
  *   ECX     the object (EBX from 0x1033fd94): +0x3b a byte (1: the radius grows by the float at 0x11bd17f8, a variable
