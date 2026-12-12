@@ -4221,6 +4221,13 @@ SHIM(SetKeyboardState) {
     BOOL ok = SetKeyboardState((LPBYTE)PTR(a[0]));
     (void)c; LAST_ERROR(); return (uint32_t)ok;
 }
+/* While a script runs the game's pointer is the scripted one, in the client area (GetCursorPos above). The game asks
+ * for TME_LEAVE on its window with every mouse message but WM_MOUSELEAVE (0x10103976-0x101039a2), and Windows, which
+ * tracks its own pointer, posts WM_MOUSELEAVE at once when that one is not over the window: 0x10103b5b then marks the
+ * mouse out of the window (0x119344d5 = 0) and 0x10103a38-0x10103a60 moves it to within 0.05-0.95 of the client area
+ * (0x11745350, 0x11745354), so a scripted hover over the front end's round buttons (x 35 of 3840) is lost. The request
+ * is answered here as Windows answers one for a pointer over the window, without Windows tracking its own. */
+static volatile LONG g_inp_leave_noted, g_inp_leave_outside;
 SHIM(TrackMouseEvent) {
     TRACKMOUSEEVENT tme;
     BOOL ok;
@@ -4230,6 +4237,16 @@ SHIM(TrackMouseEvent) {
     tme.dwFlags = rd32(a[0] + 4u);
     tme.hwndTrack = H32(HWND, rd32(a[0] + 8u));
     tme.dwHoverTime = rd32(a[0] + 12u);
+    if (inp_active(&g_inp) && g_main_hwnd != NULL && tme.hwndTrack == g_main_hwnd && tme.dwFlags == TME_LEAVE) {
+        POINT pt = {0, 0};
+        int over = GetCursorPos(&pt) && WindowFromPoint(pt) == g_main_hwnd;
+        if (_InterlockedExchange(over ? &g_inp_leave_noted : &g_inp_leave_outside, 1) == 0) {
+            printf("[input] TrackMouseEvent(TME_LEAVE) answered for the scripted mouse, not passed to Windows; Windows' "
+                   "pointer at (%ld,%ld) is %s\n", pt.x, pt.y,
+                   over ? "over the game's window" : "not over the game's window (Windows would post WM_MOUSELEAVE)");
+        }
+        return 1u;
+    }
     ok = TrackMouseEvent(&tme);
     LAST_ERROR();
     return (uint32_t)ok;
