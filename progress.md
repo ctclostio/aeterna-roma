@@ -1005,6 +1005,94 @@ evidence: `port/lifted_live/milestones.json`.
     ticks 10.116 against 9.763 a second, Presents 21.12 against 20.65 (two
     frames a tick). The targets are not reached: 10 ticks a second at 30
     frames needs W at most about 25 ms, at 60 frames about 8.
+- [x] Five lanes (2026-12-02/09), merged on `lane/r-integ` with
+  `origin/main`'s `d11d4d4` (`ab78118`), in the order q-frame, r-startup,
+  r-lua, r-campaign, r-play:
+  - q-frame (`40955aa`): `scripts/lift/frame_profile.py` (`da735a3`) splits
+    the main thread's battle frame on the Pydna replay (ticks 280-387) by
+    what it runs and waits for (`port/lifted_live/frame_profile.tsv`): over
+    646 traced frames 80.27 ms (69.26 running), of it `0x1156d710` 17.5 ms,
+    `0x11357e10`'s row jobs the main thread drains 9.5, `run()` 4.7, the
+    parallel fors' joins 6.6. The main thread's cold battle-frame functions
+    go `/O2` (`213e841`): 141 more hot functions, 1,456 in all, every one
+    verified in its `/O2` form (`live_verify.py hot`); fc_B against fc_A_1
+    13.11-13.43 Presents a second against 12.62, the frame 75.5-77.0 ms
+    against 81.0, ticks 10.231-10.251 a second against 10.219 (every window
+    behind another, one exclusive run each; `docs/lifted_tier.md`, "Cutting
+    the main thread's frame"). Linked import calls (`5681f9e`) stayed within
+    the runs' spread and were reverted (`562efe9`).
+  - r-startup (`0ff5233`): `0x100ff8f0` (`ca_string_find`,
+    `port/native/string_find.h`) and `0x100f28a0` (`ca_string_equals`,
+    `port/native/string_equals.h`) as returning stand-ins (`86d93cf`), on by
+    default; the lane's menu run reached TIME TO FIRST FRAME at 97.531 s
+    (one run). Their admission was left to the integrated build (below).
+  - r-lua (`aa0f49f`): the native x64 Lua 5.1 (`third_party/lua-5.1`) bound
+    at 69 of the image's Lua API entries (`port/lifted_live/lua_bind.c`,
+    `lua_bind_gen.h` from `scripts/lift/gen_lua_bind.py`), `live.exe
+    --lua-native 1`, off by default; `--lua-trace PATH` and
+    `scripts/lift/lua_trace.py compare` for the trace of
+    `docs/lua_binding_audit.md` section 12, step 7 (`cc39016`). Not
+    admitted: a whole-library replacement needs an admission rule the owner
+    approves (step 8 there).
+  - r-campaign (`aa38ca8`): `scripts/lift/campaign_identity.py`, the
+    campaign identity check of `docs/gameplay_identity.md` (turn checksums,
+    campaign events, the game's log and the end turn's autosave of runs of
+    `session.py`'s route `campaign_end_turn`); a profile of the campaign end
+    turn with linked calls on, 272.17 s against 272.36 s with `--link 0`
+    (`port/lifted_live/campaign_end_turn_profile_linked.tsv`); in the
+    autosave, the image's LZMA SDK encoder functions and two functions only
+    the encoder calls take 30.5 s of the main thread's processor time, 11.6%
+    of the whole end turn (`docs/lifted_tier.md`, "A campaign end turn";
+    `0a02322`).
+  - r-play (`8a067ac`): probes `111ca43c`, `111c9c6e` and `106c3d21` for a
+    campaign started from the menus and its next turn (`8d09079`), and
+    `111cc53f`, the battle set-up screen's `button_ready`, for a custom
+    battle (`2733972`); the gameplay record's rungs `campaign_from_menu`,
+    `next_turn` and `custom_battle_from_menu` (`d3c5f50`), not established
+    yet (15 of 18 rungs), and `session.py`'s routes `campaign_from_menu` and
+    `custom_battle`.
+  - The repair of 2026-12-09: the first `gate.py --record` of the
+    integration failed. `4090b3a`: a brace the r-startup merge doubled in
+    `test_native64.c` (check_native "lifted"). `db161aa`: the guest's stdout
+    goes out a line at a time, so a runner's `STOP:` line starts its own
+    line (the eh and re-entry steps found no STOP line once the string
+    stand-ins took the main thread into the database load). `bed6ed6`: the
+    1,456 hot functions verified with the nine stand-ins' `live_ops.py`.
+    `b915201`: `verify_native.py replay` then `admit` on the integrated
+    build, 9 admitted (`port/native/admitted.json`; 388 of 388 ticks
+    identical off and on; 0 mismatches on both harnesses). `67e0e06`: the
+    Pydna replay's ticks 0-387 compared again with the original's run
+    `20261201_212129`, 388 identical. `9459adf`: `watch_game.py` looks for
+    the awaited program every 0.02 s at first, so the lifted run's first
+    file opens (the VFS's first pass) are recorded. `38d37ca`: `gate.py
+    --record` at `9459adf` passed, 8 of 9 rungs compared, TIME TO FIRST
+    FRAME 80 s, the battle probe at 179.058 s.
+  - `port/native/measured.json` (`1c9c4d7`): `verify_native.py measure` on
+    the integrated build, three on/off pairs of the Pydna replay each, the
+    machine to itself, every window behind another at every look (frame
+    rates not a timing figure): seven stand-ins measured again, all on by
+    default. Means, on against off: `0x1156a650` battle load 53.9 s against
+    76.9 s, last tick 148.7 s against 174.9 s; `0x1018ce70` load 55.1 s
+    against 65.8 s, last tick 153.3 s against 163.5 s; `0x103c0230` load
+    53.3 s against 56.9 s; `0x11357e10` ticks 280-387 10.217 against 9.996 a
+    second, frames 22.24 against 17.93; `0x1156d710` frames 22.35 against
+    15.81, ticks 10.224 against 10.241; `0x100f28a0` last tick 146.7 s
+    against 151.1 s; `0x1038a6a0` within 0.6 s and 0.02 ticks a second.
+    `0x11448aa0`'s block is still the 2026-12-02 measurement of another
+    build (NOT CHECKED in `verify_native.py check`), and `0x100ff8f0` has
+    none: its measurement failed the window rule (one on run in front);
+    both are for the next integration. `docs/m5_hand_order.md` (`3186553`)
+    orders the hand-written functions still to come by measured payoff, in
+    waves.
+  - The integration of 2026-12-12: `origin/main` was still `d11d4d4`
+    (nothing to merge); `build_live.py` (compile 0.0 s, 1,456 hot), the
+    step 16 tests (205, OK) and `gate.py --quick` passed; `gate.py --record`
+    at `1c9c4d7` passed every step (12 min 41 s with the waits for slots;
+    `e42586a`; run log `20261212-095740-1c9c4d7c7b`): 8 of 9 rungs
+    compared, first Present reached and not compared (thread 1 the same for
+    75 calls, then the original creates an Adapter where the lifted run
+    creates a 2560x1440 texture); TIME TO FIRST FRAME 82 s; the battle
+    probe at 185.544 s; the display mode the same before and after.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
@@ -1066,7 +1154,12 @@ evidence: `port/lifted_live/milestones.json`.
     frames cost ticks is established (lane q-pace, "Six lanes" above).
     Lane q-worker (2026-12-02) added `0x103c0230` (the terrain grid's
     bilinear sample, the first stand-in that returns), on by default
-    (`3419279`); seven in all, five on by default.
+    (`3419279`); seven in all, five on by default. The owner switched
+    `0x1156d710` and `0x11357e10` on by default (2026-12-02, `d11d4d4`).
+    Lane r-startup added `0x100ff8f0` and `0x100f28a0` (`ca_string_find`
+    and `ca_string_equals`, stand-ins that return), admitted on the
+    integrated build of 2026-12-09 (`b915201`, "Five lanes" above); nine
+    in all (`port/native/admitted.json`), all on by default.
     Not started: structure headers, the adapter generator and a status axis
     for native functions.
   - M5, scale-out: not started in `live.exe`. The method is proposed in
@@ -1077,7 +1170,10 @@ evidence: `port/lifted_live/milestones.json`.
     `docs/libcurl_binding_audit.md` find upstream x64 Lua and libcurl
     replaceable at their API entries, given adapters; the Lua 5.1 release is
     vendored and builds for x64 with the image's configuration (lane q-lua),
-    not yet bound.
+    and is bound at 69 of the image's Lua API entries since lane r-lua
+    (`live.exe --lua-native 1`, off by default, not admitted). The
+    hand-written functions still to come are ordered by measured payoff, in
+    waves, in `docs/m5_hand_order.md`.
   - M6, engine data above 4 GiB: not started; lifted code keeps 32-bit
     pointers, so it needs native code. The host's own memory is reported
     above and below 4 GiB since lane q-mem (`d05bb6e`): nothing host-only
