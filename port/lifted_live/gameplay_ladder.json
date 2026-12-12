@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 16,
+  "reached": 17,
   "rungs": 18,
   "rung": [
     {
@@ -879,21 +879,21 @@
       ],
       "status": "REACHED",
       "evidence": [
-        "REACHED: guest address 11056dba, first at 80.169 s, thread 23204 (main)",
-        "REACHED: guest address 111ca43c, first at 82.595 s, thread 23204 (main)",
-        "REACHED: guest address 111c9c6e, first at 85.360 s, thread 23204 (main)",
-        "REACHED: guest address 106bc068, first at 247.906 s, thread 23204 (main)",
-        "REACHED: guest address 106bc09b, first at 247.917 s, thread 23204 (main)",
-        "REACHED: guest address 106c3a5e, first at 333.446 s, thread 23204 (main)",
+        "REACHED: guest address 11056dba, first at 79.870 s, thread 22472 (main)",
+        "REACHED: guest address 111ca43c, first at 82.187 s, thread 22472 (main)",
+        "REACHED: guest address 111c9c6e, first at 84.972 s, thread 22472 (main)",
+        "REACHED: guest address 106bc068, first at 249.134 s, thread 22472 (main)",
+        "REACHED: guest address 106bc09b, first at 249.143 s, thread 22472 (main)",
+        "REACHED: guest address 106c3a5e, first at 336.657 s, thread 22472 (main)",
         "summary.json: mode front_end"
       ],
-      "archive": "20261212-100847-f7adfa5cf4",
-      "log_sha256": "db4181206c893f80461ae601c49f33dfbfb0f483e6e19376a08e52d0c425c9ad",
-      "log": "generated/lifted/battle_ticks/cfm1/run.txt",
+      "archive": "20261212-111359-d1d0694d06",
+      "log_sha256": "6b8bd3620a806a356c135d53e497bf66287329b7d1ffaac3f20f1d8471bf04d3",
+      "log": "generated/lifted/battle_ticks/cfm3/run.txt",
       "build": {
-        "live_exe_sha256": "d59467f8e75e5e964a18bf73e8afdd4b7e6a0363e32c4fba45e22515263e2d56",
+        "live_exe_sha256": "4b2b9002d4dc6da61f2f742f3a10815b742f1ee340e92529bbebd7e83a92261e",
         "lifted_dll_sha256": "55be5a551789f579fb81c92a4c0aea56c05694a3be13fb4130baf924d2f8f1ef",
-        "source_commit": "0f89ef258b2b70d64e4aca5ab71fadecca689b80",
+        "source_commit": "d1d0694d06150d21b282b32fb80af72998df6632",
         "source_changed": false,
         "mode": "front_end",
         "switches": [
@@ -905,7 +905,7 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\cfm1\\profile",
+          "generated\\lifted\\battle_ticks\\cfm3\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -913,15 +913,15 @@
           "--max-seconds",
           "2700",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\cfm1\\stop.request",
+          "generated\\lifted\\battle_ticks\\cfm3\\stop.request",
           "--input",
-          "on:TIME TO FIRST FRAME;250:move:35,917@3840x2160;290:move:150,917@3840x2160;310:click:220,967@3840x2160;500:click:1916,1075@3840x2160;600:click:1933,1508@3840x2160;on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160",
+          "on:TIME TO FIRST FRAME;250:move:35,917@3840x2160;290:move:150,917@3840x2160;310:click:220,967@3840x2160;500:click:1916,1075@3840x2160;600:click:1933,1508@3840x2160;on:rom_politics_rome_council;900:click:1920,1298@3840x2160;950:click:3723,2123@3840x2160;1000:click:1883,1038@3840x2160",
           "--stop-after",
           "106c3d21+20",
           "--screenshots",
-          "on1+380:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+380.bmp;on1+560:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+560.bmp;on1+640:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+640.bmp;on1+700:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+700.bmp;on1+800:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on1+800.bmp;on2+150:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+150.bmp;on2+230:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+230.bmp;on2+280:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+280.bmp;on2+330:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+330.bmp;on2+400:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+400.bmp;on2+600:generated\\lifted\\battle_ticks\\cfm1\\shots\\frame_on2+600.bmp",
+          "on1+380:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+380.bmp;on1+560:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+560.bmp;on1+640:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+640.bmp;on1+700:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+700.bmp;on1+800:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+800.bmp;on2+230:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+230.bmp;on2+280:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+280.bmp;on2+880:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+880.bmp;on2+930:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+930.bmp;on2+980:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+980.bmp;on2+1030:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+1030.bmp;on2+1200:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+1200.bmp",
           "--last-frame",
-          "generated\\lifted\\battle_ticks\\cfm1\\shots\\last_frame.bmp",
+          "generated\\lifted\\battle_ticks\\cfm3\\shots\\last_frame.bmp",
           "--native",
           "1"
         ]
@@ -949,7 +949,59 @@
       "run": [
         "mode=front_end"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 11056dba, first at 79.870 s, thread 22472 (main)",
+        "REACHED: guest address 111ca43c, first at 82.187 s, thread 22472 (main)",
+        "REACHED: guest address 111c9c6e, first at 84.972 s, thread 22472 (main)",
+        "REACHED: guest address 106bc068, first at 249.134 s, thread 22472 (main)",
+        "REACHED: guest address 106bc09b, first at 249.143 s, thread 22472 (main)",
+        "REACHED: guest address 106c3a5e, first at 336.657 s, thread 22472 (main)",
+        "REACHED: guest address 111b2a4a, first at 462.827 s, thread 22472 (main)",
+        "REACHED: guest address 107b34ba, first at 514.001 s, thread 22472 (main)",
+        "REACHED: guest address 106c3d21, first at 744.365 s, thread 22472 (main)",
+        "summary.json: mode front_end"
+      ],
+      "archive": "20261212-111359-d1d0694d06",
+      "log_sha256": "6b8bd3620a806a356c135d53e497bf66287329b7d1ffaac3f20f1d8471bf04d3",
+      "log": "generated/lifted/battle_ticks/cfm3/run.txt",
+      "build": {
+        "live_exe_sha256": "4b2b9002d4dc6da61f2f742f3a10815b742f1ee340e92529bbebd7e83a92261e",
+        "lifted_dll_sha256": "55be5a551789f579fb81c92a4c0aea56c05694a3be13fb4130baf924d2f8f1ef",
+        "source_commit": "d1d0694d06150d21b282b32fb80af72998df6632",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [
+          "show_cpu_moves_level 0"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cfm3\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "2700",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cfm3\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,917@3840x2160;290:move:150,917@3840x2160;310:click:220,967@3840x2160;500:click:1916,1075@3840x2160;600:click:1933,1508@3840x2160;on:rom_politics_rome_council;900:click:1920,1298@3840x2160;950:click:3723,2123@3840x2160;1000:click:1883,1038@3840x2160",
+          "--stop-after",
+          "106c3d21+20",
+          "--screenshots",
+          "on1+380:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+380.bmp;on1+560:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+560.bmp;on1+640:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+640.bmp;on1+700:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+700.bmp;on1+800:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on1+800.bmp;on2+230:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+230.bmp;on2+280:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+280.bmp;on2+880:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+880.bmp;on2+930:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+930.bmp;on2+980:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+980.bmp;on2+1030:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+1030.bmp;on2+1200:generated\\lifted\\battle_ticks\\cfm3\\shots\\frame_on2+1200.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cfm3\\shots\\last_frame.bmp",
+          "--native",
+          "1"
+        ]
+      },
+      "recorded": "2026-12-12"
     },
     {
       "id": "custom_battle_from_menu",
