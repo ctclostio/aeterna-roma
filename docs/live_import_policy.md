@@ -364,7 +364,8 @@ of either side makes them. The hunks of section "Windowed", with what the image 
    answers nonzero 0x11473fa0 again at 0x11469aa7, then the association at 0x11469ad8. Whether that virtual call takes
    window messages is not established (its target is known only at run time). The bridge's own call is what keeps DXGI's
    Alt+Enter from that window over this stretch (the MakeWindowAssociation row).
-3. The 3 original lines after SetFullscreenState, NVAPI's work. 0x11469850 calls 0x1146f770 at 0x11469d6e with the
+3. The 3 original lines after SetFullscreenState: NVAPI's work, or game code's branch on what NVAPI and gdi32
+   answered. 0x11469850 calls 0x1146f770 at 0x11469d6e with the
    dword at [esi] first and, second, whether its virtual call at 0x11469d51 answered 2; 0x1146f770 calls 0x1146f690
    with that first argument (0x1146f78f-0x1146f796) only when the second is nonzero, which it is on both sides
    (0x1146f690 is executed in runs E and F, live_cov.txt). 0x1146f690: the result's dword set to 1 (0x1146f69e); unless
@@ -389,10 +390,36 @@ of either side makes them. The hunks of section "Windowed", with what the image 
    16-byte staging Buffers: they are made inside NVAPI's functions (the original opened SysWOW64\nvapi.dll and the
    driver store's nvapi_impl.dll; live.exe answers LoadLibrary of nvapi.dll with ERROR_MOD_NOT_FOUND, the nvapi.dll
    row), or by game code that runs on both sides and took another branch on the values NVAPI and gdi32 gave the
-   original, which are not recorded; the trace has no call stacks to tell the two apart. With 1 at +4 of the second
-   buffer the game keeps what the lifted path keeps, but for 0x120ff1e0. The image asks nvapi_QueryInterface for 9 ids
-   in all: 0x0150e828, 0x33c7358c, 0x593e8644 and 0xad298d3f in 0x100021e0, 0xf951a4d1 in 0x100025f0, 0x4b708b54 in
-   0x100026c0, 0xfceac864 in 0x10002790, 0x91123d6a in 0x10002860, 0x37e7191c in 0x10002930.
+   original, which are not recorded; the trace has no call stacks to tell the two apart. Those values: 0x1146f770
+   writes the byte 0x1146f690 returns to its third argument (0x1146f7b0; [ebp+8] of the object, 0x11469d5e) and, to
+   its fourth ([ebp+0x1624], 0x11469d57), the larger of the result's dword from 0x1146f690 and, when 0x11461670
+   answers nonzero with a nonzero count, that count (0x1146f7df-0x1146f80a), and at least 1 (0x1146f8ac-0x1146f8bd).
+   0x11461670 takes EnumDisplayDevicesW from L"user32.dll" and, for the first display device whose StateFlags has the
+   bit 4 (DISPLAY_DEVICE_PRIMARY_DEVICE, 0x11461770), calls CreateDCW (0x1146179c), D3DKMTOpenAdapterFromHdc
+   (0x114617b5) and D3DKMTEscape (0x11461894); when the escape succeeds it returns 1 and a dword of the escape's
+   buffer as its count (0x1146189c-0x114618b2, 0x114618c0). On the lifted path the byte is 0 and the count 1
+   (0x1146f690 fails; 0x11461670 returns 0 after "ERROR: Could Not Get Primary Adapter Handle", line 70 of
+   last_run.txt of run 20261212_094343). With 1 at +4 of the second buffer the game keeps what the lifted path keeps,
+   but for 0x120ff1e0, and the count too if 0x11461670 answers 0 or a count of at most 1. The count's readers in this
+   class are the getter 0x114734e0, reached only through slot +8 of the vtable 0x118c1144 (stored by the constructor
+   0x1145ef30 at 0x1145ef61, which sets the count to 1 at 0x1145f55f), and 0x11475d00 (slot +0x134 of that vtable) at
+   0x11475ebf, after its IDXGISwapChain::Present (0x11475e87), where a count above 1 with its virtual call [+0x18]
+   answering 2 calls 0x100026c0 again (0x11475ed1-0x11475eee). Whether a call of the getter, a reader of the byte, or
+   the calls right after 0x11469d6e (0x11469d81, 0x11469d89, 0x11469d99 and 0x115c6c10) branch on these values before
+   the first Present was not established; so the nvapi.dll row alone may not settle this hunk (question 7 is the
+   gdi32 row's).
+   The image asks nvapi_QueryInterface for 11 ids in all: 0xad298d3f, 0x0150e828, 0x33c7358c and 0x593e8644 in
+   0x100021e0, 0xf951a4d1 in 0x100025f0, 0x4b708b54 in 0x100026c0, 0xfceac864 in 0x10002790, 0x91123d6a in
+   0x10002860, 0x37e7191c in 0x10002930, and 0xd7c61344 and 0xd22bdd7e in 0x10002430, the unload path. 0x10002bc0
+   calls 0x10002430 with 0 (0x10002c03) when the destructors 0x11460be0, 0x11461020 and 0x11461350 find 0x120ff1e0 set
+   (0x11460ce3, 0x1146113a, 0x11461362); 0x10002430 asks for 0xd7c61344 when nvapi.dll's handle (0x121264a8) and the
+   pointer are set and the dword 0x12126480 is 1 (0x10002455-0x10002483), and for 0xd22bdd7e only when 0xd7c61344 is
+   answered NULL (0x10002496-0x100024b5). It calls the function it got (0x1000252c or 0x10002554) only when the count
+   0x12126478 falls to 0 and InterlockedExchangeAdd(0x1212647c, 0) answers 0 (0x100024d8-0x10002500), and FreeLibrary
+   of the handle (0x1000257f) only when that function answered 0 and 0x121264cc is 0. The 12 references to the pointer
+   0x12126498 are its store (0x10002202), its clearing (0x1000256d) and the loads or the call of 10 of the queries; the
+   eleventh, 0xad298d3f, is asked through GetProcAddress's answer in eax (0x10002212). The pointer 0x1212649c
+   that 0x100021e0 takes from GetProcAddress of "nvapi_pepQueryInterface" (0x119206dc) is only written (0x100022fb).
 
 Against the 2026-11-30 record the rung cannot pass while no run may change the display mode: the game's
 CreateSwapChain asks Windowed=0 there and its SetFullscreenState(TRUE) reached DXGI, which the bridge never lets happen
@@ -409,9 +436,10 @@ changed:
    association with DXGI_MWA_NO_ALT_ENTER for that window? It removes hunk 2 if the stretch above takes no message; it
    rests on DXGI acting on Alt+Enter only while the window's thread takes messages, which would be checked first.
 3. Should live.exe give the game NVAPI through the host's 64-bit nvapi64.dll (a shim module for nvapi.dll whose
-   nvapi_QueryInterface hands the guest the functions of the 9 ids above, their arguments passed across), instead of
-   answering ERROR_MOD_NOT_FOUND? It changes the nvapi.dll row; whether the 64-bit driver then makes the original's
-   three lines would be measured.
+   nvapi_QueryInterface hands the guest the functions of the 11 ids above, their arguments passed across; 0xd7c61344
+   and 0xd22bdd7e are asked only on the unload path, 0x10002430), instead of answering ERROR_MOD_NOT_FOUND? It changes
+   the nvapi.dll row; whether the 64-bit driver then makes the original's three lines would be measured. If the lines
+   are game code's branch on the count, this may not settle hunk 3 without 7.
 4. May a lifted run start live.exe under the file name Rome2.exe (a hard link), so that Windows may list it as the game
    as it lists the original? NVIDIA App watches that name (it rewrote the Rome II preferences at the original's first
    launch; allowed since 2026-12-01), Windows may then write a GameConfigStore entry for that path, and the game-launch
@@ -426,8 +454,16 @@ changed:
    WinFlipProxyBufferCount, ProxyWidth, ProxyHeight, ProxyFormat, BackbufferHandles, FenceHandle,
    WinSwapEffectUpgradeReason, GameConfigStoreApp, InternalDisplay)? It is a new comparison rule: the rung would read
    the trace as well as the record, and a later difference in those lines would no longer show.
+7. Should live.exe pass the game's D3DKMTOpenAdapterFromHdc and D3DKMTEscape (taken from gdi32.dll by 0x11461670) on
+   to the host's gdi32, their structures converted to the 64-bit layout, instead of answering STATUS_UNSUCCESSFUL? It
+   changes the gdi32 row: 0x11461670 would open the primary display device's adapter, send the driver the escape it
+   builds (0x114617c8-0x11461894) and take a dword of the answer as its count. What the driver answers to a 64-bit
+   caller, against the original's 32-bit one, whether the count then differs from 1, and whether hunk 3 changes would
+   be measured, not assumed. It bears on hunk 3 only if those lines are game code's branch on the count, which is not
+   established.
 
-With 1, 2 and 3, and one of 4, 5 or 6, every hunk has an answer; with 6 the rung can pass without 4 or 5.
+With 1, 2 and 3, and one of 4, 5 or 6, every hunk has an answer if hunk 3's lines are NVAPI's own; if they are game
+code's branch on the count 0x1146f770 writes, hunk 3 needs 7 as well. With 6 the rung can pass without 4 or 5.
 
 ## Rungs 3-8 against the original's record
 
@@ -459,7 +495,7 @@ compared part.
 | adapters | yes | none (73 lines; gfx.log.txt 13 lines the same) | |
 | device | yes | none (74 lines) | |
 | window | yes in runs D, E and F; no in A, B and C | run D (the window behind, as the original's: the BringWindowToTop row): none, the game's window "ROME 2" and its two IME windows as the original's, no DIEmWin. Runs E and F, against both windowed runs (whose window is the 2026-11-30 record's: style 0x94000000, 3840x2160, DPI awareness 0) and that record: none. Runs A, B and C: condition (the foreground): 1, DirectInput's DIEmWin window (its thread's default IME window is left out by the rule). The game's window "ROME 2" is the same in every compared field with `--dpi-aware 0` (style 0x94000000, 3840x2160, DPI awareness 0) | for the ladder: a watched run with `--behind` (in `--original-conditions`) from a launcher that cannot set the foreground itself; where it can, run_log.behind holds LockSetForegroundWindow, which no run has tested yet |
-| present | no | 3 hunks, 14 original lines against 7 lifted. Declared asymmetry (the CreateSwapChain, SetFullscreenState and MakeWindowAssociation rows): 4 lines, 2 original (CreateSwapChain Windowed=0 answered 087a0001; SetFullscreenState answered 887a0022 by DXGI) and 2 lifted (CreateSwapChain Windowed=1 answered 0; the bridge's MakeWindowAssociation Flags=2). Condition, cause not established: 12 original and 5 lifted lines, which the 2026-11-28 lifted record, made with the full-screen request passed to DXGI, has too (the section above). Run D, in the original's conditions as far as a lane can make them, has run C's 3 hunks line for line: 9 original lines made inside the game's CreateSwapChain beside DXGI's own CreateEffect, SetColorSpace1 and DWM redirection events, 3 lifted lines inside the first Present (the section above). Against the 2026-11-30 record runs E and F differ the same way (259 lines against 267). Against both windowed runs of the original (runs E and F, section "Windowed"), where the game asks the same swap chain on both sides: 4 hunks, 12 original lines against 6 lifted, the full-screen lines gone. Condition (per-program DXGI treatment): 9 original and 2 lifted lines in the game's CreateSwapChain, 3 lifted lines in the first Present. Declared asymmetry: 1 lifted line, the bridge's MakeWindowAssociation(Flags=2). Declared asymmetry by its path (the nvapi.dll row), the maker of each line not established: 3 original lines after SetFullscreenState(FALSE) | records of the two programs under the same per-program condition, which a lane cannot make (a registry edit is not allowed; a run of one program under the other's name or path), or an owner decision on the lines DXGI makes inside the game's calls; and owner decisions on the MakeWindowAssociation and nvapi.dll rows. No one of these alone makes the rule pass. The integrated build (2026-12-09 and 2026-12-12) has the same hunks; the owner's questions are in section "The present rung on the integrated build" |
+| present | no | 3 hunks, 14 original lines against 7 lifted. Declared asymmetry (the CreateSwapChain, SetFullscreenState and MakeWindowAssociation rows): 4 lines, 2 original (CreateSwapChain Windowed=0 answered 087a0001; SetFullscreenState answered 887a0022 by DXGI) and 2 lifted (CreateSwapChain Windowed=1 answered 0; the bridge's MakeWindowAssociation Flags=2). Condition, cause not established: 12 original and 5 lifted lines, which the 2026-11-28 lifted record, made with the full-screen request passed to DXGI, has too (the section above). Run D, in the original's conditions as far as a lane can make them, has run C's 3 hunks line for line: 9 original lines made inside the game's CreateSwapChain beside DXGI's own CreateEffect, SetColorSpace1 and DWM redirection events, 3 lifted lines inside the first Present (the section above). Against the 2026-11-30 record runs E and F differ the same way (259 lines against 267). Against both windowed runs of the original (runs E and F, section "Windowed"), where the game asks the same swap chain on both sides: 4 hunks, 12 original lines against 6 lifted, the full-screen lines gone. Condition (per-program DXGI treatment): 9 original and 2 lifted lines in the game's CreateSwapChain, 3 lifted lines in the first Present. Declared asymmetry: 1 lifted line, the bridge's MakeWindowAssociation(Flags=2). Declared asymmetry by its path (the nvapi.dll row), the maker of each line not established: 3 original lines after SetFullscreenState(FALSE) | records of the two programs under the same per-program condition, which a lane cannot make (a registry edit is not allowed; a run of one program under the other's name or path), or an owner decision on the lines DXGI makes inside the game's calls; and owner decisions on the MakeWindowAssociation and nvapi.dll rows (and the gdi32 row, if the 3 lines after SetFullscreenState(FALSE) are game code's branch on the count 0x1146f770 writes, which is not established). No one of these alone makes the rule pass. The integrated build (2026-12-09 and 2026-12-12) has the same hunks; the owner's questions are in section "The present rung on the integrated build" |
 | menu | yes (runs A to F against the 2026-11-30 record; E and F against both windowed runs too) | declared asymmetry (SteamAPI_Init): 1 message of 2 lines, steam_api.dll's "[S_API FAIL] SteamAPI_Init() failed; no appID found." and its second line, left out of the original's log by the owner's decision of 2026-12-01 (compare_rungs.py STEAM_API_RULE, whose comparison text counts the lines it left out and says where they were); the other 1,403 lines are the same | |
 
 ## Not done
