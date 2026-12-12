@@ -51,13 +51,31 @@
 #define BILIN_ENTRY 0x103c0230u /* terrain_sample.h NATIVE_BILIN_ENTRY (the header needs the includer's x87 thunks) */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 12 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 13 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
  * [5] entries walked, [6] ids appended, [7] runs from the return of 0x1038a450 */
 void live_native_pairs_stats(uint64_t out[8]);
 /* 0x1156d710's runs: ended [0] at DONE, [1] at PUSH to grow, [2] at a refused PUSH, [3] at COUNT; [4] texels, [5] pushes */
 void live_native_tiles_stats(uint64_t out[6]);
+/* 0x113e1550's runs: ended [0] at the ret, handed back [1] at the call of 0x11368fd0, [2] before the call of 0x11359a80, [3]
+ * elsewhere; [4] i walked, [5] full points below the bound, [6] at or past it, [7] simple points */
+void live_native_rays_stats(uint64_t out[8]);
+
+/* ray_vertices.h's addresses (the header needs the includer's fstp) */
+#define RAYS_ENTRY 0x113e1550u
+#define RAYS_RESUME_H 0x113e17f4u /* the return of 0x11368fd0's call */
+#define RAYS_RESUME_W 0x113e187du /* the return of 0x11359a80's call */
+#define RAYS_HEIGHT_FN 0x11368fd0u
+#define RAYS_DISPLACE_FN 0x11359a80u
+#define RAYS_RDATA 0x11758000u   /* the page of 0x117580f4 and 0x1175810c */
+#define RAYS_GLOBALS 0x120fb000u /* the page of the bytes 0x120fb7b8 and 0x120fb808 */
+#define RAYS_FLAG_A 0x120fb808u
+#define RAYS_FLAG_B 0x120fb7b8u
+static uint8_t g_rdata_rays[4096]; /* the image's bytes of RAYS_RDATA */
+static int g_rays_stubs;           /* drive() runs rays_stub for 0x11368fd0 and 0x11359a80 */
+static uint32_t g_rays_n, g_rays_h[64], g_rays_mix;
 
 #define G32(a) (*(volatile uint32_t *)(uintptr_t)(uint32_t)(a))
 #define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
@@ -196,6 +214,53 @@ static void vstub(lift_ctx *c, outcome *o) { /* thiscall with one argument: ret 
 
 static uint32_t g_stop; /* when not 0: drive() ends there as at SENTINEL (start_state.stop) */
 
+/* A guest dword, 0 when its page is not mapped (the stubs read the frame through the case's pointers). */
+static uint32_t rd_mapped(uint32_t a) {
+    return g_c->pt[a >> 12] != NULL && g_c->pt[(a + 3u) >> 12] != NULL ? G32(a) : 0u;
+}
+
+/* 0x11368fd0 and 0x11359a80 (thiscall, four arguments, `ret 0x10`), as test_native32.c's stubs: the first pushes a float
+ * (fld) from the point {x, y} at its third argument, its other arguments and ECX; the second writes three floats from
+ * the {x, h, y} at its third argument to its first, which it returns in EAX. Both clobber EAX, ECX, EDX and an XMM
+ * register. A call is logged while there is room; every call is counted. */
+static void rays_stub(lift_ctx *c, outcome *o) {
+    const uint32_t esp = c->r[LM_ESP], ret = G32(esp), a0 = G32(esp + 4u), a1 = G32(esp + 8u), a2 = G32(esp + 12u),
+                   a3 = G32(esp + 16u);
+    uint32_t v, k;
+    if (c->eip == RAYS_HEIGHT_FN) {
+        v = ((rd_mapped(a2) ^ rd_mapped(a2 + 4u) ^ a0 ^ a1 ^ a3 ^ c->r[LM_ECX]) & g_rays_mix) ^ g_rays_h[g_rays_n++ & 63u];
+        LIFT_TX(t_fld)((void *)&v);
+        c->r[LM_EAX] = 0x5eed0101u;
+        c->r[LM_ECX] = 0x5eed0102u;
+        c->r[LM_EDX] = 0x5eed0103u;
+        memset(c->xmm[4], 0xff, 16u);
+        memset(c->xmm[6], 0, 16u);
+    } else {
+        v = (a1 ^ a3 ^ c->r[LM_ECX]) & g_rays_mix;
+        for (k = 0u; k < 12u; k += 4u) {
+            const uint32_t x = rd_mapped(a2 + k) ^ v;
+            if (g_c->pt[(a0 + k) >> 12] != NULL && g_c->pt[(a0 + k + 3u) >> 12] != NULL) G32(a0 + k) = x;
+        }
+        v = a0;
+        c->r[LM_EAX] = a0;
+        c->r[LM_ECX] = 0x5eed0202u;
+        c->r[LM_EDX] = 0x5eed0203u;
+        memset(c->xmm[5], 0xff, 16u);
+    }
+    if (o->n_calls < MAX_CALLS) {
+        call_ev *e = &o->calls[o->n_calls];
+        e->target = c->eip;
+        e->ret = ret;
+        e->esp = esp;
+        e->a0 = a0;
+        e->a1 = a3;
+        e->eax = v;
+    }
+    ++o->n_calls;
+    c->eip = ret;
+    c->r[LM_ESP] = esp + 0x14u;
+}
+
 static int drive(lift_ctx *c, outcome *o) {
     int j = setjmp(c->jb);
     ((_JUMP_BUFFER *)c->jb)->Frame = 0u; /* as live_main.c run(): longjmp without unwinding */
@@ -207,8 +272,12 @@ static int drive(lift_ctx *c, outcome *o) {
         if (c->eip == SENTINEL || (g_stop != 0u && c->eip == g_stop)) {
             return 0;
         }
+        if (g_rays_stubs && (c->eip == RAYS_HEIGHT_FN || c->eip == RAYS_DISPLACE_FN)) {
+            rays_stub(c, o);
+            continue;
+        }
         if (c->eip == ALLOC_FN || c->eip == FREE_FN || c->eip == VCALL_FN) {
-            if (o->n_calls == MAX_CALLS) {
+            if (o->n_calls >= MAX_CALLS) {
                 return 4;
             }
             if (c->eip == VCALL_FN) vstub(c, o); else stub(c, o);
@@ -248,6 +317,7 @@ static void run_case(const start_state *s, int native, outcome *o) {
     uint32_t final_esp;
     restore();
     g_arena = (g_data_hi + 0x1000u) & ~0xfffu;
+    g_rays_n = 0u;
     memset(g_cov, 0, sizeof g_cov);
     memset(o->calls, 0, sizeof o->calls);
     o->n_calls = 0;
@@ -1589,6 +1659,191 @@ static void make_minv(start_state *s, int bench) {
              "%08x/%08x, mxcsr %04x", kind, sub, E, ebp, G32(ebp + 0xcu), f1, f2, dst1, dst2, cnt1, cnt2, s->mxcsr);
 }
 
+/* ---- 0x113e1550 (ray_vertices.h) ----------------------------------------------------------------------------
+ * A case starts at the entry (ECX this, [esp0] SENTINEL, [esp0 + 4] the range {first, end}) or at the return of one
+ * of the two calls (ESP = S, the frame of point j of i as the function has it there) and runs to the `ret 4`: the
+ * final ESP is EBP + 12. 0x11368fd0 and 0x11359a80 are rays_stub (test_native32.c's stubs). The image's pages of the
+ * constants hold its bytes; the bytes 0x120fb808 and 0x120fb7b8 the case's. Kinds as test_native32.c's: 0-4 from the
+ * entry, 5 RESUME_H, 6 RESUME_W, 7 odd floats, 8 the records of one i (one or two) over this's floats, Q, the object
+ * (its base, so the next record faults in both), the pairs, the bytes or the holder (not over n, m or the range's
+ * end: a run of billions of steps, past the budget), 9 the same over the frame (the core hands back; the lifted
+ * function writes them; at S+0x18.., S+0x34.. or the frame's top: not over i or m's copy, a run past the budget),
+ * 10 the object, the pointer to the pairs, the pairs or the records unmapped (both fault, the flags compared), 11 an
+ * MXCSR the core declines, 12 this over the frame (declined),
+ * 13 a large n, 14 first > end (i runs on to pairs at the stack's top, unmapped: both fault), 15 RESUME_H with an x87
+ * exception unmasked (declined) or ST7 in use. bench: from the entry, 4 i of 8 full points past the bound, n 256. */
+static uint32_t r_float64(float lo, float hi, int odd) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u, 0x80000001u,
+                                 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0xff7fffffu, 0x4f800000u, 0xcf000000u,
+                                 0x7fc12345u, 0xffd00000u};
+    if (odd && rnd() % 3u == 0u) return k[rnd() % (sizeof k / sizeof k[0])];
+    return fbits(lo + (hi - lo) * (float)(rnd() % 65536u) / 65536.0f);
+}
+
+static void make_rays(start_state *s, int bench) {
+    static const uint16_t fcws[] = {0x027eu, 0x037bu, 0x0277u, 0x027du};
+    uint32_t kind = bench ? 99u : rnd() % 16u, E, ebp, S, self, obj, holder, arr, bytes, base, arg, Q, P, first, end, count;
+    uint32_t n, m, i, eip, nrec;
+    const int odd = kind == 7u;
+    g_data_hi = DATA_LO;
+    base_state(s, RAYS_ENTRY, 4u);
+    s->budget = BLEND_BUDGET;
+    E = s->esp0;
+    ebp = E - 4u;
+    S = (ebp & ~0xfu) - 0xb0u;
+    fill(S - 0x40u, E + 8u - (S - 0x40u), 0);
+    first = bench ? 0u : kind == 14u ? 3u + rnd() % 3u : rnd() % 4u;
+    end = bench ? 4u : kind == 14u ? rnd() % 3u : kind == 8u || kind == 9u ? first + 1u : first + (rnd() % 10u == 0u ? 0u : 1u + rnd() % 5u);
+    count = kind == 14u ? 2u : end - first;
+    n = bench ? 256u : kind == 13u ? 0x400u + rnd() % 0x4000u : rnd() % 8u == 0u ? rnd() % 2u : 2u + rnd() % 300u;
+    m = bench ? 8u : kind == 8u || kind == 9u ? 1u + rnd() % 2u : rnd() % 10u == 0u ? 0u : rnd() % 6u == 0u ? 24u + rnd() % 137u
+                                                                                                         : 1u + rnd() % 24u;
+    self = kind == 12u ? S + 4u * (rnd() % 0x30u) : galloc(0x60u);
+    obj = galloc(0xcu);
+    holder = galloc(4u);
+    arr = kind == 14u ? STACK_LO + STACK_SIZE - 8u * (first + count) : galloc(8u * (first + count) + 8u);
+    bytes = galloc(first + count + 0x40u);
+    nrec = m * (first + count);
+    base = !bench && rnd() % 12u == 0u ? 0u : galloc(0x1cu * nrec + 4u);
+    Q = galloc(0x10u);
+    P = galloc(0x74u);
+    arg = !bench && rnd() % 4u == 0u ? E + 8u + 4u * (rnd() % 4u) : galloc(8u);
+    if (kind != 12u) fill(self, 0x60u, 0);
+    fill(bytes, first + count + 0x40u, 2);
+    if (base != 0u) fill(base, 0x1cu * nrec + 4u, 0);
+    G32(arg) = first;
+    G32(arg + 4u) = end;
+    G32(self) = obj;
+    G32(self + 4u) = n;
+    G32(self + 8u) = holder;
+    G32(self + 0xcu) = bytes;
+    G32(self + 0x10u) = bench               ? fbits(0.0f)
+                        : rnd() % 3u == 0u  ? fbits(0.5f * (float)(rnd() % 97u))
+                        : rnd() % 4u == 0u  ? r_float64(0.0f, 4000.0f, odd) /* near points for tens of points: c meets k */
+                                            : r_float64(0.0f, 48.0f, odd);
+    G32(self + 0x14u) = m;
+    G32(self + 0x18u) = r_float64(-1000.0f, 1000.0f, odd);
+    G32(self + 0x1cu) = r_float64(-1000.0f, 1000.0f, odd);
+    {
+        const float r1 = 4000.0f * (float)(rnd() % 65536u) / 65536.0f;
+        const float r2 = r1 + (rnd() % 4u == 0u ? 0.0f : 60000.0f * (float)(rnd() % 65536u) / 65536.0f);
+        const float q1 = 0.5f * (float)(rnd() % 80u), q2 = q1 + 0.5f * (float)(rnd() % 40u); /* d2 = t*t: comiss's "equal" */
+        const int sq = rnd() % 4u == 0u;
+        G32(self + 0x20u) = bench ? fbits(1.0f) : odd && rnd() % 4u == 0u ? r_float64(0.0f, 1.0f, 1) : fbits(sq ? q1 * q1 : r1);
+        G32(self + 0x24u) = bench ? fbits(1e9f) : odd && rnd() % 4u == 0u ? r_float64(0.0f, 1.0f, 1) : fbits(sq ? q2 * q2 : r2);
+    }
+    G32(self + 0x28u) = rnd();
+    G32(self + 0x2cu) = rnd();
+    G32(self + 0x30u) = Q;
+    G32(Q + 0xcu) = P;
+    G32(P + 0x10u) = r_float64(-4.0f, 4.0f, odd);
+    G32(P + 0x70u) = rnd();
+    G32(obj + 8u) = base;
+    G32(holder) = arr;
+    for (i = 0u; i < first + count; ++i) {
+        const int unit = !bench && rnd() % 4u == 0u; /* {1, 0} or {0, 1}: d2 = t*t */
+        const uint32_t which = rnd() % 2u;
+        G32(arr + 8u * i) = unit ? (which ? 0x3f800000u : 0u) : r_float64(-1.0f, 1.0f, odd);
+        G32(arr + 8u * i + 4u) = unit ? (which ? 0u : 0x3f800000u) : r_float64(-1.0f, 1.0f, odd);
+    }
+    GP(RAYS_FLAG_A)[0] = (uint8_t)(bench ? 0u : rnd() % 5u == 0u ? 1u + rnd() % 255u : 0u);
+    GP(RAYS_FLAG_B)[0] = (uint8_t)(bench ? 0u : rnd() % 2u);
+    if (kind == 8u && base != 0u) { /* the run's records (at most 0x38 bytes) over another structure */
+        const uint32_t w = rnd() % 6u;
+        const uint32_t at = w == 0u ? self + 0x18u + 4u * (rnd() % 3u) /* floats, Q */
+                          : w == 1u ? Q + 4u * (rnd() % 4u)          /* Q: read at the entry only */
+                          : w == 2u ? obj + 4u * (rnd() % 3u)
+                          : w == 3u ? arr + 8u * first + 4u * (rnd() % 3u)
+                          : w == 4u ? bytes + first + rnd() % 4u
+                                    : holder;
+        base = at - 0x1cu * m * first;
+        G32(obj + 8u) = base;
+    }
+    if (kind == 9u && base != 0u) { /* the run's records (at most 0x38 bytes) over the frame, not over i or m's copy */
+        const uint32_t w = rnd() % 3u;
+        base = (w == 0u ? S + 0x18u + 4u * (rnd() % 8u) : w == 1u ? S + 0x34u + 4u * (rnd() % 6u) : ebp + 12u - 0x1cu * m - 4u * (rnd() % 2u)) -
+               0x1cu * m * first;
+        G32(obj + 8u) = base;
+    }
+    if (kind == 10u) { /* the object, the pointer to the pairs, the pairs or the records unmapped */
+        const uint32_t w = rnd() % 4u;
+        if (w == 0u) G32(self) = UNMAPPED + (rnd() & 0xff0u);
+        else if (w == 1u) G32(self + 8u) = UNMAPPED + (rnd() & 0xff0u);
+        else if (w == 2u) G32(holder) = UNMAPPED + (rnd() & 0xff0u);
+        else G32(obj + 8u) = UNMAPPED + (rnd() & 0xff0u);
+    }
+    if (odd && rnd() % 2u == 0u) { /* NaNs of different payloads on both sides of an addss or mulss */
+        static const uint32_t nans[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7fc12345u, 0xffd00000u, 0xff800001u};
+        G32(self + 0x18u) = nans[rnd() % 6u];
+        G32(self + 0x1cu) = nans[rnd() % 6u];
+        for (i = 0u; i < first + count; ++i) {
+            if (rnd() % 2u == 0u) G32(arr + 8u * i) = nans[rnd() % 6u];
+            if (rnd() % 2u == 0u) G32(arr + 8u * i + 4u) = nans[rnd() % 6u];
+        }
+    }
+    for (i = 0u; i < 64u; ++i) g_rays_h[i] = r_float64(-200.0f, 200.0f, odd);
+    g_rays_mix = bench || rnd() % 3u == 0u ? 0u : rnd() % 2u == 0u ? 0x0000ffffu : 0x807fffffu;
+    if (!bench) {
+        s->mxcsr = kind == 11u ? (rnd() % 2u ? 0x9f80u : 0x1f00u | rnd() % 64u) : 0x1f80u | (rnd() % 4u == 0u ? rnd() % 64u : 0u);
+        if (rnd() % 4u == 0u) s->fcw = (uint16_t)(rnd() % 2u ? 0x007fu : 0x0e7fu);
+    }
+    eip = kind == 5u || kind == 15u ? RAYS_RESUME_H : kind == 6u ? RAYS_RESUME_W : RAYS_ENTRY;
+    if (eip != RAYS_ENTRY && (count == 0u || m == 0u)) eip = RAYS_ENTRY;
+    G32(ebp + 4u) = SENTINEL;
+    G32(ebp + 8u) = arg;
+    if (eip == RAYS_ENTRY) {
+        s->r[LM_ECX] = self;
+    } else { /* the frame at a return of a call (0x113e17ef or 0x113e1878), of point j of i */
+        const uint32_t ci = first + rnd() % count, cj = rnd() % m, k = 4u << (rnd() % 5u);
+        const uint32_t x = r_float64(-1000.0f, 1000.0f, odd), y = r_float64(-1000.0f, 1000.0f, odd);
+        const uint32_t w = rnd() % 3u == 0u ? 0x3f800000u : rnd() % 4u == 0u ? (rnd() % 2u ? 0x80000000u : 0u) : r_float64(-0.5f, 1.0f, odd);
+        G32(ebp) = rnd();
+        G32(S + 0x10u) = w;
+        G32(S + 0x14u) = ci;
+        G32(S + 0x18u) = rnd() % 4u == 0u ? k - rnd() % 2u : rnd() % 70u; /* c: k at 0x113e18ed, k - 1 at the next point */
+        G32(S + 0x1cu) = fbits(0.5f * (float)(1u << (rnd() % 14u)));
+        G32(S + 0x20u) = r_float64(0.0f, 4000.0f, odd);
+        G32(S + 0x24u) = cj;
+        G32(S + 0x28u) = G32(arr + 8u * ci);
+        G32(S + 0x2cu) = G32(arr + 8u * ci + 4u);
+        G32(S + 0x30u) = rnd() % 16u == 0u ? UNMAPPED : P;
+        G32(S + 0x4cu) = w;
+        G32(S + 0x50u) = x;
+        G32(S + 0x54u) = y;
+        G32(S + 0x60u) = x;
+        G32(S + 0x64u) = 0u;
+        G32(S + 0x68u) = 0u;
+        G32(S + 0x6cu) = 0u;
+        s->r[LM_EBX] = self;
+        s->r[LM_EBP] = ebp;
+        s->r[LM_ESI] = k;
+        s->r[LM_EDI] = m * ci + cj;
+        if (eip == RAYS_RESUME_H) { /* ST0: 0x11368fd0's result */
+            s->x87_depth = kind == 15u && rnd() % 2u ? 8u : 1u + rnd() % 3u;
+            for (i = 0u; i < s->x87_depth; ++i) s->x87_vals[i] = r_float64(-200.0f, 200.0f, odd);
+            if (kind == 15u) s->fcw = fcws[rnd() % (sizeof fcws / sizeof fcws[0])];
+        } else {
+            const uint32_t h = r_float64(-200.0f, 200.0f, odd);
+            G32(S + 0x40u) = x;
+            G32(S + 0x44u) = h;
+            G32(S + 0x48u) = y;
+            G32(S + 0x8cu) = x;
+            G32(S + 0x90u) = h;
+            G32(S + 0x94u) = y;
+            s->r[LM_EAX] = rnd() % 8u == 0u ? galloc(12u) : S + 0xa4u;
+            for (i = 0u; i < 3u; ++i) G32(s->r[LM_EAX] + 4u * i) = r_float64(-1000.0f, 1000.0f, odd);
+            if (rnd() % 16u == 0u) s->r[LM_EAX] = UNMAPPED; /* declined; the original faults */
+        }
+        s->entry = eip;
+        s->esp0 = S;
+        s->r[LM_ESP] = S;
+    }
+    s->final_esp = ebp + 12u;
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, from %08x, range %u..%u, n %u, m %u, this %08x, records at %08x, "
+             "flags %u/%u, S %08x, mxcsr %04x, fcw %04x, mix %08x", kind, eip, first, end, n, m, self, base,
+             GP(RAYS_FLAG_A)[0], GP(RAYS_FLAG_B)[0], S, s->mxcsr, s->fcw, g_rays_mix);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -1664,6 +1919,10 @@ static int case_pages(const rec_ref *k) {
     g_npages = 0u;
     for (i = 0u; i < k->h->n_ranges; ++i) {
         if ((uint64_t)k->rg[i]->addr + k->rg[i]->len > 1ull << 32) return 0;
+        if ((k->rg[i]->flags & NATIVE_RANGE_FIXED) && (k->rg[i]->addr & ~0xfffu) == RAYS_GLOBALS &&
+            (uint64_t)k->rg[i]->addr + k->rg[i]->len <= RAYS_GLOBALS + 4096u) {
+            continue; /* committed once, beside DEVICE_PAGE (main) */
+        }
         add_pages(k->rg[i]->addr, (uint64_t)k->rg[i]->addr + k->rg[i]->len);
     }
     if (esp < 0x10000u + REC_MARGIN || esp > 0xfffffff0u) return 0;
@@ -1706,6 +1965,10 @@ static uint32_t pairs_frame(uint32_t eip, uint32_t esp) { /* S, the frame of 0x1
     return eip == NATIVE_PAIRS_ENTRY ? esp - 0x3cu : eip == NATIVE_PAIRS_RESUME_PAIR ? esp + 0x28u : esp;
 }
 
+static int rays_resume(uint32_t eip) {
+    return eip == RAYS_RESUME_H || eip == RAYS_RESUME_W;
+}
+
 static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     lift_ctx *c = g_c;
     uint8_t fx[512 + 64], *fxa = (uint8_t *)(((uintptr_t)fx + 63u) & ~(uintptr_t)63u);
@@ -1715,6 +1978,7 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     }
     memset(GP(g_arena_lo), 0, g_arena - g_arena_lo);
     g_arena = g_arena_lo;
+    g_rays_n = 0u;
     memset(g_cov, 0, sizeof g_cov);
     memset(o->calls, 0, sizeof o->calls);
     o->n_calls = 0;
@@ -1743,6 +2007,7 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
                                : native_tiles_entry(k->h->entry) >= 0 ? esp0 - 4u
                                : pairs_resume(k->h->entry)            ? pairs_frame(k->h->entry, esp0) + 0x44u
                                : k->h->entry == NATIVE_MINV_RESUME    ? esp0 - 8u
+                               : rays_resume(k->h->entry)             ? k->h->r[LM_EBP] + 12u
                                                                       : esp0 + 4u + pop)
                             : esp0;
     o->live_esp = final_esp;
@@ -1772,9 +2037,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     rec_ref *refs = NULL;
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
     int cases[NATIVE_N] = {0}, bad[NATIVE_N] = {0}, back[NATIVE_N] = {0}, unmapped[NATIVE_N] = {0}, image[NATIVE_N] = {0}, fi;
-    uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u;
+    uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u, rays_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
-                                                "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0"};
+                                                "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -1808,7 +2073,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u && native_tiles_entry(h->entry) < 0 && h->entry != NATIVE_BLEND_RESUME &&
             h->entry != NATIVE_FRUSTUM_RESUME && h->entry != NATIVE_PAIRS_ENTRY && !pairs_resume(h->entry) &&
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
-            h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME) {
+            h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry)) {
             ++other;
             continue;
         }
@@ -1858,13 +2123,14 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     for (i = 0u; i < n; ++i) {
         const rec_ref *k = &refs[i];
         uint32_t j, pop = k->h->entry == 0x1156a650u || k->h->entry == NATIVE_PAIRS_ENTRY || k->h->entry == BILIN_ENTRY ||
-                                  k->h->entry == NATIVE_ATTR_ENTRY
+                                  k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY
                               ? 4u
                           : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
                           : k->h->entry == NATIVE_EQ_ENTRY                                                                ? 0u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = k->h->entry == NATIVE_MINV_RESUME                              ? 11
+        fi = k->h->entry == RAYS_ENTRY || rays_resume(k->h->entry)            ? 12
+             : k->h->entry == NATIVE_MINV_RESUME                              ? 11
              : k->h->entry == NATIVE_DBFIND_ENTRY                             ? 10
              : k->h->entry == NATIVE_ATTR_ENTRY                               ? 9
              : k->h->entry == NATIVE_EQ_ENTRY                                 ? 8
@@ -1892,6 +2158,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                                      : pg == PAIRS_RDATA_B ? g_rdata_b
                                      : pg == MINV_MONE_PAGE ? g_mone_page
                                      : pg == MINV_EPS_PAGE  ? g_eps_page
+                                     : pg == RAYS_RDATA    ? g_rdata_rays
                                                            : NULL;
                 if (img == NULL || (uint64_t)r->addr + r->len > pg + 4096u || memcmp(img + (r->addr - pg), k->bytes[j], r->len) != 0) {
                     image_ok = 0;
@@ -1912,6 +2179,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             G32(pairs_frame(k->h->entry, k->h->r[LM_ESP]) + 0x3cu) = SENTINEL; /* the return address (cell_pairs.h) */
         } else if (fi == 11) {
             /* matrix_inverses.h: the run ends at the call of 0x113e0990 (run_rec's g_stop); [ESP] is the frame's */
+        } else if (fi == 12 && rays_resume(k->h->entry)) {
+            G32(k->h->r[LM_EBP] + 4u) = SENTINEL; /* the return address, above the frame (ray_vertices.h) */
         } else {
             G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
         }
@@ -1927,10 +2196,14 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         } else {
             char name[64];
             uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+            g_rays_stubs = fi == 12;
+            for (j = 0u; j < 64u; ++j) g_rays_h[j] = fbits((float)j - 32.0f);
+            g_rays_mix = 0x0000ffffu;
             run_rec(k, 0, pop, &a);
             live_native_counts(n0);
             run_rec(k, 1, pop, &b);
             live_native_counts(n1);
+            g_rays_stubs = 0;
             sprintf(name, "%08x recorded call %u", k->h->entry, k->h->call);
             bad[fi] += compare(name, (int)i, &a, &b);
             if (fi == 2) {
@@ -1942,6 +2215,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             } else if (fi == 11) {
                 back[fi] += n1[23] != n0[23]; /* declined (the lifted function makes the call at the end either way) */
                 minv_ran += n1[22] - n0[22];
+            } else if (fi == 12) {
+                back[fi] += n1[25] != n0[25]; /* declined (the stubs of the callees run either way) */
+                rays_ran += n1[24] - n0[24];
             } else {
                 back[fi] += b.fallback;
             }
@@ -1960,6 +2236,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         if (fi == 2) printf(" core_runs=%llu", (unsigned long long)tiles_ran);
         if (fi == 5) printf(" core_runs=%llu", (unsigned long long)pairs_ran);
         if (fi == 11) printf(" core_runs=%llu", (unsigned long long)minv_ran);
+        if (fi == 12) printf(" core_runs=%llu", (unsigned long long)rays_ran);
         printf("\n");
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
@@ -2049,15 +2326,17 @@ int main(int argc, char **argv) {
         fseek(f, (long)(PAIRS_RDATA_A - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_a, 1u, sizeof g_rdata_a, f) != sizeof g_rdata_a ||
         fseek(f, (long)(PAIRS_RDATA_B - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_b, 1u, sizeof g_rdata_b, f) != sizeof g_rdata_b ||
         fseek(f, (long)(MINV_MONE_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_mone_page, 1u, sizeof g_mone_page, f) != sizeof g_mone_page ||
-        fseek(f, (long)(MINV_EPS_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_eps_page, 1u, sizeof g_eps_page, f) != sizeof g_eps_page) {
+        fseek(f, (long)(MINV_EPS_PAGE - 0x10000000u), SEEK_SET) != 0 || fread(g_eps_page, 1u, sizeof g_eps_page, f) != sizeof g_eps_page ||
+        fseek(f, (long)(RAYS_RDATA - 0x10000000u), SEEK_SET) != 0 || fread(g_rdata_rays, 1u, sizeof g_rdata_rays, f) != sizeof g_rdata_rays) {
         fprintf(stderr, "test_native64: cannot read %s\n", argv[1]);
         return 2;
     }
     fclose(f);
     if (argc == 4 && strcmp(argv[2], "cases") == 0) {
         reserve_low(); /* before lifted.dll is loaded and lift_ctx_create allocates */
-        if (g_block_used[DEVICE_PAGE >> 16] != 1u || VirtualAlloc(GP(DEVICE_PAGE), 4096u, MEM_COMMIT, PAGE_READWRITE) != GP(DEVICE_PAGE)) {
-            fprintf(stderr, "test_native64: cannot commit the page of 0x120f5ccc\n");
+        if (g_block_used[DEVICE_PAGE >> 16] != 1u || VirtualAlloc(GP(DEVICE_PAGE), 4096u, MEM_COMMIT, PAGE_READWRITE) != GP(DEVICE_PAGE) ||
+            VirtualAlloc(GP(RAYS_GLOBALS), 4096u, MEM_COMMIT, PAGE_READWRITE) != GP(RAYS_GLOBALS)) {
+            fprintf(stderr, "test_native64: cannot commit the pages of 0x120f5ccc and 0x120fb7b8\n");
             return 2;
         }
         g_block_used[DEVICE_PAGE >> 16] = 3u; /* no case's page, nor the arena */
@@ -2066,6 +2345,7 @@ int main(int argc, char **argv) {
         lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
         g_c->budget = g_c->limit = ~0ull;
         set_pages(DEVICE_PAGE, 4096u);
+        set_pages(RAYS_GLOBALS, 4096u);
         device_page();
         return run_cases(argv[3], page);
     }
@@ -2076,11 +2356,12 @@ int main(int argc, char **argv) {
     map_region(SIGN_PAGE, 4096u, 0u); /* reserves from 0x11740000: MINV_MONE_PAGE is in it */
     memcpy(GP(SIGN_PAGE), g_sign_page, sizeof g_sign_page);
     memcpy(GP(MINV_MONE_PAGE), g_mone_page, sizeof g_mone_page);
-    map_region(DEVICE_PAGE, 4096u, 0u);
+    map_region(DEVICE_PAGE, RAYS_GLOBALS + 4096u - DEVICE_PAGE, 0u); /* one 64 KiB block: 0x120f5ccc and 0x120fb7b8 */
     device_page();
-    map_region(PAIRS_RDATA_A, MINV_EPS_PAGE + 4096u - PAIRS_RDATA_A, 0u); /* to MINV_EPS_PAGE, in the same 64 KiB block */
+    map_region(PAIRS_RDATA_A, MINV_EPS_PAGE + 4096u - PAIRS_RDATA_A, 0u); /* to MINV_EPS_PAGE (RAYS_RDATA), one 64 KiB block */
     memcpy(GP(PAIRS_RDATA_A), g_rdata_a, sizeof g_rdata_a);
     memcpy(GP(MINV_EPS_PAGE), g_eps_page, sizeof g_eps_page);
+    memcpy(GP(RAYS_RDATA), g_rdata_rays, sizeof g_rdata_rays);
     map_region(PAIRS_RDATA_B, 4096u, 0u);
     memcpy(GP(PAIRS_RDATA_B), g_rdata_b, sizeof g_rdata_b);
     map_region(PAIRS_GLOBALS, 0x2000u, 0u);
@@ -2098,6 +2379,8 @@ int main(int argc, char **argv) {
     set_pages(PAIRS_RDATA_B, 4096u);
     set_pages(MINV_MONE_PAGE, 4096u);
     set_pages(MINV_EPS_PAGE, 4096u);
+    set_pages(RAYS_RDATA, 4096u);
+    set_pages(RAYS_GLOBALS, 4096u);
     set_pages(PAIRS_GLOBALS, 0x2000u);
     set_pages(PAIRS_T_LO, PAIRS_T_HI - PAIRS_T_LO);
     g_snap_data = malloc(DATA_SIZE);
@@ -2238,6 +2521,22 @@ int main(int argc, char **argv) {
             (void)f19;
             (void)f20;
         }
+        {
+            uint64_t c0[NATIVE_COUNTS], c1[NATIVE_COUNTS];
+            int f19, f20;
+            double l10, n10;
+            g_rays_stubs = 1;
+            l10 = bench_one(make_rays, 0, 2000, &f19);
+            live_native_counts(c0);
+            n10 = bench_one(make_rays, 1, 2000, &f20);
+            live_native_counts(c1);
+            g_rays_stubs = 0;
+            printf("0x113e1550 (synthetic: 4 i of 8 full points past the bound, n 256, the callees this harness's stubs, from "
+                   "the entry to the ret): lifted %.2f us, native %.2f us per call (%.1fx), %llu core runs, %llu declined\n",
+                   l10 * 1e6, n10 * 1e6, l10 / n10, (unsigned long long)(c1[24] - c0[24]), (unsigned long long)(c1[25] - c0[25]));
+            (void)f19;
+            (void)f20;
+        }
         (void)f1;
         (void)f3;
         return 0;
@@ -2366,6 +2665,26 @@ int main(int argc, char **argv) {
         live_native_counts(n1);
         printf("0x11450ea0: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran %llu "
                "times\n", iterations, bad10, fb10, g_changed, (unsigned long long)(n1[22] - n0[22]));
+        bad += bad10;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[NATIVE_COUNTS], n1[NATIVE_COUNTS], r0[8], r1[8];
+        int fb10, bad10;
+        live_native_counts(n0);
+        live_native_rays_stats(r0);
+        g_rays_stubs = 1;
+        bad10 = differential("0x113e1550", make_rays, iterations, &fb10, 25);
+        g_rays_stubs = 0;
+        live_native_counts(n1);
+        live_native_rays_stats(r1);
+        printf("0x113e1550: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran %llu "
+               "times (ended at the ret %llu, handed back at the call of 0x11368fd0 %llu, before the call of 0x11359a80 %llu, "
+               "elsewhere %llu; %llu i walked, %llu full points below the bound, %llu at or past it, %llu simple points)\n",
+               iterations, bad10, fb10, g_changed, (unsigned long long)(n1[24] - n0[24]), (unsigned long long)(r1[0] - r0[0]),
+               (unsigned long long)(r1[1] - r0[1]), (unsigned long long)(r1[2] - r0[2]), (unsigned long long)(r1[3] - r0[3]),
+               (unsigned long long)(r1[4] - r0[4]), (unsigned long long)(r1[5] - r0[5]), (unsigned long long)(r1[6] - r0[6]),
+               (unsigned long long)(r1[7] - r0[7]));
         bad += bad10;
     }
     return bad != 0;

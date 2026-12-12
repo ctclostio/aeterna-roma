@@ -106,7 +106,7 @@ CORES = {0x1156A650: "port/native/dxt1_strip.h", 0x1018CE70: "port/native/grid_c
          0x103C0230: "port/native/terrain_sample.h",
          0x100FF8F0: "port/native/string_find.h", 0x100F28A0: "port/native/string_equals.h",
          0x10D99350: "port/native/unit_attribute.h", 0x10D9A080: "port/native/db_find_row.h",
-         0x11450EA0: "port/native/matrix_inverses.h"}
+         0x11450EA0: "port/native/matrix_inverses.h", 0x113E1550: "port/native/ray_vertices.h"}
 COMMON = ("port/native/live_native.c", "port/native/native_guest.h")
 HARNESS = ("port/native/native_cases.h", "port/native/test_native32.c", "port/native/test_native64.c")
 
@@ -119,7 +119,7 @@ CAPTURE_LINE = re.compile(r"^native capture:\s+(.*)$", re.M)
 CAPTURE_ITEM = re.compile(r"([0-9a-f]{8}) (\d+) calls, (\d+) recorded, (\d+) not recorded")
 INDEX = {0x1156A650: 0, 0x1018CE70: 1, 0x1156D710: 2, 0x11357E10: 3, 0x11448AA0: 4, 0x1038A6A0: 5,
          0x103C0230: 6, 0x100FF8F0: 7, 0x100F28A0: 8, 0x10D99350: 9, 0x10D9A080: 10,
-         0x11450EA0: 11}  # the stand-ins' order in live.exe's report lines
+         0x11450EA0: 11, 0x113E1550: 12}  # the stand-ins' order in live.exe's report lines
 # Counts of a recorded-calls run that depend on where the 32-bit process has free memory (its build and layout),
 # not on the calls: how many went to their own addresses and how many were moved.
 PLACEMENT = ("own", "moved")

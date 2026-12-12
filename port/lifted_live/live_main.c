@@ -6497,10 +6497,13 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
  * entry is its resume point) the rows walked and the elements made; for 0x11448aa0 (whose entry is its resume point)
  * the frustums walked, those tested against planes and the planes tested; for 0x1038a6a0 (whose entries are its entry
  * and the returns of its calls) where its runs ended, the entries walked, the ids appended and the pairs resumed; for
- * 0x11450ea0 (whose entry is its resume point) where its runs ended, the inverses made and the rows stored. */
-#define LIVE_NATIVE_N 12
+ * 0x11450ea0 (whose entry is its resume point) where its runs ended, the inverses made and the rows stored; for
+ * 0x113e1550 (whose entries are its entry and the returns of its calls) where its runs ended, the i walked and the
+ * points made of each kind. */
+#define LIVE_NATIVE_N 13
 static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0",
-                                                          "103c0230", "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0"};
+                                                          "103c0230", "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0",
+                                                          "113e1550"};
 /* The stand-ins that leave by returning, as a lifted function does (scripts/lift/live_ops.py NATIVE_RETURNS; live_native.c):
  * a linked call reaches them. The others leave through lift_leave and stay with run(). */
 static const uint32_t g_native_returns[] = {0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u};
@@ -6511,6 +6514,7 @@ void live_native_blend_stats(uint64_t out[2]);
 void live_native_frustum_stats(uint64_t out[3]);
 void live_native_pairs_stats(uint64_t out[8]);
 void live_native_minv_stats(uint64_t out[7]);
+void live_native_rays_stats(uint64_t out[8]);
 int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
 static int g_link = 1;                /* --link 0|1: linked calls (live_link_set), on unless 0 */
@@ -6748,10 +6752,11 @@ static void report(int stopped) {
                (unsigned long long)k[4]);
     }
     {
-        uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3], pr[8], mv[7];
+        uint64_t n[2 * LIVE_NATIVE_N], t[6], b[2], fr[3], pr[8], mv[7], ry[8];
         int k;
         live_native_counts(n);
         live_native_pairs_stats(pr);
+        live_native_rays_stats(ry);
         live_native_tiles_stats(t);
         live_native_blend_stats(b);
         live_native_frustum_stats(fr);
@@ -6786,6 +6791,11 @@ static void report(int stopped) {
                "determinant); %llu inverses of P, %llu of V made; rows stored %llu and %llu times\n", (unsigned long long)mv[0],
                (unsigned long long)mv[1], (unsigned long long)mv[2], (unsigned long long)mv[3], (unsigned long long)mv[4],
                (unsigned long long)mv[5], (unsigned long long)mv[6]);
+        printf("native 113e1550 runs:         ended %llu at the ret, handed back %llu at the call of 11368fd0, %llu before "
+               "the call of 11359a80, %llu elsewhere; %llu i walked, %llu full points below the bound, %llu at or past it, "
+               "%llu simple points\n", (unsigned long long)ry[0], (unsigned long long)ry[1], (unsigned long long)ry[2],
+               (unsigned long long)ry[3], (unsigned long long)ry[4], (unsigned long long)ry[5], (unsigned long long)ry[6],
+               (unsigned long long)ry[7]);
         if (g_native_capture[0] != '\0') {
             uint64_t calls[LIVE_NATIVE_N], written[LIVE_NATIVE_N], skipped[LIVE_NATIVE_N];
             live_native_capture_counts(calls, written, skipped);
@@ -6981,7 +6991,7 @@ int main(int argc, char **argv) {
             g_lua_trace = argv[i + 1];
         } else if (strcmp(argv[i], "--native-skip") == 0) {
             uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230, 100ff8f0, 100f28a0, 10d99350, 10d9a080, 11450ea0)");
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710, 11357e10, 11448aa0, 1038a6a0, 103c0230, 100ff8f0, 100f28a0, 10d99350, 10d9a080, 11450ea0, 113e1550)");
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }

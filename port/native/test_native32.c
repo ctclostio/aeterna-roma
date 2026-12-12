@@ -39,6 +39,7 @@
 #include "layer_blend.h"
 #include "matrix_inverses.h"
 #include "native_cases.h"
+#include "ray_vertices.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -4669,6 +4670,494 @@ static void rec_minv(const native_case_head *h, const char *head, minv_stats *st
     minv_compare(r, fl, h->mxcsr, head, st);
 }
 
+/* ==== 0x113e1550: points along the float pairs of a range, each a 28-byte record (ray_vertices.h) ================
+ * A case lays out this, its object, the pairs, the byte array, the records, Q, P and (mostly) the range in the case
+ * block, the frame in this thread's stack, and starts at the entry or at a return of one of the two calls (RESUME_H:
+ * ST0 the call's float; RESUME_W: EAX the three floats it wrote) with the frame the original has there. The original
+ * runs from there to its ret (run_seg; its calls reach this harness's stubs at 0x11368fd0 and 0x11359a80); the core
+ * runs on the same memory and, when it hands back, the original runs on from the core's hand-back with its state.
+ * Both take their FP state from one fxsave image (g_fx_mode). Compared: the case block and the stack (the frame
+ * included) but [S - REC_MARGIN, S - 0x10) (the stubs' frames) and EBP+8 (where seg_stop's pushfd writes), EAX..EDI,
+ * ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87 state (FCW, FSW, tags, ST0-7). The glue declines RESUME_H when the
+ * x87 control word unmasks an exception: every FCW here masks them all. */
+#define RAYS_LO NATIVE_RAYS_ENTRY
+#define RAYS_HI 0x113e1a51u      /* one past `ret 4` at 0x113e1a4e */
+#define RAYS_RDATA 0x11758000u   /* the page of 0x1175810c and 0x117580f4 */
+#define RAYS_GLOBALS 0x120fb000u /* the page of 0x120fb7b8 and 0x120fb808 (.data) */
+
+typedef struct rays_stats {
+    int cases, mismatches, compared, raised, declined, at[3], stop[4], own, moved, unmapped, image_differs, kinds[16];
+    unsigned long long rows, near_pts, far_pts, simple_pts;
+} rays_stats;
+
+/* The stubs: the float 0x11368fd0 returns and the floats 0x11359a80 writes are made from what they were passed
+ * (masked by g_rays_mix) and, for the first, g_rays_h[its call count & 63], so a wrong argument shows. */
+static uint32_t g_rays_hn, g_rays_h[64], g_rays_mix, g_rays_tmp;
+
+/* A page table for the core (native_guest.h): the pages of the case block and the stack (or of a recorded call's
+ * blocks) and the image's pages the core reads, so that it hands back before a read of an unmapped page as it does in
+ * live.exe, where the original faults. */
+static uint8_t *g_rays_pt[1u << 20];
+
+static void rays_pt_mark(uint32_t lo, uint32_t hi, int on) {
+    uint32_t page;
+    for (page = lo >> 12; page < ((uint64_t)hi + 0xfffu) >> 12; ++page) {
+        g_rays_pt[page] = on ? (uint8_t *)(uintptr_t)(page << 12 | 1u) : NULL;
+    }
+}
+
+static void rays_pt_image(int on) {
+    rays_pt_mark(TABLE_PAGE, TABLE_PAGE + 0x1000u, on);
+    rays_pt_mark(RAYS_RDATA, RAYS_RDATA + 0x1000u, on);
+    rays_pt_mark(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, on);
+    rays_pt_mark(RAYS_GLOBALS, RAYS_GLOBALS + 0x1000u, on);
+}
+
+/* The original's result at [addr, addr + 4) becomes memory's (seg_stop's pushfd wrote the original's there). */
+static void rays_res_patch(uint32_t addr) {
+    uint32_t i;
+    for (i = 0u; i < g_nruns; ++i) {
+        if (addr >= g_runs[i].lo && (uint64_t)addr + 4u <= g_runs[i].hi) {
+            memcpy(g_runs[i].res + (addr - g_runs[i].lo), NATIVE_GP(addr), 4u);
+        }
+    }
+}
+
+/* 0x11368fd0: thiscall, four arguments (`ret 0x10`), a float in ST0. */
+static __declspec(naked) void rays_height_stub(void) {
+    __asm {
+        mov eax, [esp+0xc]
+        mov edx, [eax]
+        xor edx, [eax+4]
+        xor edx, [esp+4]
+        xor edx, [esp+8]
+        xor edx, [esp+0x10]
+        xor edx, ecx
+        and edx, g_rays_mix
+        mov eax, g_rays_hn
+        inc g_rays_hn
+        and eax, 63
+        xor edx, dword ptr [g_rays_h + eax*4]
+        mov g_rays_tmp, edx
+        fld dword ptr [g_rays_tmp]
+        mov eax, 0x5eed0101
+        mov ecx, 0x5eed0102
+        mov edx, 0x5eed0103
+        pcmpeqd xmm4, xmm4
+        xorps xmm6, xmm6
+        ret 0x10
+    }
+}
+
+/* 0x11359a80: thiscall, four arguments (`ret 0x10`): three floats to its first argument, which it returns in EAX. */
+static __declspec(naked) void rays_displace_stub(void) {
+    __asm {
+        push esi
+        push edi
+        mov edi, [esp+0xc]
+        mov esi, [esp+0x14]
+        mov edx, [esp+0x10]
+        xor edx, [esp+0x18]
+        xor edx, ecx
+        and edx, g_rays_mix
+        mov eax, [esi]
+        xor eax, edx
+        mov [edi], eax
+        mov eax, [esi+4]
+        xor eax, edx
+        mov [edi+4], eax
+        mov eax, [esi+8]
+        xor eax, edx
+        mov [edi+8], eax
+        mov eax, edi
+        mov ecx, 0x5eed0202
+        mov edx, 0x5eed0203
+        pop edi
+        pop esi
+        pcmpeqd xmm5, xmm5
+        ret 0x10
+    }
+}
+
+/* ray_vertices.h leaves 0x113e17ff's fstp to the includer (live_native.c: a byte thunk). */
+static void native_rays_fstp(uint32_t addr) {
+    __asm {
+        mov eax, addr
+        fstp dword ptr [eax]
+    }
+}
+
+/* The case's FP state, as fp_setup loads it in a randomised case, into g_fx_in (x87, MXCSR, XMM0-7). */
+static __declspec(naked) void rays_fx_image(void) {
+    __asm {
+        pushad
+        call fp_setup
+        lea eax, g_fx_in
+        fxsave [eax]
+        fninit
+        fldcw g_fcw_default
+        ldmxcsr g_mx_default
+        popad
+        ret
+    }
+}
+
+static uint32_t rays_flags(const native_rays_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_RAYS_FL_SUB: return sub_flags(o->fl_a, o->fl_b);
+    case NATIVE_RAYS_FL_LOGIC: return logic_flags(o->fl_a);
+    case NATIVE_RAYS_FL_ADD: return add_flags(o->fl_a, o->fl_b);
+    default: return ((o->fl_a >> 8) & 0xd5u) | ((o->fl_a & 1u) != 0u ? 0x800u : 0u);
+    }
+}
+
+static __declspec(noinline) int rays_core(uint32_t eip, const uint32_t r[8], const uint8_t x[8][16], uint32_t budget,
+                                          native_rays_out *o) {
+    return native_rays_run(g_rays_pt, eip, r, x, budget, o);
+}
+
+/* The core under the case's FP state (g_fx_in); its MXCSR, XMM and x87 state after it in g_mx_out and g_fx_out. */
+static __declspec(noinline) int run_native_rays(uint32_t eip, const uint32_t r[8], const uint8_t x[8][16], uint32_t budget,
+                                                native_rays_out *o) {
+    int st = -1;
+    __try {
+        fp_setup();
+        st = rays_core(eip, r, x, budget, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+/* The case: memory in g_runs (snapshot taken), the FP state in g_fx_in (g_fx_mode set), the start eip, registers r
+ * (ESP r[4]), flags fl. S: the frame; ebp: EBP after the prologue. */
+static void rays_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, uint32_t budget, uint32_t S, uint32_t ebp,
+                         const char *head, rays_stats *st) {
+    native_rays_out o;
+    cpu_state so, sn;
+    DWORD oc = 0u;
+    uint32_t i, oe = 0u, oa = 0u, nmx;
+    static __declspec(align(16)) uint8_t fx_case[512], fx_nat[512];
+    uint8_t x[8][16];
+    int nat, ok, ok2 = 1, bad = 0;
+    ++st->at[eip == NATIVE_RAYS_ENTRY ? 0 : eip == NATIVE_RAYS_RESUME_H ? 1 : 2];
+    memcpy(fx_case, g_fx_in, sizeof fx_case);
+    memcpy(x, g_fx_in + 160, sizeof x);
+    memset(&o, 0, sizeof o);
+    nat = run_native_rays(eip, r, (const uint8_t(*)[16])x, budget, &o);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+        memcpy(sn.fx, g_fx_out, sizeof sn.fx);
+        memcpy(so.fx, fx_case, sizeof so.fx);
+        memcpy(&so.mxcsr, fx_case + 24, 4u);
+        sn.mxcsr = g_mx_out;
+        bad |= cmp_fp(&so, &sn); /* the FP state as the case's (the fstp not run) */
+    } else {
+        runs_copy(2);
+        g_rays_hn = 0u;
+        ok = run_seg(eip, r, fl);
+        save_state(&so);
+        oc = g_exc_code;
+        oe = g_exc_eip;
+        oa = g_exc_addr;
+        runs_copy(1);
+        runs_copy(2);
+        g_rays_hn = 0u;
+        (void)run_native_rays(eip, r, (const uint8_t(*)[16])x, budget, &o);
+        memcpy(fx_nat, g_fx_out, sizeof fx_nat);
+        nmx = g_mx_out;
+        if (o.done) {
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = rays_flags(&o);
+            memcpy(sn.xmm, o.xmm, sizeof sn.xmm);
+            sn.mxcsr = nmx;
+            memcpy(sn.fx, fx_nat, sizeof sn.fx);
+            if (o.eip != (uint32_t)(uintptr_t)&seg_stop) {
+                rep("  the core returned to 0x%08x\n", o.eip);
+                bad = 1;
+            }
+        } else { /* the original on from the core's hand-back, with the core's XMM registers, MXCSR and x87 state */
+            memcpy(g_fx_in, fx_nat, sizeof fx_nat);
+            memcpy(g_fx_in + 24, &nmx, 4u);
+            memset(g_fx_in + 28, 0, 4u);
+            memcpy(g_fx_in + 160, o.xmm, 128u);
+            ok2 = run_seg(o.eip, o.r, rays_flags(&o));
+            memcpy(g_fx_in, fx_case, sizeof fx_case);
+            save_state(&sn);
+        }
+        if (!ok && !ok2 && oc == g_exc_code && oe == g_exc_eip && oa == g_exc_addr) {
+            ++st->raised; /* both fault at the same instruction and address: memory as the original left it */
+            bad |= rec_cmp("memory at the fault", 1, S - REC_MARGIN, S - 0x10u, 0);
+        } else if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)oc, oe, oa);
+            if (!ok2) {
+                rep("  the composition raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip,
+                    g_exc_addr);
+            }
+            bad = 1;
+        } else if (!ok2) {
+            rep("  the original, run on from the core's 0x%08x, raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", o.eip,
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            ++st->stop[o.done ? 0 : o.eip == NATIVE_RAYS_AT_HEIGHT ? 1 : o.eip == NATIVE_RAYS_AT_DISPLACE ? 2 : 3];
+            st->rows += o.rows;
+            st->near_pts += o.near_pts;
+            st->far_pts += o.far_pts;
+            st->simple_pts += o.simple_pts;
+            rays_res_patch(ebp + 8u);
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, S - 0x10u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s at 0x%08x (%s), %u rows, %u/%u/%u points; registers in", nat > 0 ? "stopped" : nat == 0 ? "declined" : "raised",
+            o.eip, o.done ? "ret" : "handed back", o.rows, o.near_pts, o.far_pts, o.simple_pts);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* A float: mostly in [lo, hi), sometimes NaN, infinite, denormal, zero or huge. */
+static uint32_t r_float(float lo, float hi, int odd) {
+    static const uint32_t k[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7f800000u, 0xff800000u, 0x00000001u,
+                                 0x80000001u, 0x007fffffu, 0x80000000u, 0x00000000u, 0x7f7fffffu, 0x5f000000u,
+                                 0x7fc12345u, 0xffd00000u};
+    if (odd && rn(3) == 0u) return k[rn(sizeof k / sizeof k[0])];
+    return bitsf(lo + (hi - lo) * frand());
+}
+
+/* Kinds: 0-4 from the entry; 5 RESUME_H; 6 RESUME_W; 7 odd floats; 8 a record over this's floats (+0x18..0x30), the
+ * pairs, the byte array or the range (its end: i then runs on); 9 a record over the frame's copies of a record
+ * (S+0x34..0x80); 10 the object, the pointer to the pairs, the pairs or the records unmapped; 11 an MXCSR the core
+ * declines; 12 this over the frame (declined); 13 a large n; 14 first > end (i runs on to unmapped pairs or records);
+ * 15 a small budget of steps (the core hands back where the budget ends). The pages past the case block are reserved,
+ * not committed: a read or write there faults. Resume frames have a weight of 0 or -0 at times (no call of 0x11359a80). Aliases are only those whose writes stay in the case block or the frame's copies: a record over a
+ * pointer, m or the frame's counters would have the original write wherever a float points in this process. So kinds
+ * 8 and 9 have one i and one or two points (the records are contiguous: one or two, 0x1c bytes each). */
+static void rays_case(int it, rays_stats *st) {
+    static const uint16_t fcws[5] = {0x027fu, 0x007fu, 0x037fu, 0x0e7fu, 0x067fu};
+    uint32_t kind = rn(16), S, E, ebp, self, obj, holder, arr, bytes, base, arg, Q, P, first, end, count, n, m, i, j, r[8], fl;
+    uint32_t eip, budget = NATIVE_RAYS_MAX, nrec;
+    int odd = kind == 7u;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    g_thp = g_treg + 0x40u;
+    E = g_stack_top - 0x40u - 4u * rn(16);
+    ebp = E - 4u;
+    S = (ebp & ~0xfu) - 0xb0u;
+    /* this and what it points to */
+    self = kind == 12u ? S + 4u * rn(0x30u) : t_take(0x60u, 4u); /* +0x34..0x60: room for a record over +0x18..0x30 */
+    first = kind == 14u ? 3u + rn(3) : rn(4);
+    end = kind == 14u ? rn(3) : kind == 8u || kind == 9u ? first + 1u : first + (rn(10) == 0u ? 0u : 1u + rn(5));
+    count = kind == 14u ? 8u : end - first;
+    n = kind == 13u ? 0x400u + rn(0x4000u) : rn(8) == 0u ? rn(2) : 2u + rn(300);
+    /* m up to 100 at times: from the entry, c meets k (and k halves to 4) only after tens of points */
+    m = kind == 8u || kind == 9u ? 1u + rn(2) : rn(10) == 0u ? 0u : rn(6) == 0u ? 24u + rn(137) : 1u + rn(24);
+    obj = t_take(0xcu, 4u);
+    holder = t_take(4u, 4u);
+    arr = t_take(8u * (first + count) + 0x40u, 4u);
+    bytes = t_take(first + count + 0x40u, 4u);
+    nrec = m * (first + count);
+    base = rn(12) == 0u ? 0u : t_take(0x1cu * nrec + 4u, 4u);
+    Q = t_take(0x10u, 4u);
+    P = t_take(0x74u, 4u);
+    arg = rn(4) == 0u ? E + 8u + 4u * rn(4) : t_take(0x40u, 4u);
+    native_wr32(arg, first);
+    native_wr32(arg + 4u, end);
+    native_wr32(self, obj);
+    native_wr32(self + 4u, n);
+    native_wr32(self + 8u, holder);
+    native_wr32(self + 0xcu, bytes);
+    /* the bounds sometimes on the values t and d2 take (t: multiples of 0.5; d2 = t*t with a pair {1, 0}): comiss's
+     * "equal" */
+    native_wr32(self + 0x10u, rn(3) == 0u   ? bitsf(0.5f * (float)rn(97))
+                              : rn(4) == 0u ? r_float(0.0f, 4000.0f, odd) /* near points for tens of points: c meets k */
+                                            : r_float(0.0f, 48.0f, odd));
+    native_wr32(self + 0x14u, m);
+    native_wr32(self + 0x18u, r_float(-1000.0f, 1000.0f, odd));
+    native_wr32(self + 0x1cu, r_float(-1000.0f, 1000.0f, odd));
+    {
+        const float r1 = 4000.0f * frand(), r2 = r1 + (rn(4) == 0u ? 0.0f : 60000.0f * frand());
+        const float q1 = 0.5f * (float)rn(80), q2 = q1 + 0.5f * (float)rn(40);
+        const int sq = rn(4) == 0u;
+        native_wr32(self + 0x20u, odd && rn(4) == 0u ? r_float(0.0f, 1.0f, 1) : bitsf(sq ? q1 * q1 : r1));
+        native_wr32(self + 0x24u, odd && rn(4) == 0u ? r_float(0.0f, 1.0f, 1) : bitsf(sq ? q2 * q2 : r2));
+    }
+    native_wr32(self + 0x28u, rnd());
+    native_wr32(self + 0x2cu, rnd());
+    native_wr32(self + 0x30u, Q);
+    native_wr32(Q + 0xcu, P);
+    native_wr32(P + 0x10u, r_float(-4.0f, 4.0f, odd));
+    native_wr32(P + 0x70u, rnd());
+    native_wr32(obj + 8u, base);
+    native_wr32(holder, arr);
+    for (i = 0u; i < first + count + 1u; ++i) {
+        const int unit = rn(4) == 0u; /* {1, 0} or {0, 1}: d2 = t*t */
+        const uint32_t which = rn(2);
+        native_wr32(arr + 8u * i, unit ? (which ? 0x3f800000u : 0u) : r_float(-1.0f, 1.0f, odd));
+        native_wr32(arr + 8u * i + 4u, unit ? (which ? 0u : 0x3f800000u) : r_float(-1.0f, 1.0f, odd));
+    }
+    for (i = 0u; i < first + count + 0x40u; ++i) *NATIVE_GP(bytes + i) = (uint8_t)(rn(3) == 0u ? 0u : rn(3) == 0u ? 1u + rn(255) : 1u);
+    *NATIVE_GP(NATIVE_RAYS_FLAG_A) = (uint8_t)(rn(5) == 0u ? 1u + rn(255) : 0u);
+    *NATIVE_GP(NATIVE_RAYS_FLAG_B) = (uint8_t)(rn(2) == 0u ? 0u : 1u);
+    if (kind == 8u && base != 0u) { /* the run's records (at most 0x38 bytes) over another structure */
+        const uint32_t w = rn(4);
+        uint32_t at;
+        if (w == 0u) {
+            at = self + 0x18u + 4u * rn(3); /* inside this +0x18..0x58 */
+        } else if (w == 1u) {
+            at = arr + 8u * first + 4u * rn(3); /* the pairs and the 0x40 bytes after them */
+        } else if (w == 2u) {
+            at = bytes + first + rn(4u);
+        } else {
+            at = arg < g_treg || arg >= g_treg + TREG_SIZE ? self + 0x18u : arg + 4u * rn(2u); /* its end (or first) */
+        }
+        base = at - 0x1cu * m * first;
+        native_wr32(obj + 8u, base);
+    }
+    if (kind == 9u && base != 0u) { /* the run's records (at most 0x38 bytes) over the frame's copies of a record */
+        base = S + 0x34u + 4u * rn(6) - 0x1cu * m * first;
+        native_wr32(obj + 8u, base);
+    }
+    if (kind == 10u) { /* the object, the pointer to the pairs, the pairs or the records unmapped */
+        const uint32_t w = rn(4);
+        if (w == 0u) {
+            native_wr32(self, g_treg + TREG_SIZE + 0x100u);
+        } else if (w == 1u) {
+            native_wr32(self + 8u, g_treg + TREG_SIZE + 0x800u);
+        } else if (w == 2u) {
+            native_wr32(holder, g_treg + TREG_SIZE + 0x1000u);
+        } else {
+            native_wr32(obj + 8u, g_treg + TREG_SIZE + 0x2000u);
+        }
+    }
+    if (odd && rn(2) == 0u) { /* NaNs of different payloads on both sides of an addss or mulss */
+        static const uint32_t nans[] = {0x7fc00000u, 0xffc00001u, 0x7fa00000u, 0x7fc12345u, 0xffd00000u, 0xff800001u};
+        native_wr32(self + 0x18u, nans[rn(6)]);
+        native_wr32(self + 0x1cu, nans[rn(6)]);
+        for (i = 0u; i < first + count + 1u; ++i) {
+            if (rn(2) == 0u) native_wr32(arr + 8u * i, nans[rn(6)]);
+            if (rn(2) == 0u) native_wr32(arr + 8u * i + 4u, nans[rn(6)]);
+        }
+    }
+    for (i = 0u; i < 64u; ++i) g_rays_h[i] = r_float(-200.0f, 200.0f, odd);
+    g_rays_mix = rn(3) == 0u ? 0u : rn(2) == 0u ? 0x0000ffffu : 0x807fffffu;
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    fp_case_setup(fcws[rn(5)], pick_depth());
+    g_mx_in = kind == 11u ? (rn(2) ? 0x9f80u : 0x1f00u | rn(64)) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    if (kind == 15u) budget = rn(40);
+    /* where it starts */
+    eip = kind == 5u ? NATIVE_RAYS_RESUME_H : kind == 6u ? NATIVE_RAYS_RESUME_W : NATIVE_RAYS_ENTRY;
+    if (eip != NATIVE_RAYS_ENTRY && (count == 0u || m == 0u)) eip = NATIVE_RAYS_ENTRY;
+    native_wr32(ebp + 4u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(ebp + 8u, arg);
+    if (eip == NATIVE_RAYS_ENTRY) {
+        r[1] = self;
+        r[4] = E;
+    } else { /* the frame at a return of a call (0x113e17ef or 0x113e1878), of point j of i */
+        const uint32_t ci = first + rn(count), cj = rn(m), k = 4u << rn(5);
+        const uint32_t x = r_float(-1000.0f, 1000.0f, odd), y = r_float(-1000.0f, 1000.0f, odd);
+        const uint32_t w = rn(3) == 0u ? 0x3f800000u : rn(4) == 0u ? (rn(2) ? 0x80000000u : 0u) : r_float(-0.5f, 1.0f, odd);
+        native_wr32(ebp, rnd());
+        native_wr32(S + 0x10u, w);
+        native_wr32(S + 0x14u, ci);
+        native_wr32(S + 0x18u, rn(4) == 0u ? k - rn(2) : rn(70)); /* c: k at 0x113e18ed, k - 1 at the next point */
+        native_wr32(S + 0x1cu, bitsf(0.5f * (float)(1u << rn(14))));
+        native_wr32(S + 0x20u, r_float(0.0f, 4000.0f, odd));
+        native_wr32(S + 0x24u, cj);
+        native_wr32(S + 0x28u, native_rd32(arr + 8u * ci));
+        native_wr32(S + 0x2cu, native_rd32(arr + 8u * ci + 4u));
+        native_wr32(S + 0x30u, rn(16) == 0u ? g_treg + TREG_SIZE + 0x2000u : P);
+        native_wr32(S + 0x4cu, w);
+        native_wr32(S + 0x50u, x);
+        native_wr32(S + 0x54u, y);
+        native_wr32(S + 0x60u, x);
+        native_wr32(S + 0x64u, 0u);
+        native_wr32(S + 0x68u, 0u);
+        native_wr32(S + 0x6cu, 0u);
+        r[3] = self;
+        r[4] = S;
+        r[5] = ebp;
+        r[6] = k;
+        r[7] = m * ci + cj;
+        if (eip == NATIVE_RAYS_RESUME_H) {
+            if (g_x87_npop < 8u && rn(3) == 0u) { /* ST0: a value the fstp rounds, overflows or makes a NaN of */
+                static const uint64_t odd87[] = {0x7ff8000000000000ull, 0x7ff0000000000001ull, 0x47f0000000000000ull,
+                                                 0x3690000000000000ull, 0x0000000000000001ull, 0x3ff0000000000001ull,
+                                                 0xfff0000000000000ull, 0x8000000000000000ull};
+                g_x87_vals[7u - g_x87_npop] = odd87[rn(8)];
+            }
+        } else {
+            const uint32_t h = r_float(-200.0f, 200.0f, odd);
+            native_wr32(S + 0x40u, x);
+            native_wr32(S + 0x44u, h);
+            native_wr32(S + 0x48u, y);
+            native_wr32(S + 0x8cu, x);
+            native_wr32(S + 0x90u, h);
+            native_wr32(S + 0x94u, y);
+            r[0] = rn(8) == 0u ? t_take(12u, 4u) : S + 0xa4u;
+            for (i = 0u; i < 3u; ++i) native_wr32(r[0] + 4u * i, r_float(-1000.0f, 1000.0f, odd));
+            if (rn(16) == 0u) r[0] = g_treg + TREG_SIZE + 0x3000u; /* unmapped: declined, the original faults */
+        }
+    }
+    fl = rnd() & FLAGS_MASK;
+    g_fx_mode = 0u;
+    rays_fx_image();
+    g_fx_mode = 1u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x113e1550 case %d: kind %u, from 0x%08x, range %u..%u, n %u, m %u, records at 0x%08x, flags %u/%u, "
+                  "mxcsr %04x, budget %u", it, kind, eip, first, end, n, m, native_rd32(obj + 8u),
+            *NATIVE_GP(NATIVE_RAYS_FLAG_A), *NATIVE_GP(NATIVE_RAYS_FLAG_B), g_mx_in, budget);
+    rays_compare(eip, r, fl, budget, S, ebp, head, st);
+    g_fx_mode = 0u;
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_rays(const native_case_head *h, const char *head, rays_stats *st) {
+    uint32_t r[8], i, fl = 0u, ebp, S;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    ebp = h->entry == NATIVE_RAYS_ENTRY ? g_esp0 - 4u : r[5];
+    S = (ebp & ~0xfu) - 0xb0u;
+    native_wr32(ebp + 4u, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    for (i = 0u; i < 64u; ++i) g_rays_h[i] = bitsf((float)i - 32.0f);
+    g_rays_mix = 0x0000ffffu;
+    for (i = 0u; i < g_nruns; ++i) rays_pt_mark(g_runs[i].lo, g_runs[i].hi, 1);
+    rays_pt_image(1);
+    runs_copy(0);
+    rays_compare(h->entry, r, fl, NATIVE_RAYS_MAX, S, ebp, head, st);
+    for (i = 0u; i < g_nruns; ++i) rays_pt_mark(g_runs[i].lo, g_runs[i].hi, 0);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -4682,6 +5171,7 @@ static int run_cases(const char *path) {
     attr_stats ast;
     dbfind_stats dst;
     minv_stats mst;
+    rays_stats ryst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -4702,6 +5192,7 @@ static int run_cases(const char *path) {
     memset(&ast, 0, sizeof ast);
     memset(&dst, 0, sizeof dst);
     memset(&mst, 0, sizeof mst);
+    memset(&ryst, 0, sizeof ryst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -4711,7 +5202,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -4736,13 +5227,15 @@ static int run_cases(const char *path) {
         attr = h.entry == ATTR_LO;
         dbf = h.entry == DBFIND_LO;
         minv = h.entry == NATIVE_MINV_RESUME;
+        rays = h.entry == NATIVE_RAYS_ENTRY || h.entry == NATIVE_RAYS_RESUME_H || h.entry == NATIVE_RAYS_RESUME_W;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv) {
+            !dbf && !minv && !rays) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays ? &tiles_dummy
+                                                                                                  : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -4754,6 +5247,7 @@ static int run_cases(const char *path) {
         ast.cases += attr;
         dst.cases += dbf;
         mst.cases += minv;
+        ryst.cases += rays;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -4780,6 +5274,7 @@ static int run_cases(const char *path) {
             ast.unmapped += attr;
             dst.unmapped += dbf;
             mst.unmapped += minv;
+            ryst.unmapped += rays;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -4817,6 +5312,9 @@ static int run_cases(const char *path) {
         if (minv) {
             if (delta == 0u) ++mst.own; else ++mst.moved;
         }
+        if (rays) {
+            if (delta == 0u) ++ryst.own; else ++ryst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -4825,13 +5323,14 @@ static int run_cases(const char *path) {
             if (rg[i]->flags & NATIVE_RANGE_IMAGE) { /* a page of the image this process has mapped with its bytes */
                 const uint32_t page = rg[i]->addr & ~0xfffu;
                 if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE && page != PAIRS_RDATA_A && page != PAIRS_RDATA_B &&
-                     page != MINV_MONE_PAGE && page != MINV_EPS_PAGE) ||
+                     page != MINV_MONE_PAGE && page != MINV_EPS_PAGE && page != RAYS_RDATA) ||
                     (uint64_t)rg[i]->addr + rg[i]->len > page + 0x1000u || memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
                     image_ok = 0;
                 }
             } else if (rg[i]->flags & NATIVE_RANGE_FIXED) { /* .data variables, at their own addresses in this process's pages */
                 const uint64_t a = rg[i]->addr, e = a + rg[i]->len;
-                if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI)) {
+                if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI) ||
+                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u)) {
                     memcpy(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len);
                 } else {
                     image_ok = 0;
@@ -4891,6 +5390,8 @@ static int run_cases(const char *path) {
             dst.mismatches += dbf;
             mst.image_differs += minv;
             mst.mismatches += minv;
+            ryst.image_differs += rays;
+            ryst.mismatches += rays;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -4913,6 +5414,8 @@ static int run_cases(const char *path) {
             rec_dbfind(&h, head, &dst);
         } else if (minv) {
             rec_minv(&h, head, &mst);
+        } else if (rays) {
+            rec_rays(&h, head, &ryst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -5004,13 +5507,21 @@ static int run_cases(const char *path) {
            "image_differs=%d identity=%d inverse=%d tiny=%d inv_p=%d inv_v=%d inv_m=%d stored1=%d stored2=%d\n", mst.cases,
            mst.mismatches, mst.compared, mst.handed_back, mst.own, mst.moved, mst.unmapped, mst.image_differs, mst.path[0],
            mst.path[1], mst.path[2], mst.inverses[0], mst.inverses[1], mst.inverses[2], mst.stored[0], mst.stored[1]);
+    printf("recorded 0x113e1550: %d cases, %d mismatches, %d compared, %d faulted alike, %d declined, %d at their own "
+           "addresses, %d moved, %d not mapped\n", ryst.cases, ryst.mismatches, ryst.compared, ryst.raised, ryst.declined,
+           ryst.own, ryst.moved, ryst.unmapped);
+    printf("RESULT original recorded 113e1550 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d from_entry=%d from_height=%d from_displace=%d ret=%d at_height=%d at_displace=%d "
+           "at_other=%d rows=%llu near=%llu far=%llu simple=%llu\n", ryst.cases, ryst.mismatches, ryst.compared, ryst.raised,
+           ryst.declined, ryst.own, ryst.moved, ryst.unmapped, ryst.image_differs, ryst.at[0], ryst.at[1], ryst.at[2],
+           ryst.stop[0], ryst.stop[1], ryst.stop[2], ryst.stop[3], ryst.rows, ryst.near_pts, ryst.far_pts, ryst.simple_pts);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
                    fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0 &&
                    fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
                    ast.mismatches == 0 && ast.unmapped == 0 && dst.mismatches == 0 && dst.unmapped == 0 &&
-                   mst.mismatches == 0 && mst.unmapped == 0
+                   mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0
                ? 0
                : 1;
 }
@@ -5044,6 +5555,11 @@ int main(int argc, char **argv) {
     static const uint8_t minv_abs[16] = {0xffu, 0xffu, 0xffu, 0x7fu, 0xffu, 0xffu, 0xffu, 0x7fu,
                                          0xffu, 0xffu, 0xffu, 0x7fu, 0xffu, 0xffu, 0xffu, 0x7fu};
     minv_stats mst;
+    static const uint8_t rays_head[8] = {0x55u, 0x8bu, 0xecu, 0x83u, 0xe4u, 0xf0u, 0x81u, 0xecu}; /* push ebp; mov ebp, esp; and esp, -16; sub esp, */
+    static const uint8_t rays_call_h[5] = {0xe8u, 0xdcu, 0x77u, 0xf8u, 0xffu}; /* 0x113e17ef call 0x11368fd0 */
+    static const uint8_t rays_call_w[5] = {0xe8u, 0x03u, 0x82u, 0xf7u, 0xffu}; /* 0x113e1878 call 0x11359a80 */
+    static const uint8_t rays_limit[4] = {0x00u, 0x00u, 0x00u, 0x45u};          /* 2048.0f at 0x1175810c */
+    rays_stats ryst;
     blend_stats bst;
     bilin_stats lst;
     frustum_stats fst;
@@ -5085,18 +5601,18 @@ int main(int argc, char **argv) {
     map_fixed(DXT_ENTRY, TILES_HI, "0x1156a650 and 0x1156d710");
     map_fixed(CELLS_ENTRY, CELLS_END, "0x1018ce70");
     map_fixed(PUSH_LO, PUSH_HI, "0x100eaf40");
-    map_fixed(DEVICE_PAGE, DEVICE_PAGE + 0x1000u, "the page of 0x120f5ccc");
+    map_fixed(DEVICE_PAGE, RAYS_GLOBALS + 0x1000u, "the pages of 0x120f5ccc and 0x120fb7b8");
     map_fixed(FREE_ENTRY, FIND_HI, "0x100f28a0, the 0x100fcc50/0x100fcc80 stubs and 0x100ff8f0"); /* from 0x100f0000 */
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
-    map_fixed(BLEND_LO, BLEND_HI, "0x11357e10");
+    map_fixed(BLEND_LO, NATIVE_RAYS_DISPLACE_FN + 6u, "0x11357e10 and the stub at 0x11359a80");
     map_fixed(FRUSTUM_LO, FRUSTUM_HI, "0x11448aa0");
     map_fixed(FRUSTUM_SIGN_PAGE, FRUSTUM_SIGN_PAGE + 0x1000u, "image page 0x11745000");
     map_fixed(PAIRS_LO, PAIRS_HI, "0x1038a450 and 0x1038a6a0");
     map_fixed(VPUSH_LO, VPUSH_HI, "0x101a2d50");
-    map_fixed(SEGS_LO, SEGS_HI, "0x11366550");
+    map_fixed(SEGS_LO, NATIVE_RAYS_HEIGHT_FN + 6u, "0x11366550 and the stub at 0x11368fd0");
     map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
     map_fixed(ATTR_LO, DBFIND_HI, "0x10d99350 and 0x10d9a080");
-    map_fixed(PAIRS_RDATA_A, MINV_EPS_PAGE + 0x1000u, "image pages 0x11750000 and 0x11758000");
+    map_fixed(PAIRS_RDATA_A, MINV_EPS_PAGE + 0x1000u, "image pages 0x11750000-0x11758fff"); /* MINV_EPS_PAGE is RAYS_RDATA */
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
     map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
@@ -5120,11 +5636,13 @@ int main(int argc, char **argv) {
     read_image(f, PAIRS_RDATA_B, 0x1000u);
     map_fixed(MINV_LO, MINV_HI, "0x11450ea0");
     map_fixed(NATIVE_MINV_LEAF, MINV_LEAF_HI, "0x115b4c90");
-    map_fixed(NATIVE_MINV_EXIT, NATIVE_MINV_EXIT + 6u, "the 0x113e0990 stub");
+    map_fixed(NATIVE_MINV_EXIT, RAYS_HI, "the 0x113e0990 stub and 0x113e1550"); /* one 64 KiB block */
     read_image(f, MINV_LO, MINV_HI - MINV_LO);
     read_image(f, NATIVE_MINV_LEAF, MINV_LEAF_HI - NATIVE_MINV_LEAF);
     read_image(f, MINV_MONE_PAGE, 0x1000u);
     read_image(f, MINV_EPS_PAGE, 0x1000u);
+    read_image(f, RAYS_LO, RAYS_HI - RAYS_LO);
+    read_image(f, RAYS_RDATA, 0x1000u);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -5171,6 +5689,11 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_MINV_EPS, minv_eps, 4u);
     expect_bytes(NATIVE_MINV_ONE, one, 4u);
     expect_bytes(NATIVE_MINV_MONE, minv_mone, 4u);
+    expect_bytes(RAYS_LO, rays_head, 8u);
+    expect_bytes(RAYS_HI - 3u, ret4, 3u);
+    expect_bytes(NATIVE_RAYS_AT_HEIGHT, rays_call_h, 5u);
+    expect_bytes(0x113e1878u, rays_call_w, 5u);
+    expect_bytes(NATIVE_RAYS_LIMIT, rays_limit, 4u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -5178,6 +5701,8 @@ int main(int argc, char **argv) {
     put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
     put_stub(FREE_ENTRY, (uint32_t)(uintptr_t)&h_free);
     put_stub(NATIVE_MINV_EXIT, (uint32_t)(uintptr_t)&seg_stop); /* 0x113e0990: the run ends at its call */
+    put_stub(NATIVE_RAYS_HEIGHT_FN, (uint32_t)(uintptr_t)&rays_height_stub);
+    put_stub(NATIVE_RAYS_DISPLACE_FN, (uint32_t)(uintptr_t)&rays_displace_stub);
     FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
     memcpy(g_table_pristine, NATIVE_GP(TABLE_PAGE), 4096u);
 
@@ -5266,6 +5791,13 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         minv_case(it, &mst);
     }
+    memset(&ryst, 0, sizeof ryst);
+    rays_pt_mark(g_treg, g_treg + TREG_SIZE, 1);
+    rays_pt_mark(g_trun[1].lo, g_trun[1].hi, 1);
+    rays_pt_image(1);
+    for (it = 0; it < iters; ++it) {
+        rays_case(it, &ryst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -5336,6 +5868,12 @@ int main(int argc, char **argv) {
            mst.stored[1], mst.handed_back, mst.kinds[13], mst.kinds[14], mst.kinds[0], mst.kinds[1], mst.kinds[2],
            mst.kinds[3], mst.kinds[4], mst.kinds[5], mst.kinds[6], mst.kinds[7], mst.kinds[8], mst.kinds[9], mst.kinds[10],
            mst.kinds[11], mst.kinds[12], mst.kinds[13], mst.kinds[14], mst.kinds[15]);
+    printf("0x113e1550: %d cases, %d mismatches, %d compared (from the entry %d, the return of 0x11368fd0 %d, of 0x11359a80 "
+           "%d; ended at the ret %d, handed back at the call of 0x11368fd0 %d, before the call of 0x11359a80 %d, elsewhere "
+           "%d; %llu i walked, %llu full points below the bound, %llu at or past it, %llu simple points), %d declined "
+           "(kinds 11-12 are cases it must decline: %d/%d), %d faulted alike\n", ryst.cases, ryst.mismatches, ryst.compared,
+           ryst.at[0], ryst.at[1], ryst.at[2], ryst.stop[0], ryst.stop[1], ryst.stop[2], ryst.stop[3], ryst.rows,
+           ryst.near_pts, ryst.far_pts, ryst.simple_pts, ryst.declined, ryst.kinds[11], ryst.kinds[12], ryst.raised);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -5358,7 +5896,7 @@ int main(int argc, char **argv) {
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
-                   ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0
+                   ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0
                ? 0
                : 1;
 }
