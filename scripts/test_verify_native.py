@@ -128,7 +128,8 @@ def identity(**over) -> dict:
                                "1038a6a0": {"ran": 7 if name == "on" else 0, "handed_back": 0},
                                "103c0230": {"ran": 8 if name == "on" else 0, "handed_back": 0},
                                "100ff8f0": {"ran": 9 if name == "on" else 0, "handed_back": 0},
-                               "100f28a0": {"ran": 10 if name == "on" else 0, "handed_back": 0}},
+                               "100f28a0": {"ran": 10 if name == "on" else 0, "handed_back": 0},
+                               "11456d10": {"ran": 11 if name == "on" else 0, "handed_back": 0}},
                     "capture": {"1156a650": {"calls": 5, "recorded": 5, "not_recorded": 0},
                                 "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0},
                                 "1156d710": {"calls": 3, "recorded": 3, "not_recorded": 0},
@@ -137,7 +138,8 @@ def identity(**over) -> dict:
                                 "1038a6a0": {"calls": 7, "recorded": 7, "not_recorded": 0},
                                 "103c0230": {"calls": 8, "recorded": 8, "not_recorded": 0},
                                 "100ff8f0": {"calls": 9, "recorded": 9, "not_recorded": 0},
-                                "100f28a0": {"calls": 10, "recorded": 10, "not_recorded": 0}} if name == "off" else None}
+                                "100f28a0": {"calls": 10, "recorded": 10, "not_recorded": 0},
+                                "11456d10": {"calls": 11, "recorded": 11, "not_recorded": 0}} if name == "off" else None}
              for name in ("off", "on")}
     r = {"ticks": {"a": vn.TICKS, "b": vn.TICKS, "both": vn.TICKS, "identical": vn.TICKS, "one_side_only": [], "differing": 0},
          "conditions": {"same": True, "different": [], "not_recorded": []}, "sides": sides}
@@ -295,6 +297,30 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual({int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]+)", m.group(1))}, set(live_ops.NATIVE_RETURNS))
         self.assertLessEqual(set(live_ops.NATIVE_RETURNS), set(live_ops.NATIVE))
         self.assertEqual(set(vn.INDEX), set(live_ops.NATIVE))
+
+    def test_indexes_agree(self):
+        """INDEX (the order of live.exe's report lines) is the index of each stand-in in live_main.c's g_native_names
+        and live_native.c's entries[] (positional, then [k] = designated), and their sizes are NATIVE_N."""
+        import re  # noqa: PLC0415
+
+        def table(path: Path, pattern: str, item: str) -> tuple[dict[int, int], int]:
+            m = re.search(pattern, path.read_text(encoding="utf-8"), re.S)
+            self.assertIsNotNone(m, path)
+            out, k = {}, 0
+            for at, value in re.findall(r"(?:\[(\d+)\]\s*=\s*)?" + item, m.group(2)):
+                k = int(at) if at else k
+                out[int(value, 16)] = k
+                k += 1
+            return out, int(m.group(1))
+
+        names, n_main = table(ROOT / "port" / "lifted_live" / "live_main.c",
+                              r"#define LIVE_NATIVE_N (\d+).*?g_native_names\[LIVE_NATIVE_N\]\s*=\s*\{([^}]*)\}", r'"([0-9a-f]{8})"')
+        entries, n_native = table(ROOT / "port" / "native" / "live_native.c",
+                                  r"#define NATIVE_N (\d+)u.*?entries\[NATIVE_N\]\s*=\s*\{([^}]*)\}", r"0x([0-9a-f]{8})u")
+        self.assertEqual(names, vn.INDEX)
+        self.assertEqual(entries, vn.INDEX)
+        self.assertEqual(n_main, n_native)
+        self.assertLess(max(vn.INDEX.values()), n_native)
 
     def test_bench_lines(self):
         f = vn.bench_figures(BENCH)
