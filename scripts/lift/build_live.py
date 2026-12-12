@@ -107,6 +107,7 @@ EXPORTS = (
     "live_native_blend_stats", "live_native_frustum_stats", "live_native_pairs_stats", "live_link_set",
     "live_native_minv_stats",
     "live_native_rays_stats",
+    "live_native_rbind_stats", "live_native_cbind_stats",
 )
 LIVE_GEN_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W0", "/O2", "/guard:cf-", "/GS-", "/bigobj"]
 EXTRA_SHARD_FUNCS = 600
@@ -231,6 +232,8 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
             raise toolchain.BuildError(f"live_ops.NATIVE {a:08x} is neither an inventory function (or not in --slice) nor "
                                        "a row of port/lifted_live/extra_functions.tsv")
         targets[a] = inv_map[a] if a in inv_map else extra_map[a]
+    for a in live_ops.NATIVE_LINKED - (live_ops.NATIVE_RETURNS & hot_active):
+        raise toolchain.BuildError(f"live_ops.NATIVE_LINKED {a:08x} is not a hot stand-in of NATIVE_RETURNS")
     probed = {f.addr for f in live_probes.holders(list(probes), functions) if f.addr not in targets}
     for a in probed:
         targets[a] = inv_map[a]

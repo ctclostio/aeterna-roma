@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cbuffer_binds.h"
 #include "cell_pairs.h"
 #include "db_find_row.h"
 #include "dxt1_strip.h"
@@ -41,6 +42,7 @@
 #include "native_cases.h"
 #include "ray_vertices.h"
 #include "spatial_insert.h"
+#include "resource_binds.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
@@ -5583,6 +5585,461 @@ static void rec_sins(const native_case_head *h, const char *head, sins_stats *st
     (void)sins_compare(NULL, r, fl, (const uint8_t *)h->xmm, (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && !st7, head, st);
 }
 
+/* ==== 0x11464310 and 0x11464040: a shader's bindings against the ones bound before (resource_binds.h, cbuffer_binds.h)
+ * A case runs the original bytes from the entry (or 0x11464040's resume point 0x11464133, ESP = E - 0x20) with jump_guest;
+ * [E], the return address, is seg_stop, and so is the device page's method +0x9c (0x11464040's update calls it first),
+ * so a run ends at the `ret` (ESP E + 0x10 or E + 0x18) or at an update's first call (ESP E - 0x24). The core runs on the
+ * same memory; when it ran to the ret its registers and flags are derived as live_native.c derives them, else the
+ * original bytes run on from where it handed back (TOP, TAIL or UPDATE) with its registers and flags, to the same stop.
+ * Compared: every byte of the case's memory outside the dead stack [S - REC_MARGIN, the original's final ESP), EAX..EDI,
+ * ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87 state (neither function touches them). A case the core declines must
+ * leave memory as it was. Every pointer of a case is mapped here (the core has no page table in this process: the
+ * unmapped cases are test_native64.c's), and so is the byte 0x120ffa30 (FORCE_PAGE, set by each case). */
+#define BINDS_LO NATIVE_CBIND_ENTRY
+#define BINDS_HI 0x1146450cu   /* one past the jump table 0x1146442c (0x38 dwords) after 0x11464310's `ret 0xc` */
+#define BINDS_PAGE 0x11464000u /* the image page of the jump table */
+#define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu)
+#define CBIND_END 0x1146419cu  /* one past 0x11464040's second `ret 0x14` at 0x11464199 */
+#define RBIND_END 0x1146442bu  /* one past 0x11464310's `ret 0xc` at 0x11464428 */
+#define CBIND_NINSN 116u       /* instructions in 0x11464040..0x11464199 (linear disassembly) */
+#define RBIND_NINSN 94u        /* instructions in 0x11464310..0x11464428 */
+static uint8_t g_cov_binds[BINDS_HI - BINDS_LO];
+
+/* Coverage: the original single-stepped from the case's state (TF set by the popfd of jump_guest), every EIP inside
+ * BINDS_LO..BINDS_HI marked, until EIP reaches seg_stop (the ret, or an update's first call); memory is restored by
+ * the caller. An uncompared run. */
+static void binds_step(uint32_t eip, const uint32_t r[8], uint32_t fl) {
+    int ok = 1;
+    memcpy(g_in, r, sizeof g_in);
+    g_esp0 = r[4];
+    g_target = eip;
+    g_in_fl = 0x302u | (fl & FLAGS_MASK);
+    g_step_lo = BINDS_LO;
+    g_step_hi = BINDS_HI;
+    g_cov = g_cov_binds;
+    g_step_ret = (uint32_t)(uintptr_t)&seg_stop;
+    g_step_on = 1u;
+    __try {
+        jump_guest();
+    } __except (orig_filter(GetExceptionInformation())) {
+        ok = 0;
+    }
+    g_step_on = 0u;
+    if (!ok) {
+        fp_reset();
+    }
+}
+
+typedef struct binds_stats {
+    int cases, mismatches, compared, handed_back, raised, own, moved, unmapped, image_differs, stepped;
+    int at_ret, at_top, at_other, from_resume, kinds[24];
+    unsigned long long units; /* bindings or slots the core finished */
+} binds_stats;
+
+typedef struct binds_res {
+    uint32_t r[8], eip, fl, done, units;
+} binds_res;
+
+static __declspec(noinline) int binds_core(uint32_t eip, const uint32_t r[8], binds_res *b) {
+    if (eip == NATIVE_RBIND_ENTRY) {
+        native_rbind_out o;
+        if (!native_rbind_run(NULL, r, &o)) return 0;
+        memcpy(b->r, o.r, sizeof b->r);
+        b->eip = o.eip;
+        b->done = o.done;
+        b->units = o.bindings;
+        b->fl = o.fl_kind == NATIVE_RBIND_FL_SUB ? sub_flags(o.fl_a, o.fl_b) : logic_flags(o.fl_a);
+    } else {
+        native_cbind_out o;
+        if (!native_cbind_run(NULL, eip, r, &o)) return 0;
+        memcpy(b->r, o.r, sizeof b->r);
+        b->eip = o.eip;
+        b->done = o.done;
+        b->units = o.slots;
+        b->fl = o.fl_kind == NATIVE_CBIND_FL_ADD ? add_flags(o.fl_a, o.fl_b) : sub_flags(o.fl_a, o.fl_b);
+    }
+    return 1;
+}
+
+static __declspec(noinline) int run_native_binds(uint32_t eip, const uint32_t r[8], binds_res *b) {
+    int st;
+    __try {
+        st = binds_core(eip, r, b);
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+    }
+    return st;
+}
+
+/* The case: memory in g_runs (snapshot taken), registers r at eip (ESP = S), flags fl; [E] is seg_stop. */
+static void binds_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const char *head, binds_stats *st) {
+    binds_res b;
+    cpu_state so, sn;
+    DWORD oc = 0u;
+    /* lo: the lowest ESP either function has before a fault (the exception's records go below it) */
+    uint32_t S = r[4], i, oe = 0u, oa = 0u,
+             lo = eip == NATIVE_RBIND_ENTRY ? S - NATIVE_RBIND_BELOW : eip == NATIVE_CBIND_ENTRY ? S - NATIVE_CBIND_BELOW : S;
+    int nat, ok, ok2 = 1, bad = 0;
+    st->from_resume += eip == NATIVE_CBIND_RESUME;
+    memset(&b, 0, sizeof b);
+    nat = run_native_binds(eip, r, &b);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(eip, r, fl);
+        save_state(&so);
+        oc = g_exc_code;
+        oe = g_exc_eip;
+        oa = g_exc_addr;
+        runs_copy(1);
+        runs_copy(2);
+        memset(&b, 0, sizeof b);
+        (void)run_native_binds(eip, r, &b);
+        if (b.done) {
+            fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+            save_state(&sn);
+            memcpy(sn.r, b.r, sizeof sn.r);
+            sn.fl = b.fl;
+            if (b.eip != (uint32_t)(uintptr_t)&seg_stop) {
+                rep("  the core returned to 0x%08x\n", b.eip);
+                bad = 1;
+            }
+        } else {
+            ok2 = run_seg(b.eip, b.r, b.fl);
+            save_state(&sn);
+        }
+        if (!ok && !ok2 && oc == g_exc_code && oe == g_exc_eip && oa == g_exc_addr) {
+            ++st->raised; /* both fault at the same instruction and address: memory as the original left it */
+            bad |= rec_cmp("memory at the fault", 1, S - REC_MARGIN, lo, 0);
+        } else if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)oc, oe, oa);
+            bad = 1;
+        } else if (!ok2) {
+            rep("  the original, run on from the core's 0x%08x, raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", b.eip,
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            st->at_ret += b.done != 0u;
+            st->at_top += !b.done && (b.eip == NATIVE_RBIND_TOP || b.eip == NATIVE_CBIND_TOP);
+            st->at_other += !b.done && b.eip != NATIVE_RBIND_TOP && b.eip != NATIVE_CBIND_TOP;
+            st->units += b.units;
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, so.r[4], 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s at 0x%08x; registers in", nat > 0 ? (b.done ? "ran to the ret" : "handed back") : nat == 0 ? "declined" : "raised",
+            b.eip);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* Where a case puts nothing the case block holds 0 or a pointer into the block (0x40 bytes of room after it): a dword
+ * that a case's own writes turn into a pointer (0x11464310's kind 19 writes an r over a later binding's p, whose +8 is
+ * then read as an r) points at mapped bytes, as the core needs here, with no page table to hand such a case back. The
+ * values the functions append are below 0x10000: one written over the return address makes the `ret` fault in both runs. */
+static uint32_t binds_fill(void) {
+    return rn(4) == 0u ? 0u : g_treg + 0x40u + 4u * rn((TREG_SIZE - 0x100u) / 4u);
+}
+
+static void binds_case_start(void) {
+    uint32_t i;
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, binds_fill());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    g_thp = g_treg + 0x40u;
+    fp_case_setup(0x027fu, rn(4));
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+}
+
+/* 0x11464310's cases, as test_native64.c's make_rbind draws them, every pointer mapped. Kinds (rn(20)): 0-9 ordinary;
+ * 10 a binding with p = 0; 11 more bindings than 0x80; 12 none; 13 arg1, arg2 or this's count over the frame
+ * [E-0x14, E+0x10) (declined); 14 a p+8 or a slot of arg3 over the frame (handed back), or an r inside the frame (its +4
+ * read for the jump only); 15 the list's data so that an append lands in the frame; 16 arg1 = arg2; 17 the list over
+ * arg3's slots; 18 the tail's slots running into the frame; 19 a slot of arg3 over a binding's +8 (its r, half of them,
+ * at the case block's end, so that the q the slot's write makes it faults at +0x3c: the block's next 64 KiB are
+ * reserved, never committed) or an r+0x30. (arg1 over a slot or under the list, whose writes make the count a pointer,
+ * is test_native64.c's.) */
+static void rbind_case(int it, binds_stats *st) {
+    uint32_t kind = rn(20), E, lo, self, count, arr, list, a1, a2, a3, nslots, i, prefix, stop, tail_end, r[8], fl;
+    uint32_t rs[0x80u + 24u], ps[0x80u + 24u];
+    char head[320];
+    ++st->cases;
+    ++st->kinds[kind];
+    binds_case_start();
+    E = g_stack_top - 0x10u - 4u * rn(48);
+    lo = E - NATIVE_RBIND_BELOW;
+    count = kind == 12u ? 0u : kind == 11u ? 0x81u + rn(20) : rn(20);
+    self = t_take(0x60u, 4u);
+    arr = t_take(12u * count + 16u, 4u);
+    nslots = (count > 0x80u ? count : 0x80u) + 4u;
+    a3 = t_take(4u * nslots, 4u);
+    list = t_take(4u * (count + 0x80u) + 16u, 4u);
+    a1 = t_take(4u, 4u);
+    a2 = t_take(4u, 4u);
+    prefix = rn(3) == 0u ? count : rn(count + 1u);
+    stop = kind == 10u && count != 0u ? rn(count) : count;
+    for (i = 0u; i < count; ++i) {
+        uint32_t e = arr + 12u * i, p = 0u, rr = 0u, q = 0u;
+        if (i != stop) {
+            p = t_take(0x10u, 4u);
+            rr = rn(6) != 0u ? t_take(0x40u, 4u) : 0u;
+            if (rr != 0u) {
+                native_wr32(rr + 4u, rn(8) == 0u ? rnd() : rn(0x40));
+                native_wr32(rr + 0x30u, rn(0x10000));
+            }
+            q = rn(3) == 0u ? 0u : t_take(0x40u, 4u);
+            if (q != 0u) NATIVE_GP(q + 0x3cu)[0] = (uint8_t)rn(2);
+            native_wr32(p + 8u, rr);
+        }
+        native_wr32(e, p);
+        native_wr32(e + 8u, q);
+        rs[i] = rr;
+        ps[i] = p;
+    }
+    tail_end = count + (rn(4) == 0u ? 0x80u : rn(12));
+    for (i = 0u; i < nslots; ++i) {
+        uint32_t v;
+        if (i < count) {
+            v = i < prefix ? rs[i] : rn(3) == 0u ? 0u : rn(2) ? rs[i] : rnd();
+            if (i >= prefix && v == rs[i] && rn(2)) v = rs[i] + 0x40u;
+        } else {
+            v = i < tail_end ? rnd() | 1u : 0u;
+        }
+        native_wr32(a3 + 4u * i, v);
+    }
+    native_wr32(self + 0x38u, count);
+    native_wr32(self + 0x3cu, arr);
+    native_wr32(self + 0x54u, list);
+    switch (kind) {
+    case 13:
+        if (rn(3) == 0u) a1 = lo + 4u * rn(9);
+        else if (rn(2)) a2 = lo + rn(0x22);
+        else self = lo + rn(0x20) - 0x38u;
+        break;
+    case 14:
+        if (count != 0u && ps[i = rn(count)] != 0u) {
+            if (rn(2)) native_wr32(arr + 12u * i, lo - 8u + 4u * rn(8)); /* p+8 in the frame */
+            else native_wr32(ps[i] + 8u, lo - 4u + 4u * rn(4));        /* r inside the frame */
+        } else {
+            a3 = lo - 4u * rn(count + 1u);
+        }
+        break;
+    case 15:
+        list = lo - 4u * rn(6);
+        native_wr32(self + 0x54u, list);
+        break;
+    case 16:
+        a2 = a1;
+        break;
+    case 17:
+        list = a3 + 4u * rn(8);
+        native_wr32(self + 0x54u, list);
+        break;
+    case 18: {
+        const uint32_t k = count + 1u + rn(6);
+        for (i = 0u; i < k; ++i) native_wr32(lo - 4u * k + 4u * i, i < count ? native_rd32(a3 + 4u * i) : rnd() | 1u);
+        a3 = lo - 4u * k;
+        break;
+    }
+    case 19:
+        if (count != 0u) {
+            i = rn(count);
+            if (rs[i] != 0u && rn(2)) {
+                a3 = rs[i] + 0x30u - 4u * i;
+            } else {
+                a3 = arr + 12u * i + 8u - 4u * i;
+                if (ps[i] != 0u && rn(2)) { /* r at the block's end: the q the slot's write makes it, +0x3c, faults */
+                    const uint32_t rr = g_treg + TREG_SIZE - 0x34u;
+                    native_wr32(rr + 4u, rn(0x40));
+                    native_wr32(rr + 0x30u, rn(0x10000));
+                    native_wr32(ps[i] + 8u, rr);
+                }
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[1] = self;
+    r[4] = E;
+    native_wr32(E + 0x10u + 4u * rn(8), 0u); /* a tail walk that reaches the stack ends here, inside the compared run */
+    native_wr32(E, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(E + 4u, a1);
+    native_wr32(E + 8u, a2);
+    native_wr32(E + 0xcu, a3);
+    fl = rnd() & FLAGS_MASK;
+    runs_copy(0);
+    if (it % 64 == 0) {
+        ++st->stepped;
+        binds_step(NATIVE_RBIND_ENTRY, r, fl);
+        runs_copy(2);
+    }
+    sprintf(head, "0x11464310 case %d: kind %u, %u bindings (p = 0 at %u), prefix %u, tail to %u; this %08x arg1 %08x arg2 %08x "
+                  "arg3 %08x list %08x, E %08x", it, kind, count, stop, prefix, tail_end, self, a1, a2, a3, list, E);
+    binds_compare(NATIVE_RBIND_ENTRY, r, fl, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* 0x11464040's cases, as test_native64.c's make_cbind draws them, every pointer mapped: from the entry, or (a third) from
+ * the resume point 0x11464133 with the frame as the original leaves it there. Kinds (rn(20)): 0-9 ordinary; 10 a key of
+ * 0; 11 every buffer bound before and up to date (to the ret); 12 no slots; 13 arg2, arg3 or this's count over the frame
+ * [E-0x20, E+0x18) (declined); 14 the list's data so that an append lands in the frame; 15 arg2 = arg3; 16 the list
+ * over arg5; 17 a buffer's +0x14 object over its own +0x24; 18 arg5's slot (the first, or one of the first four) over a
+ * buffer's +0x24, every object with a buffer, and half the time b in that slot (b+0x24's write then changes it); 19
+ * every buffer to update. (arg5's slot over arg2, whose write makes the count a pointer, and arg5's slots over this or a
+ * buffer's +0x14, where its writes make an index or a 0 pointer, are test_native64.c's: here the core has no page table
+ * to hand them back.) */
+static void cbind_case(int it, binds_stats *st) {
+    uint32_t kind = rn(20), E, lo, self, count, arr, list, a2, a3, a4, a5, nobj, nb, i, stop, prefix, r[8], fl, eip;
+    uint32_t bufs[8], objs[8], slot_cb[24];
+    const int resume = rn(3) == 0u;
+    char head[320];
+    ++st->cases;
+    ++st->kinds[kind];
+    binds_case_start();
+    E = g_stack_top - 0x18u - 4u * rn(40);
+    lo = E - NATIVE_CBIND_BELOW;
+    count = kind == 12u ? 0u : 1u + rn(20);
+    self = t_take(0x20u, 4u);
+    nb = 1u + rn(8);
+    for (i = 0u; i < nb; ++i) {
+        const uint32_t b = t_take(0x40u, 4u), vt = t_take(0x20u, 4u), t = t_take(0x20u, 4u);
+        native_wr32(b, vt);
+        native_wr32(b + 0x14u, kind == 17u && rn(2) ? b + 0x14u : t);
+        NATIVE_GP(t + 0x10u)[0] = (uint8_t)(kind == 11u ? 1u : kind == 19u ? 0u : rn(3) != 0u);
+        native_wr32(b + 0x1cu, rn(0x10000));
+        native_wr32(b + 0x24u, rn(4));
+        native_wr32(b + 0x2cu, rn(0x100));
+        bufs[i] = b;
+    }
+    nobj = 1u + rn(8);
+    a4 = t_take(4u * nobj, 4u);
+    for (i = 0u; i < nobj; ++i) {
+        const uint32_t o = t_take(0x30u, 4u), b = rn(5) == 0u && kind != 11u && kind != 18u ? 0u : bufs[rn(nb)];
+        native_wr32(o + 0x20u, b);
+        native_wr32(o + 0x24u, b != 0u && (kind == 11u || rn(3) != 0u) ? native_rd32(b + 0x24u) : rn(4));
+        native_wr32(a4 + 4u * i, o);
+        objs[i] = o;
+    }
+    arr = t_take(8u * count + 8u, 4u);
+    stop = kind == 10u ? rn(count) : count;
+    for (i = 0u; i < count; ++i) {
+        const uint32_t idx = rn(nobj);
+        native_wr32(arr + 8u * i, i == stop ? 0u : 1u + rn(0xffff));
+        native_wr32(arr + 8u * i + 4u, idx);
+        slot_cb[i] = native_rd32(objs[idx] + 0x20u);
+    }
+    a5 = t_take(8u * count + 48u, 4u); /* room for kind 16's list: its appends stay off arg2 (an append there makes the
+                                         * count a value below 0x10000, and the next append unmapped) */
+    prefix = kind == 11u ? count : rn(2) ? rn(count + 1u) : count;
+    for (i = 0u; i < count + 4u; ++i) {
+        native_wr32(a5 + 4u * i, i < count && i < prefix ? slot_cb[i] : rn(3) == 0u ? 0u : rn(2) ? bufs[rn(nb)] : rnd());
+    }
+    a2 = t_take(4u, 4u);
+    a3 = t_take(4u, 4u);
+    native_wr32(a2, rn(4));
+    list = t_take(4u * count + 32u, 4u);
+    native_wr32(self + 4u, count);
+    native_wr32(self + 8u, arr);
+    native_wr32(self + 0x14u, list);
+    NATIVE_GP(NATIVE_CBIND_FORCE)[0] = (uint8_t)(kind == 11u ? 0u : rn(4) == 0u);
+    switch (kind) {
+    case 13:
+        if (rn(3) == 0u) a2 = lo + 4u * rn(14);
+        else if (rn(2)) a3 = lo + rn(0x36);
+        else self = lo + 4u * rn(8);
+        break;
+    case 14:
+        list = lo - 4u * rn(6) - (resume ? 4u * native_rd32(a2) : 0u);
+        native_wr32(self + 0x14u, list);
+        break;
+    case 15:
+        a3 = a2;
+        break;
+    case 16:
+        list = a5 + 4u * rn(4);
+        native_wr32(self + 0x14u, list);
+        break;
+    case 18:
+        if (count != 0u && slot_cb[i = rn(2) ? 0u : rn(count < 4u ? count : 4u)] != 0u) {
+            a5 = slot_cb[i] + 0x24u - 4u * i;
+            if (rn(2)) native_wr32(slot_cb[i] + 0x24u, slot_cb[i]); /* arg5's slot holds b: b+0x24's write changes it */
+        }
+        break;
+    default:
+        break;
+    }
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[1] = self;
+    r[4] = E;
+    eip = NATIVE_CBIND_ENTRY;
+    native_wr32(E, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(E + 4u, rnd());
+    native_wr32(E + 8u, a2);
+    native_wr32(E + 0xcu, a3);
+    native_wr32(E + 0x10u, a4);
+    native_wr32(E + 0x14u, a5);
+    if (resume) { /* the state at 0x11464133 */
+        const uint32_t at = count != 0u && rn(6) != 0u ? rn(count) : count + rn(2);
+        eip = NATIVE_CBIND_RESUME;
+        r[4] = lo;
+        native_wr32(E - 4u, self);
+        native_wr32(E - 0xcu, self + 0xcu);
+        NATIVE_GP(E - 0xdu)[0] = (uint8_t)rn(2);
+        r[5] = at;
+        r[6] = at < count && slot_cb[at] != 0u && rn(4) != 0u ? slot_cb[at] : bufs[rn(nb)];
+    }
+    fl = rnd() & FLAGS_MASK;
+    runs_copy(0);
+    if (it % 64 == 0 || (resume && it % 64 == 1)) {
+        ++st->stepped;
+        binds_step(eip, r, fl);
+        runs_copy(2);
+    }
+    sprintf(head, "0x11464040 case %d: kind %u, %s, %u slots (key 0 at %u), prefix %u, %u buffers, %u objects, force %u; this "
+                  "%08x arg2 %08x arg3 %08x arg4 %08x arg5 %08x list %08x, E %08x", it, kind, resume ? "resume" : "entry", count,
+            stop, prefix, nb, nobj, NATIVE_GP(NATIVE_CBIND_FORCE)[0], self, a2, a3, a4, a5, list, E);
+    binds_compare(eip, r, fl, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at 0x11464310's entry or 0x11464040's entry or resume point: run_cases has mapped its blocks, written
+ * its bytes and moved its pointers. */
+static void rec_binds(const native_case_head *h, const char *head, binds_stats *st) {
+    uint32_t r[8], i, fl = 0u, E = h->entry == NATIVE_CBIND_RESUME ? g_esp0 + NATIVE_CBIND_BELOW : g_esp0;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(E, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    binds_compare(h->entry, r, fl, head, st);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -5598,6 +6055,7 @@ static int run_cases(const char *path) {
     minv_stats mst;
     rays_stats ryst;
     sins_stats sst;
+    binds_stats rbst, cbst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -5620,6 +6078,8 @@ static int run_cases(const char *path) {
     memset(&mst, 0, sizeof mst);
     memset(&ryst, 0, sizeof ryst);
     memset(&sst, 0, sizeof sst);
+    memset(&rbst, 0, sizeof rbst);
+    memset(&cbst, 0, sizeof cbst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -5629,7 +6089,8 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb;
+        binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -5656,14 +6117,18 @@ static int run_cases(const char *path) {
         minv = h.entry == NATIVE_MINV_RESUME;
         rays = h.entry == NATIVE_RAYS_ENTRY || h.entry == NATIVE_RAYS_RESUME_H || h.entry == NATIVE_RAYS_RESUME_W;
         sins = h.entry == NATIVE_SINS_ENTRY;
+        rb = h.entry == NATIVE_RBIND_ENTRY;
+        cb = h.entry == NATIVE_CBIND_ENTRY || h.entry == NATIVE_CBIND_RESUME;
+        bs = rb ? &rbst : cb ? &cbst : NULL;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins) {
+            !dbf && !minv && !rays && !sins && bs == NULL) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins ? &tiles_dummy
-                                                                                                          : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL
+                ? &tiles_dummy
+                : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -5677,6 +6142,7 @@ static int run_cases(const char *path) {
         mst.cases += minv;
         ryst.cases += rays;
         sst.cases += sins;
+        if (bs != NULL) ++bs->cases;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -5705,6 +6171,7 @@ static int run_cases(const char *path) {
             mst.unmapped += minv;
             ryst.unmapped += rays;
             sst.unmapped += sins;
+            if (bs != NULL) ++bs->unmapped;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -5748,6 +6215,9 @@ static int run_cases(const char *path) {
         if (sins) {
             if (delta == 0u) ++sst.own; else ++sst.moved;
         }
+        if (bs != NULL) {
+            if (delta == 0u) ++bs->own; else ++bs->moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -5756,14 +6226,14 @@ static int run_cases(const char *path) {
             if (rg[i]->flags & NATIVE_RANGE_IMAGE) { /* a page of the image this process has mapped with its bytes */
                 const uint32_t page = rg[i]->addr & ~0xfffu;
                 if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE && page != PAIRS_RDATA_A && page != PAIRS_RDATA_B &&
-                     page != MINV_MONE_PAGE && page != MINV_EPS_PAGE && page != RAYS_RDATA) ||
+                     page != MINV_MONE_PAGE && page != MINV_EPS_PAGE && page != RAYS_RDATA && page != BINDS_PAGE) ||
                     (uint64_t)rg[i]->addr + rg[i]->len > page + 0x1000u || memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
                     image_ok = 0;
                 }
             } else if (rg[i]->flags & NATIVE_RANGE_FIXED) { /* .data variables, at their own addresses in this process's pages */
                 const uint64_t a = rg[i]->addr, e = a + rg[i]->len;
                 if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI) ||
-                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u)) {
+                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u) || (a >= FORCE_PAGE && e <= FORCE_PAGE + 0x1000u)) {
                     memcpy(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len);
                 } else {
                     image_ok = 0;
@@ -5827,6 +6297,10 @@ static int run_cases(const char *path) {
             ryst.mismatches += rays;
             sst.image_differs += sins;
             sst.mismatches += sins;
+            if (bs != NULL) {
+                ++bs->image_differs;
+                ++bs->mismatches;
+            }
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -5853,6 +6327,8 @@ static int run_cases(const char *path) {
             rec_rays(&h, head, &ryst);
         } else if (sins) {
             rec_sins(&h, head, &sst);
+        } else if (bs != NULL) {
+            rec_binds(&h, head, bs);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -5960,6 +6436,18 @@ static int run_cases(const char *path) {
            "unmapped=%d image_differs=%d declined=%d fp=%d done=%d cells=%llu\n", sst.cases, sst.mismatches, sst.compared,
            sst.raised, sst.handed_back, sst.own, sst.moved, sst.unmapped, sst.image_differs, sst.declined, sst.fp, sst.done,
            sst.cells);
+    for (fi = 0; fi < 2; ++fi) {
+        const binds_stats *b = fi == 0 ? &rbst : &cbst;
+        printf("recorded 0x%s: %d cases, %d mismatches, %d compared (%d to the ret, %d handed back at a %s, %d at %s), %d faulted "
+               "alike, %d handed back to the lifted body, %d at their own addresses, %d moved, %d not mapped\n",
+               fi == 0 ? "11464310" : "11464040", b->cases, b->mismatches, b->compared, b->at_ret, b->at_top,
+               fi == 0 ? "binding" : "slot", b->at_other, fi == 0 ? "a tail slot" : "an update", b->raised, b->handed_back,
+               b->own, b->moved, b->unmapped);
+        printf("RESULT original recorded %s cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+               "unmapped=%d image_differs=%d ret=%d at_top=%d at_other=%d from_resume=%d units=%llu\n",
+               fi == 0 ? "11464310" : "11464040", b->cases, b->mismatches, b->compared, b->raised, b->handed_back, b->own,
+               b->moved, b->unmapped, b->image_differs, b->at_ret, b->at_top, b->at_other, b->from_resume, b->units);
+    }
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -5967,7 +6455,8 @@ static int run_cases(const char *path) {
                    fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
                    ast.mismatches == 0 && ast.unmapped == 0 && dst.mismatches == 0 && dst.unmapped == 0 &&
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
-                   sst.mismatches == 0 && sst.unmapped == 0
+                   sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
+                   cbst.mismatches == 0 && cbst.unmapped == 0
                ? 0
                : 1;
 }
@@ -6016,6 +6505,10 @@ int main(int argc, char **argv) {
     dbfind_stats dst;
     static const uint8_t attr_head[7] = {0x8bu, 0x54u, 0x24u, 0x04u, 0x56u, 0x8bu, 0xf1u}; /* mov edx, [esp+4]; push esi; mov esi, ecx */
     static const uint8_t dbfind_head[8] = {0x8bu, 0x41u, 0x14u, 0x8bu, 0x49u, 0x10u, 0x56u, 0x57u}; /* mov eax, [ecx+0x14]; mov ecx, [ecx+0x10]; push esi; push edi */
+    binds_stats rbst, cbst;
+    static const uint8_t rbind_head[7] = {0x51u, 0x53u, 0x55u, 0x8bu, 0x6cu, 0x24u, 0x18u}; /* push ecx; push ebx; push ebp; mov ebp, [esp+0x18] */
+    static const uint8_t cbind_head[7] = {0x83u, 0xecu, 0x10u, 0x8bu, 0x54u, 0x24u, 0x1cu}; /* sub esp, 0x10; mov edx, [esp+0x1c] */
+    static const uint8_t cbind_call[2] = {0xffu, 0xd7u}; /* 0x11464131 call edi */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -6049,7 +6542,7 @@ int main(int argc, char **argv) {
     map_fixed(DXT_ENTRY, TILES_HI, "0x1156a650 and 0x1156d710");
     map_fixed(CELLS_ENTRY, CELLS_END, "0x1018ce70");
     map_fixed(PUSH_LO, PUSH_HI, "0x100eaf40");
-    map_fixed(DEVICE_PAGE, RAYS_GLOBALS + 0x1000u, "the pages of 0x120f5ccc and 0x120fb7b8");
+    map_fixed(DEVICE_PAGE, FORCE_PAGE + 0x1000u, "the pages of 0x120f5ccc, 0x120fb7b8 and 0x120ffa30"); /* one 64 KiB block */
     map_fixed(FREE_ENTRY, FIND_HI, "0x100f28a0, the 0x100fcc50/0x100fcc80 stubs and 0x100ff8f0"); /* from 0x100f0000 */
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
     map_fixed(BLEND_LO, NATIVE_RAYS_DISPLACE_FN + 6u, "0x11357e10 and the stub at 0x11359a80");
@@ -6061,6 +6554,7 @@ int main(int argc, char **argv) {
     map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
     map_fixed(ATTR_LO, DBFIND_HI, "0x10d99350 and 0x10d9a080");
     map_fixed(SINS_LO, SINS_HI, "0x1033fd90");
+    map_fixed(BINDS_LO, BINDS_HI, "0x11464040, 0x11464310 and the jump table 0x1146442c");
     map_fixed(PAIRS_RDATA_A, MINV_EPS_PAGE + 0x1000u, "image pages 0x11750000-0x11758fff"); /* MINV_EPS_PAGE is RAYS_RDATA */
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
@@ -6082,6 +6576,7 @@ int main(int argc, char **argv) {
     read_image(f, ATTR_LO, ATTR_HI - ATTR_LO);
     read_image(f, DBFIND_LO, DBFIND_HI - DBFIND_LO);
     read_image(f, SINS_LO, SINS_HI - SINS_LO);
+    read_image(f, BINDS_LO, BINDS_HI - BINDS_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
     map_fixed(MINV_LO, MINV_HI, "0x11450ea0");
@@ -6146,6 +6641,12 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_RAYS_LIMIT, rays_limit, 4u);
     expect_bytes(SINS_LO, sins_head, 9u);
     expect_bytes(SINS_HI - 1u, ret1, 1u);
+    expect_bytes(NATIVE_RBIND_ENTRY, rbind_head, 7u);
+    expect_bytes(0x11464428u, retc, 3u);
+    expect_bytes(NATIVE_CBIND_ENTRY, cbind_head, 7u);
+    expect_bytes(NATIVE_CBIND_RESUME - 2u, cbind_call, 2u);
+    expect_bytes(0x1146418eu, ret14, 3u);
+    expect_bytes(0x11464199u, ret14, 3u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -6257,6 +6758,14 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         (void)sins_case(it, &sst);
     }
+    memset(&rbst, 0, sizeof rbst);
+    for (it = 0; it < iters; ++it) {
+        rbind_case(it, &rbst);
+    }
+    memset(&cbst, 0, sizeof cbst);
+    for (it = 0; it < iters; ++it) {
+        cbind_case(it, &cbst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -6343,6 +6852,21 @@ int main(int argc, char **argv) {
            sst.kinds[SK_WRAP], sst.kinds[SK_NODES_OVER_CELLS], sst.kinds[SK_HEADS_INTO], sst.kinds[SK_COUNT_GRID],
            sst.kinds[SK_PRE_FRAME], sst.kinds[SK_LOOP_FRAME], sst.kinds[SK_UNMAPPED], sst.kinds[SK_FP], sst.kinds[SK_MANY],
            sst.stepped, cov_count(g_cov_sins, sizeof g_cov_sins), SINS_NINSN);
+    printf("0x11464310: %d cases, %d mismatches, %d compared (%d to the ret, %d handed back at a binding, %d at a tail slot; "
+           "%llu bindings; kinds 10-19 %d/%d/%d/%d/%d/%d/%d/%d/%d/%d), %d faulted alike, %d handed to the lifted body "
+           "(declined: kind 13 is cases it must decline: %d), single-stepped %d cases: %u of %u instructions reached\n",
+           rbst.cases, rbst.mismatches, rbst.compared, rbst.at_ret, rbst.at_top, rbst.at_other, rbst.units, rbst.kinds[10],
+           rbst.kinds[11], rbst.kinds[12], rbst.kinds[13], rbst.kinds[14], rbst.kinds[15], rbst.kinds[16], rbst.kinds[17],
+           rbst.kinds[18], rbst.kinds[19], rbst.raised, rbst.handed_back, rbst.kinds[13], rbst.stepped,
+           cov_count(g_cov_binds + (NATIVE_RBIND_ENTRY - BINDS_LO), RBIND_END - NATIVE_RBIND_ENTRY), RBIND_NINSN);
+    printf("0x11464040: %d cases, %d mismatches, %d compared (%d to the ret, %d handed back at a slot, %d at an update; %d "
+           "from the resume point; %llu slots; kinds 10-19 %d/%d/%d/%d/%d/%d/%d/%d/%d/%d), %d faulted alike, %d handed to the "
+           "lifted body (declined: kind 13 is cases it must decline: %d), single-stepped %d cases: %u of %u instructions "
+           "reached (the 24 from 0x114640f4 to 0x11464131, after an update's first call, are past the harness's stop)\n", cbst.cases,
+           cbst.mismatches, cbst.compared, cbst.at_ret, cbst.at_top, cbst.at_other, cbst.from_resume, cbst.units,
+           cbst.kinds[10], cbst.kinds[11], cbst.kinds[12], cbst.kinds[13], cbst.kinds[14], cbst.kinds[15], cbst.kinds[16],
+           cbst.kinds[17], cbst.kinds[18], cbst.kinds[19], cbst.raised, cbst.handed_back, cbst.kinds[13], cbst.stepped,
+           cov_count(g_cov_binds, CBIND_END - BINDS_LO), CBIND_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -6371,7 +6895,7 @@ int main(int argc, char **argv) {
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
                    ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
-                   sst.mismatches == 0
+                   sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0
                ? 0
                : 1;
 }

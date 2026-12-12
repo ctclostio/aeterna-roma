@@ -95,11 +95,17 @@ FORCE_RELIFT = frozenset({0x112DDEE0})
 # Inventory functions whose row of the live function table is hand-written C: live_native_<entry> in
 # port/native/live_native.c. build_live.py still lifts each as atomic_<entry>, the stand-in's fallback.
 NATIVE = frozenset({0x1156A650, 0x1018CE70, 0x1156D710, 0x11357E10, 0x11448AA0, 0x1038A6A0, 0x103C0230, 0x100FF8F0, 0x100F28A0,
-                    0x10D99350, 0x10D9A080, 0x11450EA0, 0x113E1550, 0x1033FD90})
+                    0x10D99350, 0x10D9A080, 0x11450EA0, 0x113E1550, 0x1033FD90, 0x11464310, 0x11464040})
 # The stand-ins of NATIVE that leave by returning, as a lifted function of the live build does (live_only.h), not
 # through lift_leave: build_live.py leaves their atomic_<entry>'s leave to live_only.h (it returns to the stand-in,
 # which returns), and live.exe links calls to them (live_main.c g_native_returns, which names the same entries).
-NATIVE_RETURNS = frozenset({0x103C0230, 0x100FF8F0, 0x100F28A0, 0x10D99350, 0x10D9A080, 0x1033FD90})
+NATIVE_RETURNS = frozenset({0x103C0230, 0x100FF8F0, 0x100F28A0, 0x10D99350, 0x10D9A080, 0x1033FD90, 0x11464310, 0x11464040})
+# The stand-ins of NATIVE_RETURNS whose fallback keeps its hot form's linked call sites (linked()), so that the rest of
+# a call the stand-in hands back runs as it does in a build without the stand-in. Unlinked, each call there would go
+# back through run() and unwind the linked callers above it. 0x11464040: an update's calls (0x114640ee, 0x11464103,
+# 0x11464113, 0x11464128, 0x11464131). run() reaches its resume point 0x11464133 only when the last one does not come
+# back to its site linked (the link declined, or the callee left through run()).
+NATIVE_LINKED = frozenset({0x11464040})
 
 LOCKED = {"xadd": _xadd, "inc": _unary("inc"), "dec": _unary("dec"), "or": _logic("or"), "and": _logic("and"),
           "cmpxchg": _cmpxchg}
@@ -384,8 +390,9 @@ def linked(entry: int):
     """While active, the call sites and the jumps out of the function lifted (a hot form: build_live.write_extra,
     live_verify.py) carry LIVE_CALL, LIVE_ICALL or LIVE_JMP (port/lifted_live/live_only.h): empty in the trial form's
     headers, linked calls in the live build. Not for a native stand-in's fallback (NATIVE), which hands each call back
-    to the dispatch loop so that the stand-in, not the fallback, runs from the call's return."""
-    if entry in NATIVE:
+    to the dispatch loop so that the stand-in, not the fallback, runs from the call's return, unless NATIVE_LINKED
+    names it."""
+    if entry in NATIVE and entry not in NATIVE_LINKED:
         yield
         return
     saved = {mnem: ops.REGISTRY.get(mnem) for mnem in ("call", "jmp")}
