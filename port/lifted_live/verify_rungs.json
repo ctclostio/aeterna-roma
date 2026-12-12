@@ -1,6 +1,6 @@
 {
-  "written": "2026-12-12T12:02:12",
-  "records": "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\d3d_watch",
+  "written": "2026-12-12T13:41:06",
+  "records": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\d3d_watch",
   "original": {
     "image": "X:\\decompilation\\Total War Rome II\\Rome2.exe",
     "sha256": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d",
@@ -10,11 +10,11 @@
     "layer": ""
   },
   "lifted": {
-    "image": "X:\\Sandbox\\aeterna-t-integ2\\generated\\lifted\\live\\live.exe",
-    "sha256": "549ccb682c476c9bc93bc90016827f6e21a3bae3c5395b80863b3783b49bce1f",
-    "timestamp": 3529407358,
-    "dll_sha256": "55be5a551789f579fb81c92a4c0aea56c05694a3be13fb4130baf924d2f8f1ef",
-    "dll_timestamp": 1728375288,
+    "image": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\live.exe",
+    "sha256": "14b12cf2f2069183d59fdb3d9c6f7a2f8f3316756b1f13818e589cf902480986",
+    "timestamp": 2162894305,
+    "dll_sha256": "1652599bf778ed065b1911c7c5f7a4f2eed837dcb2575b967b1e1ce0a075abc7",
+    "dll_timestamp": 2354011292,
     "layer": ""
   },
   "rungs": {
@@ -25,7 +25,7 @@
         "original_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "lifted_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "original_files.txt": "f14ec239b82112f7cd95e30e21e7416b170f56ba591189be59b6cd75c85fd643",
-        "lifted_files.txt": "9dc1775180dbd72b773fb6deb5539b5463a87c3d1af5f4cf729b20a2106ed916"
+        "lifted_files.txt": "ba4830d7f01d502f8166af6611eb1de39e9a4ec08e2ffbc94323fcf1694a0515"
       }
     },
     "adapters": {
@@ -53,7 +53,7 @@
       "comparison": "the program's windows as first seen: 1 in the lifted run against the original's 1, the same",
       "records": {
         "original_windows.txt": "eb9d6b647ba325adc712532ce21e4fa37ca4f44583559d24e78d938cc6196f84",
-        "lifted_windows.txt": "621183e3638f4ab08869edcedaaf714847bc1d22bd55e4ca91514aaa10979277"
+        "lifted_windows.txt": "eb9d6b647ba325adc712532ce21e4fa37ca4f44583559d24e78d938cc6196f84"
       }
     },
     "present": {
@@ -69,7 +69,7 @@
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)",
       "records": {
         "original_log.txt": "18eadf08ec3f35cb40ab1ae78d0b1ff73f74355cb7aef4ac901cc6d4827db4b3",
-        "last_run.txt": "66e876bd9b57e06868d29f11ab828f2d1d489f0c97476c77127429dbe408383c"
+        "last_run.txt": "a7d417b2372d2fc4a33fec4f5d52713a582f04569c579fa06e15229d87e54bd7"
       }
     }
   },
