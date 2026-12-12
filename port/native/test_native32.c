@@ -36,6 +36,7 @@
 #include "frustum_classify.h"
 #include "grid_cells.h"
 #include "layer_blend.h"
+#include "matrix_inverses.h"
 #include "native_cases.h"
 #include "string_equals.h"
 #include "string_find.h"
@@ -3876,6 +3877,290 @@ static void rec_bilin(const native_case_head *h, const char *head, bilin_stats *
     }
 }
 
+/* ==== 0x11450ea0: a matrix product, its determinants and inverses, stored to shader constants (matrix_inverses.h) ====
+ * A case starts at the resume point 0x114510e9 (the return of the virtual call 0x114510e3) with ESP = E and runs the
+ * original bytes 0x11450ea0-0x11452ff2 (and the leaf 0x115b4c90 from the image) to the first call of 0x113e0990, where
+ * this process has a stub that goes to seg_stop: the original stops with ESP = E - 8 and the call's return address at
+ * [E-8]. The composition runs the core from the same state under the case's MXCSR. Compared: every byte of the case
+ * block and of the stack except the dead stack below the final ESP (E - 4), EAX..EDI, ESP (the original's + 4, the
+ * call's push), the call's address (the original's return address - 5), CF PF AF ZF SF OF, XMM0-7, MXCSR and the x87
+ * state. The image's pages of the constants the region reads are mapped with its bytes. */
+#define MINV_LO 0x11450ea0u
+#define MINV_HI 0x11452ff3u                              /* one past `ret 0xc` at 0x11452ff0 */
+#define MINV_LEAF_HI (NATIVE_MINV_LEAF + 10u)            /* one past the leaf's `ret` */
+#define MINV_MONE_PAGE (NATIVE_MINV_MONE & ~0xfffu)      /* 0x11740000: in the 64 KiB block of FRUSTUM_SIGN_PAGE */
+#define MINV_EPS_PAGE (NATIVE_MINV_EPS & ~0xfffu)        /* 0x11758000: in the 64 KiB block of PAIRS_RDATA_A */
+
+static __declspec(noinline) int minv_core(const uint32_t r[8], native_minv_out *o) {
+    return native_minv_run(NULL, r, o);
+}
+
+static __declspec(noinline) int run_native_minv(const uint32_t r[8], native_minv_out *o, uint32_t mx_in, uint32_t *mx_out) {
+    int st = 1;
+    __try {
+        _mm_setcsr(mx_in);
+        st = minv_core(r, o);
+        *mx_out = _mm_getcsr();
+        _mm_setcsr(0x1f80u);
+    } __except (orig_filter(GetExceptionInformation())) {
+        _mm_setcsr(0x1f80u);
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct minv_stats {
+    int cases, mismatches, compared, handed_back, own, moved, unmapped, image_differs, kinds[16], path[3], inverses[3], stored[2];
+} minv_stats;
+
+static uint32_t minv_eflags(const native_minv_out *o) {
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    uint32_t i, fl = 0u;
+    for (i = 0u; i < 6u; ++i) fl |= o->fl[i] ? bits[i] : 0u;
+    return fl;
+}
+
+static void minv_compare(const uint32_t r[8], uint32_t fl, uint32_t mx, const char *head, minv_stats *st) {
+    static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+    native_minv_out o;
+    cpu_state so, sn;
+    uint32_t E = r[4], i, mx_out = 0u;
+    int nat, ok, bad = 0;
+    memset(&o, 0, sizeof o);
+    nat = run_native_minv(r, &o, mx, &mx_out);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        ok = run_seg(NATIVE_MINV_RESUME, r, fl);
+        save_state(&so);
+        runs_copy(1);
+        runs_copy(2);
+        fp_roundtrip(); /* the case's FP state, as fp_setup loads it */
+        save_state(&sn);
+        (void)run_native_minv(r, &o, mx, &mx_out);
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            ++st->path[o.path < 3u ? o.path : 0u];
+            for (i = 0u; i < 3u; ++i) st->inverses[i] += (o.inverses >> i) & 1u;
+            for (i = 0u; i < 2u; ++i) st->stored[i] += (o.stored >> i) & 1u;
+            memcpy(sn.r, o.r, sizeof sn.r);
+            sn.fl = minv_eflags(&o);
+            for (i = 0u; i < 8u; ++i) memcpy(sn.xmm[i], o.xmm[i], 16u);
+            sn.mxcsr = mx_out;
+            bad |= rec_cmp("memory", 1, E - 4u - REC_MARGIN, E - 4u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_u32(names[i], i == 4u ? so.r[4] + 4u : so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("the call's address (the original's return address at E - 8, less 5)", rec_res32(E - 8u) - 5u, o.eip);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s, path %u, inverses %x, stored %x; registers in", nat > 0 ? "ran" : nat == 0 ? "declined" : "raised", o.path,
+            o.inverses, o.stored);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* A 4x4 matrix of floats at a, rows of 16 bytes. */
+static void minv_put(uint32_t a, const float m[16]) {
+    uint32_t i;
+    for (i = 0u; i < 16u; ++i) native_wr32(a + 4u * i, bitsf(m[i]));
+}
+static void minv_rand(float m[16], float lo, float hi) {
+    uint32_t i;
+    for (i = 0u; i < 16u; ++i) m[i] = lo + (hi - lo) * frand();
+}
+static void minv_diag(float m[16], float a, float b, float c, float d) {
+    memset(m, 0, 16u * sizeof m[0]);
+    m[0] = a, m[5] = b, m[10] = c, m[15] = d;
+}
+static float minv_unit(float v[3]) { /* v made unit length; 0 when it was too short */
+    float n = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], w;
+    if (n < 1e-6f) return 0.0f;
+    w = 1.0f / _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(n)));
+    v[0] *= w, v[1] *= w, v[2] *= w;
+    return 1.0f;
+}
+/* Three orthonormal rows (Gram-Schmidt of random vectors) with a translation in row 3 (a view-like matrix), and a
+ * perspective projection. */
+static void minv_view(float m[16]) {
+    float a[3], b[3], d;
+    uint32_t i;
+    do {
+        for (i = 0u; i < 3u; ++i) a[i] = frand() - 0.5f, b[i] = frand() - 0.5f;
+        d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        for (i = 0u; i < 3u; ++i) b[i] -= d * a[i] / (a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + 1e-30f);
+    } while (minv_unit(a) == 0.0f || minv_unit(b) == 0.0f);
+    m[0] = a[0], m[1] = a[1], m[2] = a[2], m[3] = 0.0f;
+    m[4] = b[0], m[5] = b[1], m[6] = b[2], m[7] = 0.0f;
+    m[8] = a[1] * b[2] - a[2] * b[1], m[9] = a[2] * b[0] - a[0] * b[2], m[10] = a[0] * b[1] - a[1] * b[0], m[11] = 0.0f;
+    for (i = 12u; i < 15u; ++i) m[i] = 2000.0f * frand() - 1000.0f;
+    m[15] = 1.0f;
+}
+static void minv_proj(float m[16]) {
+    float xs = 0.5f + 2.0f * frand(), ys = 0.5f + 2.0f * frand(), zn = 0.05f + frand(), zf = zn + 10.0f + 5000.0f * frand();
+    memset(m, 0, 16u * sizeof m[0]);
+    m[0] = xs, m[5] = ys, m[10] = zf / (zf - zn), m[11] = 1.0f, m[14] = -zn * zf / (zf - zn);
+}
+static float minv_pow10(int e) {
+    double v = 1.0;
+    for (; e > 0; --e) v *= 10.0;
+    for (; e < 0; ++e) v /= 10.0;
+    return (float)v;
+}
+
+/* Kinds: 0-3 ordinary (a view-like V, a perspective P: three inverses); 4 random floats in [-2, 2); 5 odd floats in
+ * many places (NaN, infinity, denormal: the identity path); 6 a singular product (P's column 3 zero); 7 |det M| at the
+ * threshold 0.001 (equal: the identity path) or just above; 8 V and P scaled by large and small powers of ten that the
+ * product cancels (overflowing determinants, 1/inf, NaN cofactors); 9 P's det below FLT_MIN with M's det 1 (P stored
+ * itself), or V's; 10 det P exactly FLT_MIN (equal: the inverse); 11 a store block's rows or count over the frame
+ * (V, P, M, R or E-8), over the other's rows, or both counts one dword (allowed: the core writes them in the original's
+ * order); 12 V tiny and V's rows stored over M, so that the second det M is tiny; 13 a written range over [ebp+0xc],
+ * the other constant's +0x14, +0xc or +0x60, or [ebp+0xc] inside the frame (declined); 14 an MXCSR the core declines
+ * (half of them with odd floats, as 5); 15 as 0 with sticky MXCSR flags. */
+static void minv_case(int it, minv_stats *st) {
+    static const uint32_t csrs[] = {0x9f80u, 0x1fc0u, 0x1f00u, 0x1d80u, 0x3f80u, 0x5f80u};
+    uint32_t kind = rn(16), E, ebp, arg2, o1, o2, dst1, dst2, cnt1, cnt2, f1, f2, i, r[8], fl, mx, sub = rn(8);
+    float V[16], P[16], A[16], B[16], S[4];
+    char head[320];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    g_thp = g_treg + 0x40u;
+    E = g_stack_top - 0x220u - 4u * rn(32);
+    ebp = E + 0x1b0u + 4u * rn(8);
+    switch (kind) {
+    case 4:
+        minv_rand(V, -2.0f, 2.0f), minv_rand(P, -2.0f, 2.0f);
+        break;
+    case 5:
+        minv_view(V), minv_proj(P); /* odd bits put in below */
+        break;
+    case 6:
+        minv_view(V), minv_proj(P);
+        P[3] = P[7] = P[11] = P[15] = 0.0f;
+        break;
+    case 7:
+        minv_diag(V, 1.0f, 1.0f, 1.0f, 1.0f);
+        minv_diag(P, sub & 1u ? 0.001f : 0.0011f, 1.0f, 1.0f, 1.0f);
+        break;
+    case 8:
+        minv_rand(A, -2.0f, 2.0f), minv_rand(B, -2.0f, 2.0f);
+        for (i = 0u; i < 4u; ++i) S[i] = minv_pow10((int)rn(71) - 35);
+        for (i = 0u; i < 16u; ++i) V[i] = A[i] * S[i & 3u], P[i] = B[i] / S[i >> 2];
+        break;
+    case 9:
+    case 12: {
+        const float a = minv_pow10(-9 - (int)rn(2)) * (1.0f + frand()), b = minv_pow10(-11 - (int)rn(2)) * (1.0f + frand());
+        if (kind == 12u || sub & 1u) {
+            minv_diag(V, a, a, a, b), minv_diag(P, 1.0f / a, 1.0f / a, 1.0f / a, 1.0f / b);
+        } else {
+            minv_diag(P, a, a, a, b), minv_diag(V, 1.0f / a, 1.0f / a, 1.0f / a, 1.0f / b);
+        }
+        break;
+    }
+    case 10:
+        minv_diag(V, 1e35f, 1.0f, 1.0f, 1.0f), minv_diag(P, 1.17549435e-38f, 1.0f, 1.0f, 1.0f);
+        if (sub & 1u) P[1] = 0.5f; /* still det P = FLT_MIN */
+        break;
+    default:
+        minv_view(V), minv_proj(P);
+        break;
+    }
+    minv_put(E + 0x38u, V);
+    minv_put(E + 0x100u, P);
+    if (kind == 5u || (kind == 14u && (sub & 1u) != 0u)) { /* 14: odd floats under an MXCSR with exceptions unmasked */
+        for (i = 0u; i < 32u; ++i) {
+            if (rn(6) == 0u) native_wr32(E + (i < 16u ? 0x38u + 4u * i : 0x100u + 4u * (i - 16u)), f_odd());
+        }
+        if (rn(2)) native_wr32(E + 0x38u + 4u * rn(16), nan_bits());
+    }
+    arg2 = t_take(0x340u, 4u);
+    o1 = arg2 + NATIVE_MINV_C1, o2 = arg2 + NATIVE_MINV_C2;
+    dst1 = t_take(0x40u, rn(2) ? 4u : 16u), dst2 = t_take(0x40u, 4u);
+    cnt1 = t_take(0x28u, 4u), cnt2 = t_take(0x28u, 4u);
+    f1 = rn(4) == 0u ? 0u : rn(2) ? 1u : rnd() | 1u;
+    f2 = rn(4) == 0u ? 0u : rn(2) ? 1u : rnd() | 1u;
+    if (kind == 11u) {
+        static const uint32_t at[] = {0x38u, 0x100u, 0x140u, 0x78u, 0x14cu, 0xbcu, 0x180u};
+        f1 = f2 = 1u;
+        switch (sub) {
+        case 0: dst1 = E + at[rn(7)] + 4u * rn(4); break;
+        case 1: dst2 = E + at[rn(7)] + 4u * rn(4); break;
+        case 2: dst1 = E - 8u - 4u * rn(4); break; /* over the dead stack, E-4 and the frame */
+        case 3: cnt1 = E + 0x140u + 4u * rn(16) - 0x24u; break;
+        case 4: cnt2 = o1 + 0x10u - 0x24u; cnt1 = cnt2; break; /* both counts the first constant's +0x10 */
+        case 5: dst2 = dst1 + 4u * rn(8); break;
+        case 6: cnt1 = dst2 + 4u * rn(16) - 0x24u; break;
+        default: cnt1 = o1 + 0x10u - 0x24u; break;
+        }
+    } else if (kind == 12u) {
+        f2 = 1u;
+        dst2 = E + 0x140u;
+    } else if (kind == 13u) {
+        f1 = f2 = 1u;
+        switch (sub) {
+        case 0: dst1 = ebp + 0xcu - 4u * rn(16); break;
+        case 1: dst1 = o2 + 0x14u - 4u * rn(16); break;
+        case 2: dst1 = o1 + 0xcu - 4u * rn(4); break;
+        case 3: cnt1 = o2 + 0x60u - 0x24u; break;
+        case 4: cnt2 = ebp + 0xcu - 0x24u; break;
+        case 5: dst2 = o2 + 0x60u - 4u * rn(16); break;
+        case 6: ebp = E - 0x10u + 4u * rn(0x64); break; /* [ebp+0xc] inside [E-4, E+0x190) */
+        default: dst1 = o2 + 0xcu - 4u * rn(16); break;
+        }
+    }
+    native_wr32(o1 + 0x14u, f1), native_wr32(o1 + 0x60u, dst1), native_wr32(o1 + 0xcu, cnt1);
+    native_wr32(o2 + 0x14u, f2), native_wr32(o2 + 0x60u, dst2), native_wr32(o2 + 0xcu, cnt2);
+    native_wr32(ebp + 0xcu, arg2);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = E;
+    r[5] = ebp;
+    fl = rnd() & FLAGS_MASK;
+    fp_case_setup(0x027fu, rn(4));
+    mx = kind == 14u ? csrs[rn(sizeof csrs / sizeof csrs[0])] : kind == 15u ? 0x1f80u | rn(64) : 0x1f80u | (rn(4) == 0u ? rn(64) : 0u);
+    g_mx_in = mx;
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x11450ea0 case %d: kind %u/%u, E %08x, ebp %08x, arg2 %08x, flags %x/%x, rows %08x/%08x, counts %08x/%08x, "
+            "mxcsr %04x", it, kind, sub, E, ebp, arg2, f1, f2, dst1, dst2, cnt1, cnt2, mx);
+    minv_compare(r, fl, mx, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at the resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_minv(const native_case_head *h, const char *head, minv_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    runs_copy(0);
+    minv_compare(r, fl, h->mxcsr, head, st);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -3886,6 +4171,7 @@ static int run_cases(const char *path) {
     bilin_stats lst;
     find_stats fist;
     eq_stats eqst;
+    minv_stats mst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -3903,6 +4189,7 @@ static int run_cases(const char *path) {
     memset(&lst, 0, sizeof lst);
     memset(&fist, 0, sizeof fist);
     memset(&eqst, 0, sizeof eqst);
+    memset(&mst, 0, sizeof mst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -3912,7 +4199,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, minv;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -3934,12 +4221,13 @@ static int run_cases(const char *path) {
         bilin = h.entry == NATIVE_BILIN_ENTRY;
         fnd = h.entry == FIND_LO;
         eqs = h.entry == EQ_LO;
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs) {
+        minv = h.entry == NATIVE_MINV_RESUME;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !minv) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
-        s = tiles || blend || frus || pairs || bilin || fnd || eqs ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
+        s = tiles || blend || frus || pairs || bilin || fnd || eqs || minv ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
         tst.cases += tiles;
         bst.cases += blend;
@@ -3948,6 +4236,7 @@ static int run_cases(const char *path) {
         lst.cases += bilin;
         fist.cases += fnd;
         eqst.cases += eqs;
+        mst.cases += minv;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -3971,6 +4260,7 @@ static int run_cases(const char *path) {
             lst.unmapped += bilin;
             fist.unmapped += fnd;
             eqst.unmapped += eqs;
+            mst.unmapped += minv;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -3999,6 +4289,9 @@ static int run_cases(const char *path) {
         if (eqs) {
             if (delta == 0u) ++eqst.own; else ++eqst.moved;
         }
+        if (minv) {
+            if (delta == 0u) ++mst.own; else ++mst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -4006,7 +4299,8 @@ static int run_cases(const char *path) {
         for (i = 0u; i < h.n_ranges; ++i) {
             if (rg[i]->flags & NATIVE_RANGE_IMAGE) { /* a page of the image this process has mapped with its bytes */
                 const uint32_t page = rg[i]->addr & ~0xfffu;
-                if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE && page != PAIRS_RDATA_A && page != PAIRS_RDATA_B) ||
+                if ((page != TABLE_PAGE && page != FRUSTUM_SIGN_PAGE && page != PAIRS_RDATA_A && page != PAIRS_RDATA_B &&
+                     page != MINV_MONE_PAGE && page != MINV_EPS_PAGE) ||
                     (uint64_t)rg[i]->addr + rg[i]->len > page + 0x1000u || memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
                     image_ok = 0;
                 }
@@ -4066,6 +4360,8 @@ static int run_cases(const char *path) {
             fist.mismatches += fnd;
             eqst.image_differs += eqs;
             eqst.mismatches += eqs;
+            mst.image_differs += minv;
+            mst.mismatches += minv;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -4082,6 +4378,8 @@ static int run_cases(const char *path) {
             rec_find(&h, head, &fist);
         } else if (eqs) {
             rec_eq(&h, head, &eqst);
+        } else if (minv) {
+            rec_minv(&h, head, &mst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -4154,11 +4452,19 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 100f28a0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d equal=%d differ=%d\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.raised,
            eqst.handed_back, eqst.own, eqst.moved, eqst.unmapped, eqst.image_differs, eqst.equal, eqst.differ);
+    printf("recorded 0x11450ea0: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", mst.cases, mst.mismatches, mst.compared, mst.handed_back, mst.own, mst.moved,
+           mst.unmapped);
+    printf("RESULT original recorded 11450ea0 cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d identity=%d inverse=%d tiny=%d inv_p=%d inv_v=%d inv_m=%d stored1=%d stored2=%d\n", mst.cases,
+           mst.mismatches, mst.compared, mst.handed_back, mst.own, mst.moved, mst.unmapped, mst.image_differs, mst.path[0],
+           mst.path[1], mst.path[2], mst.inverses[0], mst.inverses[1], mst.inverses[2], mst.stored[0], mst.stored[1]);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
                    fst.unmapped == 0 && pst.mismatches == 0 && pst.unmapped == 0 && lst.mismatches == 0 && lst.unmapped == 0 &&
-                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0
+                   fist.mismatches == 0 && fist.unmapped == 0 && eqst.mismatches == 0 && eqst.unmapped == 0 &&
+                   mst.mismatches == 0 && mst.unmapped == 0
                ? 0
                : 1;
 }
@@ -4181,6 +4487,17 @@ int main(int argc, char **argv) {
     static const uint8_t ret1[1] = {0xc3u};
     static const uint8_t bilin_head[7] = {0x83u, 0xecu, 0x0cu, 0x8bu, 0x54u, 0x24u, 0x10u}; /* sub esp, 0xc; mov edx, [esp+0x10] */
     static const uint8_t one[4] = {0x00u, 0x00u, 0x80u, 0x3fu};                              /* 1.0f at 0x1173e2d0 */
+    static const uint8_t minv_head[6] = {0x55u, 0x8bu, 0xecu, 0x83u, 0xe4u, 0xf0u}; /* push ebp; mov ebp, esp; and esp, -16 */
+    static const uint8_t minv_vcall[6] = {0xffu, 0x90u, 0xecu, 0x00u, 0x00u, 0x00u}; /* 0x114510e3 call [eax+0xec] */
+    static const uint8_t minv_call_a[5] = {0xe8u, 0xbbu, 0xe2u, 0xf8u, 0xffu};       /* 0x114526d0 call 0x113e0990 */
+    static const uint8_t minv_call_b[5] = {0xe8u, 0x9bu, 0xe2u, 0xf8u, 0xffu};       /* 0x114526f0 call 0x113e0990 */
+    static const uint8_t retc_[3] = {0xc2u, 0x0cu, 0x00u};
+    static const uint8_t minv_leaf[10] = {0x8bu, 0x41u, 0x0cu, 0xffu, 0x41u, 0x10u, 0xffu, 0x40u, 0x24u, 0xc3u}; /* 0x115b4c90 */
+    static const uint8_t minv_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u}, minv_thr[4] = {0x6fu, 0x12u, 0x83u, 0x3au};
+    static const uint8_t minv_eps[4] = {0x00u, 0x00u, 0x80u, 0x00u}, minv_mone[4] = {0x00u, 0x00u, 0x80u, 0xbfu};
+    static const uint8_t minv_abs[16] = {0xffu, 0xffu, 0xffu, 0x7fu, 0xffu, 0xffu, 0xffu, 0x7fu,
+                                         0xffu, 0xffu, 0xffu, 0x7fu, 0xffu, 0xffu, 0xffu, 0x7fu};
+    minv_stats mst;
     blend_stats bst;
     bilin_stats lst;
     frustum_stats fst;
@@ -4228,7 +4545,7 @@ int main(int argc, char **argv) {
     map_fixed(VPUSH_LO, VPUSH_HI, "0x101a2d50");
     map_fixed(SEGS_LO, SEGS_HI, "0x11366550");
     map_fixed(BILIN_LO, BILIN_HI, "0x103c0230");
-    map_fixed(PAIRS_RDATA_A, PAIRS_RDATA_A + 0x1000u, "image page 0x11750000");
+    map_fixed(PAIRS_RDATA_A, MINV_EPS_PAGE + 0x1000u, "image pages 0x11750000 and 0x11758000");
     map_fixed(PAIRS_RDATA_B, PAIRS_RDATA_B + 0x1000u, "image page 0x1176b000");
     map_fixed(PAIRS_GLOBALS, PAIRS_GLOBALS + 0x2000u, "image pages 0x11bd1000-0x11bd2fff (.data)");
     map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
@@ -4248,6 +4565,13 @@ int main(int argc, char **argv) {
     read_image(f, BILIN_LO, BILIN_HI - BILIN_LO);
     read_image(f, PAIRS_RDATA_A, 0x1000u);
     read_image(f, PAIRS_RDATA_B, 0x1000u);
+    map_fixed(MINV_LO, MINV_HI, "0x11450ea0");
+    map_fixed(NATIVE_MINV_LEAF, MINV_LEAF_HI, "0x115b4c90");
+    map_fixed(NATIVE_MINV_EXIT, NATIVE_MINV_EXIT + 6u, "the 0x113e0990 stub");
+    read_image(f, MINV_LO, MINV_HI - MINV_LO);
+    read_image(f, NATIVE_MINV_LEAF, MINV_LEAF_HI - NATIVE_MINV_LEAF);
+    read_image(f, MINV_MONE_PAGE, 0x1000u);
+    read_image(f, MINV_EPS_PAGE, 0x1000u);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -4278,12 +4602,25 @@ int main(int argc, char **argv) {
     expect_bytes(BILIN_LO, bilin_head, 7u);
     expect_bytes(BILIN_HI - 3u, ret4, 3u);
     expect_bytes(NATIVE_BILIN_ONE, one, 4u);
+    expect_bytes(MINV_LO, minv_head, 6u);
+    expect_bytes(NATIVE_MINV_RESUME - 6u, minv_vcall, 6u);
+    expect_bytes(NATIVE_MINV_AT_A, minv_call_a, 5u);
+    expect_bytes(NATIVE_MINV_AT_B, minv_call_b, 5u);
+    expect_bytes(MINV_HI - 3u, retc_, 3u);
+    expect_bytes(NATIVE_MINV_LEAF, minv_leaf, 10u);
+    expect_bytes(NATIVE_MINV_SIGN, minv_sign, 4u);
+    expect_bytes(NATIVE_MINV_ABS, minv_abs, 16u);
+    expect_bytes(NATIVE_MINV_THR, minv_thr, 4u);
+    expect_bytes(NATIVE_MINV_EPS, minv_eps, 4u);
+    expect_bytes(NATIVE_MINV_ONE, one, 4u);
+    expect_bytes(NATIVE_MINV_MONE, minv_mone, 4u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
     native_wr32(DEVICE_VT + 0x9cu, (uint32_t)(uintptr_t)&seg_stop);
     put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
     put_stub(FREE_ENTRY, (uint32_t)(uintptr_t)&h_free);
+    put_stub(NATIVE_MINV_EXIT, (uint32_t)(uintptr_t)&seg_stop); /* 0x113e0990: the run ends at its call */
     FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
     memcpy(g_table_pristine, NATIVE_GP(TABLE_PAGE), 4096u);
 
@@ -4360,6 +4697,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         eq_case(it, &eqst);
     }
+    memset(&mst, 0, sizeof mst);
+    for (it = 0; it < iters; ++it) {
+        minv_case(it, &mst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -4413,6 +4754,13 @@ int main(int argc, char **argv) {
            "reached\n", eqst.cases, eqst.mismatches, eqst.compared, eqst.equal, eqst.differ, eqst.kinds[0], eqst.kinds[1],
            eqst.kinds[2], eqst.kinds[3], eqst.kinds[4], eqst.kinds[5], eqst.kinds[6], eqst.kinds[7], eqst.kinds[8],
            eqst.handed_back, eqst.kinds[EK_HUGE], cov_count(g_cov_eq, sizeof g_cov_eq), EQ_NINSN);
+    printf("0x11450ea0: %d cases, %d mismatches, %d compared (identity path %d, M's inverse %d, M tiny %d; inverses of P %d, "
+           "V %d, M %d; rows stored %d and %d), %d handed to the lifted body (declined: kinds 13-14 are cases it must decline: "
+           "%d/%d; kinds 0-15 %d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d)\n", mst.cases, mst.mismatches, mst.compared,
+           mst.path[0], mst.path[1], mst.path[2], mst.inverses[0], mst.inverses[1], mst.inverses[2], mst.stored[0],
+           mst.stored[1], mst.handed_back, mst.kinds[13], mst.kinds[14], mst.kinds[0], mst.kinds[1], mst.kinds[2],
+           mst.kinds[3], mst.kinds[4], mst.kinds[5], mst.kinds[6], mst.kinds[7], mst.kinds[8], mst.kinds[9], mst.kinds[10],
+           mst.kinds[11], mst.kinds[12], mst.kinds[13], mst.kinds[14], mst.kinds[15]);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -4434,7 +4782,8 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 && bst.mismatches == 0 && fst.mismatches == 0 &&
-                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0
+                   pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
+                   mst.mismatches == 0
                ? 0
                : 1;
 }
