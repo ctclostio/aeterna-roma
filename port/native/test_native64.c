@@ -36,6 +36,7 @@
 #include "string_find.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "vfs_refresh.h"
 
 #define SENTINEL 0xfffffff0u
 #define DATA_LO 0x20000000u
@@ -56,7 +57,7 @@
 #define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu) /* 0x11464040's byte 0x120ffa30: in DEVICE_PAGE's 64 KiB block */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 18 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 19 /* live_native.c NATIVE_N: the stand-ins */
 #define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
@@ -88,6 +89,8 @@ void live_native_cbind_stats(uint64_t out[5]);
 /* 0x10340da0's segments: ended [0] at the ret, [1] at a call linked back to its return, [2] at a call left to the dispatch
  * loop, [3] at a linked call that came back elsewhere, [4] handed back at an instruction */
 void live_native_steer_stats(uint64_t out[5]);
+/* 0x112da500's segments: same [0..4] layout */
+void live_native_vfs_stats(uint64_t out[5]);
 
 #define G32(a) (*(volatile uint32_t *)(uintptr_t)(uint32_t)(a))
 #define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
@@ -315,6 +318,121 @@ static void steer_stub(lift_ctx *c, outcome *o) {
     c->r[LM_ESP] = esp + pop;
 }
 
+/* 0x112da500 (vfs_refresh.h): its range, resume points, static .bss/.data pages, and synthetic stubs */
+#define VFS_ENTRY NATIVE_VFS_ENTRY
+#define VFS_HI 0x112da9ecu
+#define VFS_BSS_VEC 0x119e1000u
+#define VFS_BSS_TLS 0x12125000u
+#define VFS_BSS_LO 0x12031000u
+#define VFS_BSS_HI 0x12033000u
+#define VFS_V27 0xffffffb0u /* synthetic vcall slot [eax+4] (thiscall, 1 arg -> ret 4) */
+#define VFS_V29 0xffffffa0u /* synthetic vcall slot [eax+0x10] (thiscall, 0 arg -> ret 0) */
+#define VFS_V31 0xffffff90u /* synthetic vcall slot [edx+0xc] (thiscall, 0 arg -> ret 0) */
+static int g_vfs_mode; /* 1: stubs direct/virtual callees except 0x1011fe30/0x1026ce40/0x103751a0; 2: recorded segment ends outside function */
+static uint32_t g_vfs_arr, g_vfs_src_arr, g_vfs_src_empty, g_vfs_hashtbl, g_vfs_obj24_ptr, g_vfs_str_buf, g_vfs_hash_ret,
+    g_vfs_eq_mask, g_vfs_alloc_seq;
+static uint8_t g_vfs_kind;
+
+static int vfs_start(uint32_t eip) {
+    uint32_t k;
+    if (eip == VFS_ENTRY) return 0;
+    for (k = 0u; k < NATIVE_VFS_N_SITES; ++k) {
+        if (native_vfs_resume[k] == eip) return (int)k + 1;
+    }
+    return -1;
+}
+
+static uint32_t vfs_S(uint32_t eip, uint32_t esp) {
+    int st = vfs_start(eip);
+    return st <= 0 ? esp - 0x8cu : esp - (uint32_t)native_vfs_s_off[st - 1];
+}
+
+static int vfs_is_stub(uint32_t eip) {
+    switch (eip) {
+    case 0x112d2910u: case 0x112c01f0u: case 0x112e3c60u: case 0x112b5450u: case 0x112c1130u:
+    case 0x101028f0u: case 0x10101a40u: case 0x100f3040u: case 0x101206e0u: case 0x112dc030u:
+    case 0x112ddd70u: case 0x100ff8c0u: case 0x112d7dc0u: case 0x100f1bb0u: case 0x1011fdd0u:
+    case 0x100f1aa0u: case 0x112d7f50u: case 0x100f1cc0u: case 0x112ac2d0u: case 0x11683a32u:
+    case 0x112a7550u: case 0x116838eau: case 0x116839e8u: case VFS_V27:     case VFS_V29:
+    case VFS_V31:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void vfs_stub(lift_ctx *c, outcome *o) {
+    uint32_t esp = c->r[LM_ESP], ret = G32(esp), a0 = G32(esp + 4u), a1 = G32(esp + 8u), pop = 4u, eax = 0x5eed1000u ^ c->eip;
+    call_ev *e = &o->calls[o->n_calls++];
+    switch (c->eip) {
+    case 0x112d2910u: eax = g_vfs_arr; break;
+    case 0x112c01f0u:
+        /* On the re-entrant inner call (kind 6, after site 28 entered), return the empty tree so inner 0x112da500 exits. */
+        eax = (g_vfs_kind == 6u && o->n_calls > 1) ? g_vfs_src_empty : g_vfs_src_arr;
+        break;
+    case 0x112e3c60u: eax = g_vfs_hashtbl; break;
+    case 0x112b5450u: eax = 0u; break;
+    case 0x112c1130u: pop = 8u; eax = g_vfs_obj24_ptr; break;
+    case 0x101028f0u: eax = g_vfs_str_buf; break;
+    case 0x10101a40u: eax = 0x12345678u; break;
+    case 0x100f3040u: pop = 8u; eax = g_vfs_hash_ret + (uint32_t)o->n_calls * 3u; break;
+    case 0x101206e0u: pop = 8u; eax = (g_vfs_eq_mask >> ((uint32_t)o->n_calls & 31u)) & 1u; break;
+    case 0x112dc030u: pop = 8u; eax = 0u; break;
+    case 0x112ddd70u: pop = 12u; eax = 0u; break;
+    case 0x100ff8c0u: pop = 8u; eax = a0; break;
+    case VFS_V27:     pop = 8u; eax = a0; break;
+    case 0x112d7dc0u: pop = 8u; eax = 0u; break;
+    case VFS_V29:     pop = 4u; eax = 0x5eed2900u; break;
+    case 0x100f1bb0u: pop = 8u; eax = a0; break;
+    case VFS_V31:     pop = 4u; eax = 0x5eed3100u; break;
+    case 0x1011fdd0u: pop = 8u; eax = c->r[LM_ECX]; break;
+    case 0x100f1aa0u: pop = 8u; eax = c->r[LM_ECX]; break;
+    case 0x112d7f50u: pop = 8u; eax = 0u; break;
+    case 0x100f1cc0u: pop = 4u; eax = 0u; break;
+    case 0x112ac2d0u: {
+        uint32_t cur = c->r[LM_ECX];
+        if (g_c->pt[cur >> 12] != NULL && g_c->pt[(cur + 3u) >> 12] != NULL) {
+            uint32_t node = G32(cur);
+            if (node != 0u && g_c->pt[node >> 12] != NULL && g_c->pt[(node + 3u) >> 12] != NULL) {
+                G32(cur) = G32(node);
+            }
+        }
+        eax = cur;
+        break;
+    }
+    case 0x11683a32u:
+        if (a0 != 0u && g_c->pt[a0 >> 12] != NULL) G32(a0) = 0xffffffffu;
+        eax = 0u;
+        break;
+    case 0x112a7550u: eax = 0u; break;
+    case 0x116838eau: eax = 0u; break;
+    case 0x116839e8u:
+        if (a0 != 0u && g_c->pt[a0 >> 12] != NULL) G32(a0) = 1u;
+        if (c->env.fs_base != 0u && g_c->pt[(c->env.fs_base + 0x2cu) >> 12] != NULL) {
+            uint32_t ta = G32(c->env.fs_base + 0x2cu), idx = G32(0x12125644u);
+            if (ta != 0u && g_c->pt[(ta + idx * 4u) >> 12] != NULL) {
+                uint32_t slot = G32(ta + idx * 4u);
+                if (slot != 0u && g_c->pt[(slot + 4u) >> 12] != NULL) G32(slot + 4u) = 1u;
+            }
+        }
+        eax = 0u;
+        break;
+    default: break;
+    }
+    e->target = c->eip;
+    e->ret = ret;
+    e->esp = esp;
+    e->a0 = a0;
+    e->a1 = a1;
+    e->eax = eax;
+    c->r[LM_EAX] = eax;
+    c->r[LM_ECX] = 0x5eed3000u ^ (uint32_t)o->n_calls;
+    c->r[LM_EDX] = 0x5eed4000u ^ (uint32_t)o->n_calls;
+    c->eip = ret;
+    c->r[LM_ESP] = esp + pop;
+    (void)g_vfs_alloc_seq;
+}
+
 static int drive(lift_ctx *c, outcome *o) {
     int j = setjmp(c->jb);
     ((_JUMP_BUFFER *)c->jb)->Frame = 0u; /* as live_main.c run(): longjmp without unwinding */
@@ -332,6 +450,16 @@ static int drive(lift_ctx *c, outcome *o) {
         }
         if (g_steer_mode == 2 && (c->eip < STEER_ENTRY || c->eip >= STEER_HI)) {
             return 5; /* a recorded segment of 0x10340da0 ends at its call */
+        }
+        if (g_vfs_mode == 2 && (c->eip < VFS_ENTRY || c->eip >= VFS_HI)) {
+            return 5; /* a recorded segment of 0x112da500 ends at its call */
+        }
+        if (g_vfs_mode == 1 && vfs_is_stub(c->eip)) {
+            if (o->n_calls >= MAX_CALLS) {
+                return 4;
+            }
+            vfs_stub(c, o);
+            continue;
         }
         if (g_steer_mode == 1 && (c->eip == STEER_TICK || c->eip == STEER_V10 || c->eip == STEER_V2C)) {
             if (o->n_calls == MAX_CALLS) {
@@ -371,6 +499,7 @@ typedef struct {
     uint32_t stop;      /* when not 0: the run ends when it reaches this address (0x11450ea0: the call of 0x113e0990) */
     int esp_run;        /* when not 0: ESP after the run is the run's own (0x11464040: E + 0x18 at the ret, E - 0x24 at the
                            update's first call, through the device page's SENTINEL) */
+    uint32_t fs_base;   /* guest FS base (c->env.fs_base); 0 when unused */
 } start_state;
 
 static uint8_t *g_snap_data, *g_snap_stack;
@@ -389,6 +518,7 @@ static void run_case(const start_state *s, int native, outcome *o) {
     o->n_calls = 0;
     memcpy(c->r, s->r, sizeof c->r);
     c->eip = s->entry;
+    c->env.fs_base = s->fs_base;
     memcpy(&c->cf, s->flags, 7u);
     c->steps = 0u;
     c->budget = c->limit = s->budget != 0u ? s->budget : ~0ull;
@@ -2715,6 +2845,310 @@ static int steer_differential(int iterations, int *handed, uint64_t sr[2][5], ui
     return bad;
 }
 
+/* ---- 0x112da500 (vfs_refresh.h): a segmented integer + TLS stand-in that calls -------------------------------- */
+static live_link_rec *g_vfs_recs;
+static uint32_t g_vfs_entered, g_vfs_none;
+static volatile long g_vfs_zero[2];
+
+static int vfs_find(uint32_t eip) {
+    const lift_fn_entry *fe;
+    if (eip != 0x1011fe30u && eip != 0x1026ce40u && eip != 0x103751a0u && eip != VFS_ENTRY) {
+        return -1;
+    }
+    fe = find_fn(eip);
+    return fe != NULL ? (int)(fe - g_core->fns) : -1;
+}
+
+static void vfs_links(int on) {
+    static const uint32_t leaves[6] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u};
+    if (g_vfs_recs == NULL) {
+        uint32_t i, k;
+        g_vfs_recs = calloc(g_core->n_fns + 1u, sizeof *g_vfs_recs);
+        if (g_vfs_recs == NULL) exit(2);
+        for (i = 0u; i < g_core->n_fns; ++i) {
+            g_vfs_recs[i].fn = g_core->fns[i].fn;
+            g_vfs_recs[i].cov = g_cov;
+            g_vfs_recs[i].entered = &g_vfs_entered;
+            for (k = 0u; k < 6u; ++k) {
+                if (g_core->fns[i].entry == leaves[k]) g_vfs_recs[i].fn = NULL;
+            }
+        }
+        g_vfs_recs[g_core->n_fns].cov = g_cov;
+        g_vfs_recs[g_core->n_fns].entered = &g_vfs_none;
+    }
+    live_link_set(g_vfs_recs, g_core->n_fns, vfs_find, &g_vfs_zero[0], &g_vfs_zero[1], 0x10000u, on);
+}
+
+static void make_vfs(start_state *s, int bench) {
+    uint32_t kind = bench ? 0u : rnd() % 13u;
+    uint32_t start, eip, S, i, cap, cnt, n_nodes;
+    uint32_t teb, tls_arr, tls_slot, tls_idx, sentinel;
+    uint32_t nodes[3], old_buf, new_buf, hslots, hcap, node_obj, inner_obj, obj24, vt24, mat, s18_hdr;
+    (void)bench;
+    g_vfs_kind = (uint8_t)kind;
+    if (kind == 6u) start = 29u; /* site 28's resume (0x112da7b2): enters vcall site 29 ([eax+0x10] = VFS_ENTRY) */
+    else if (kind == 7u) start = 9u; /* site 8's resume (0x112da5d2): node = UNMAPPED - 0x10 -> fault inside linked 0x1011fe30 */
+    else if (kind == 8u) start = 27u; /* site 26's resume (0x112da77d): vcall site 27 -> 0x103751a0([obj24+0x10]=UNMAPPED) */
+    else if (kind == 9u) start = rnd() % 2u ? 9u : 26u;
+    else if (kind == 10u) start = 16u; /* site 15's resume (0x112da672): div ecx with [hashtbl+4] == 0 */
+    else if (kind == 11u) start = rnd() % 2u ? 27u : 29u;
+    else if (kind == 12u) start = 0u;
+    else start = rnd() % 3u == 0u ? (1u + rnd() % NATIVE_VFS_N_SITES) : 0u;
+    eip = start == 0u ? VFS_ENTRY : native_vfs_resume[start - 1u];
+    g_data_hi = DATA_LO;
+    base_state(s, eip, 0u);
+    s->budget = BLEND_BUDGET;
+    if (kind == 12u) {
+        s->esp0 = UNMAPPED + 0x20u;
+        s->r[LM_ESP] = s->esp0;
+        snprintf(g_case_note, sizeof g_case_note, "kind %u (unmapped frame), start %08x, esp0 %08x", kind, eip, s->esp0);
+        return;
+    }
+    S = start == 0u ? s->esp0 - 0x8cu : s->esp0 - (uint32_t)native_vfs_s_off[start - 1u];
+    s->final_esp = S + 0x90u;
+    fill(S - 0x20u, 0xb4u, 0);
+    G32(S + 0x8cu) = SENTINEL;
+
+    /* TLS block */
+    tls_idx = rnd() % 4u;
+    teb = galloc(0x40u);
+    tls_arr = galloc(32u);
+    tls_slot = galloc(16u);
+    G32(0x12125644u) = tls_idx;
+    G32(teb + 0x2cu) = tls_arr;
+    G32(tls_arr + tls_idx * 4u) = tls_slot;
+    G32(tls_slot + 4u) = rnd() % 3u;
+    s->fs_base = kind == 9u ? UNMAPPED : teb;
+
+    /* .bss / .data state */
+    G32(0x12032a3cu) = rnd() % 3u ? G32(tls_slot + 4u) : G32(tls_slot + 4u) + 1u;
+    G32(0x12032b00u) = rnd() % 3u ? G32(tls_slot + 4u) : G32(tls_slot + 4u) + 1u;
+    G32(0x12032940u) = rnd() % 3u ? G32(tls_slot + 4u) : G32(tls_slot + 4u) + 1u;
+    GP(0x12031f14u)[0] = kind == 6u ? 1u : (uint8_t)(rnd() % 2u);
+    G32(0x119e1224u) = 0u;
+    G32(0x119e1228u) = 0u;
+    G32(0x119e122cu) = 0u;
+    G32(0x12032934u) = 0u;
+    G32(0x12032938u) = 0u;
+    G32(0x1203293cu) = 0u;
+
+    sentinel = galloc(32u);
+    G32(0x12032a34u) = sentinel;
+    n_nodes = kind == 6u ? 0u : (1u + rnd() % 2u);
+    for (i = 0u; i < 3u; ++i) nodes[i] = galloc(32u);
+    node_obj = galloc(32u);
+    inner_obj = galloc(32u);
+    {
+        uint32_t p1 = galloc(16u), p2 = galloc(16u), p3 = galloc(32u);
+        s18_hdr = galloc(32u);
+        G32(s18_hdr) = inner_obj;
+        G32(s18_hdr + 0x14u) = rnd();
+        G32(inner_obj + 8u) = rnd();
+        G32(inner_obj + 0x1cu) = rnd();
+        G32(p3 + 0x10u) = s18_hdr;
+        G32(p2) = p3;
+        G32(p1 + 4u) = p2;
+        G32(node_obj + 0x14u) = p1;
+        G32(node_obj + 0x10u) = rnd();
+    }
+    for (i = 0u; i < n_nodes; ++i) {
+        memcpy(GP(nodes[i]), GP(node_obj), 32u);
+        G32(nodes[i] + 0x10u) = rnd();
+        G32(nodes[i]) = (i + 1u < n_nodes) ? nodes[i + 1u] : sentinel;
+    }
+    G32(sentinel) = sentinel;
+
+    /* Arrays and hash table */
+    cap = 1u + rnd() % 5u;
+    cnt = rnd() % cap;
+    old_buf = galloc(cap * 16u + 16u);
+    new_buf = galloc((cap + 6u) * 16u + 16u);
+    fill(old_buf, cap * 16u + 16u, 0);
+    g_vfs_arr = galloc(16u);
+    G32(g_vfs_arr) = rnd() % 2u ? cap : 0u;
+    G32(g_vfs_arr + 4u) = cnt;
+    G32(g_vfs_arr + 8u) = (rnd() % 3u == 0u && start != 5u) ? 0u : old_buf;
+
+    g_vfs_src_arr = galloc(16u);
+    {
+        uint32_t root_ptr = galloc(8u);
+        G32(root_ptr) = kind == 7u ? (UNMAPPED - 0x10u) : (n_nodes > 0u ? nodes[0] : sentinel);
+        G32(g_vfs_src_arr) = root_ptr;
+        G32(g_vfs_src_arr + 4u) = (rnd() % 6u == 0u) ? 0x80000001u : (rnd() % (cap + 4u));
+    }
+    g_vfs_src_empty = galloc(16u);
+    {
+        uint32_t empty_ptr = galloc(8u);
+        G32(empty_ptr) = sentinel;
+        G32(g_vfs_src_empty) = empty_ptr;
+        G32(g_vfs_src_empty + 4u) = 0u;
+    }
+
+    hcap = kind == 10u ? 0u : (1u + rnd() % 4u);
+    hslots = galloc((hcap ? hcap : 1u) * 8u + 8u);
+    fill(hslots, (hcap ? hcap : 1u) * 8u + 8u, 0);
+    g_vfs_hashtbl = galloc(16u);
+    G32(g_vfs_hashtbl) = hslots;
+    G32(g_vfs_hashtbl + 4u) = hcap;
+    G32(g_vfs_hashtbl + 8u) = rnd();
+    g_vfs_hash_ret = rnd();
+    g_vfs_eq_mask = rnd();
+
+    obj24 = galloc(0x80u);
+    fill(obj24, 0x80u, 0);
+    vt24 = galloc(0x20u);
+    mat = kind == 8u ? UNMAPPED : galloc(0x50u);
+    if (mat != UNMAPPED) fill(mat, 0x50u, 0);
+    G32(obj24 + 0x10u) = mat;
+    G32(obj24) = (kind == 11u) ? UNMAPPED : vt24;
+    if (kind == 8u) G32(vt24 + 4u) = 0x103751a0u;
+    else {
+        uint32_t r27 = rnd() % 3u;
+        G32(vt24 + 4u) = r27 == 0u ? 0x1026ce40u : r27 == 1u ? 0x103751a0u : VFS_V27;
+    }
+    G32(vt24 + 0x10u) = kind == 6u ? VFS_ENTRY : VFS_V29;
+    G32(vt24 + 0xcu) = VFS_V31;
+    g_vfs_obj24_ptr = galloc(8u);
+    G32(g_vfs_obj24_ptr) = obj24;
+    g_vfs_str_buf = galloc(16u);
+    G32(g_vfs_str_buf) = rnd();
+
+    /* Consistent stack locals across resume sites */
+    G32(S + 0x10u) = rnd();
+    G32(S + 0x14u) = rnd() % 4u;
+    G32(S + 0x18u) = s18_hdr;
+    G32(S + 0x1cu) = tls_idx * 4u;
+    G32(S + 0x20u) = hcap ? rnd() % hcap : 0u;
+    G32(S + 0x24u) = (start == 4u || start == 5u) ? old_buf : g_vfs_obj24_ptr;
+    G32(S + 0x28u) = n_nodes > 0u ? nodes[0] : sentinel;
+    if (kind == 6u) G32(S + 0x28u) = sentinel;
+
+    /* Per-resume register prerequisites */
+    if (start == 1u || start == 2u) s->r[LM_EAX] = g_vfs_arr;
+    if (start == 2u) s->r[LM_EBX] = g_vfs_arr;
+    if (start == 3u) { s->r[LM_EAX] = g_vfs_src_arr; s->r[LM_EBX] = g_vfs_arr; }
+    if (start == 4u) { s->r[LM_EAX] = new_buf; s->r[LM_EBX] = g_vfs_arr; G32(S + 0x24u) = old_buf; }
+    if (start == 5u) {
+        uint32_t idx = cnt ? rnd() % cnt : 0u;
+        s->r[LM_EBX] = g_vfs_arr;
+        G32(g_vfs_arr + 4u) = cnt ? cnt : 1u;
+        G32(g_vfs_arr + 8u) = new_buf;
+        G32(S + 0x1cu) = idx;
+        G32(S + 0x24u) = old_buf;
+        s->r[LM_EDI] = old_buf + 8u + idx * 16u;
+        s->r[LM_ESI] = new_buf + idx * 16u;
+    }
+    if (start == 7u || start == 12u) s->r[LM_EAX] = g_vfs_hashtbl;
+    if (start == 9u) s->r[LM_EAX] = g_vfs_src_arr;
+    if (start == 10u) s->r[LM_ESI] = nodes[0];
+    if (start == 11u) { s->r[LM_EAX] = g_vfs_obj24_ptr; s->r[LM_ESI] = nodes[0]; }
+    if (start >= 13u && start <= 16u) { s->r[LM_ESI] = g_vfs_hashtbl; s->r[LM_EAX] = g_vfs_str_buf; }
+    if (start >= 17u && start <= 24u) {
+        uint32_t pr = hcap ? rnd() % hcap : 0u;
+        s->r[LM_ESI] = g_vfs_hashtbl;
+        s->r[LM_EBX] = pr;
+        s->r[LM_EDI] = pr * 8u;
+        s->r[LM_EAX] = rnd() % 2u;
+    }
+    if (start == 25u || start == 26u) s->r[LM_ESI] = g_vfs_hashtbl;
+    if (start >= 27u && start <= 32u) s->r[LM_ESI] = obj24;
+    if (start == 42u) {
+        uint32_t pr = hcap ? rnd() % hcap : 0u;
+        s->r[LM_ESI] = g_vfs_hashtbl;
+        s->r[LM_EDI] = pr * 8u;
+    }
+    if (start >= 43u && start <= 50u) {
+        s->r[LM_ESI] = n_nodes > 0u ? nodes[0] : sentinel;
+        if (start == 43u) s->r[LM_EAX] = 0xffffffffu;
+        if (start == 48u) s->r[LM_EAX] = galloc(0x124f80u);
+    }
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, start %08x (site %u), fs_base %08x, esp0 %08x", kind, eip, start,
+             s->fs_base, s->esp0);
+}
+
+static int vfs_differential(int iterations, int *handed, uint64_t sr[2][5], uint32_t *linked, int *faulted) {
+    static outcome a, b, l;
+    static uint8_t bss_snap[0x4000], bss_a[0x4000], bss_run[0x4000];
+    int i, k, bad = 0;
+    *handed = 0;
+    *faulted = 0;
+    *linked = 0u;
+    memset(sr, 0, 2u * 5u * sizeof sr[0][0]);
+    g_vfs_mode = 1;
+    for (i = 0; i < iterations; ++i) {
+        start_state s;
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N], s0[5], s1[5];
+        uint32_t e0;
+        int d;
+        make_vfs(&s, 0);
+        snapshot();
+        memcpy(bss_snap, GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(bss_snap + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
+        memcpy(bss_snap + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
+        run_case(&s, 0, &a);
+        memcpy(bss_a, GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(bss_a + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
+        memcpy(bss_a + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
+
+        memcpy(GP(VFS_BSS_VEC), bss_snap, 0x1000u);
+        memcpy(GP(VFS_BSS_TLS), bss_snap + 0x1000u, 0x1000u);
+        memcpy(GP(VFS_BSS_LO), bss_snap + 0x2000u, 0x2000u);
+        live_native_counts(n0);
+        live_native_vfs_stats(s0);
+        run_case(&s, 1, &b);
+        live_native_counts(n1);
+        live_native_vfs_stats(s1);
+        for (k = 0; k < 5; ++k) sr[0][k] += s1[k] - s0[k];
+        *handed += n1[37] != n0[37] || s1[4] != s0[4];
+        d = compare("0x112da500", i, &a, &b);
+        memcpy(bss_run, GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(bss_run + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
+        memcpy(bss_run + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
+        if (memcmp(bss_a, bss_run, sizeof bss_a) != 0) {
+            if (g_shown++ < 10) printf("MISMATCH 0x112da500 case %d: .bss globals differ\n  case: %s\n", i, g_case_note);
+            d = 1;
+        }
+
+        memcpy(GP(VFS_BSS_VEC), bss_snap, 0x1000u);
+        memcpy(GP(VFS_BSS_TLS), bss_snap + 0x1000u, 0x1000u);
+        memcpy(GP(VFS_BSS_LO), bss_snap + 0x2000u, 0x2000u);
+        vfs_links(1);
+        e0 = g_vfs_entered;
+        live_native_vfs_stats(s0);
+        run_case(&s, 1, &l);
+        live_native_vfs_stats(s1);
+        vfs_links(0);
+        *linked += g_vfs_entered - e0;
+        for (k = 0; k < 5; ++k) sr[1][k] += s1[k] - s0[k];
+        d |= compare("0x112da500 (linked calls)", i, &a, &l);
+        memcpy(bss_run, GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(bss_run + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
+        memcpy(bss_run + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
+        if (memcmp(bss_a, bss_run, sizeof bss_a) != 0) {
+            if (g_shown++ < 10) printf("MISMATCH 0x112da500 (linked calls) case %d: .bss globals differ\n  case: %s\n", i, g_case_note);
+            d = 1;
+        }
+        if (g_vfs_kind == 6u ? s1[3] == s0[3] : s1[3] != s0[3]) {
+            if (g_shown++ < 10) {
+                printf("MISMATCH 0x112da500 (linked calls) case %d: %llu linked calls came back elsewhere (kind %u)\n  case: %s\n",
+                       i, (unsigned long long)(s1[3] - s0[3]), g_vfs_kind, g_case_note);
+            }
+            d = 1;
+        }
+        bad += d != 0;
+        *faulted += a.end == 1;
+        if (!a.fallback && a.end != 2) {
+            printf("INVALID 0x112da500 case %d: with the stand-ins off the lifted body did not run\n", i);
+            ++bad;
+        }
+        if (memcmp(a.mem, g_snap_data, a.mem_len < g_data_hi - DATA_LO ? a.mem_len : g_data_hi - DATA_LO) != 0) {
+            ++g_changed;
+        }
+    }
+    g_vfs_mode = 0;
+    return bad;
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -2863,6 +3297,7 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     o->n_calls = 0;
     memcpy(c->r, k->h->r, sizeof c->r);
     c->eip = k->h->entry;
+    c->env.fs_base = k->h->fs_base;
     memcpy(&c->cf, k->h->flags, 7u);
     c->steps = 0u;
     live_fp_enter(c); /* clears c->xmm: set after */
@@ -2881,7 +3316,8 @@ static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
     o->eip = c->eip;
     memcpy(o->flags, &c->cf, 7u);
     memcpy(o->xmm, c->xmm, sizeof o->xmm);
-    final_esp = g_steer_mode == 2 ? (o->end == 0 ? (k->h->entry == STEER_ENTRY ? esp0 + 4u : esp0 + 0x2cu) : o->end == 5 ? c->r[LM_ESP] : esp0)
+    final_esp = g_vfs_mode == 2   ? (o->end == 0 ? (vfs_S(k->h->entry, esp0) + 0x90u) : o->end == 5 ? c->r[LM_ESP] : esp0)
+                : g_steer_mode == 2 ? (o->end == 0 ? (k->h->entry == STEER_ENTRY ? esp0 + 4u : esp0 + 0x2cu) : o->end == 5 ? c->r[LM_ESP] : esp0)
                 : o->end == 0 ? (k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? c->r[LM_ESP]
                                : k->h->entry == NATIVE_BLEND_RESUME     ? esp0 + 0x30u
                                : k->h->entry == NATIVE_FRUSTUM_RESUME ? esp0 + 0x54u
@@ -2919,10 +3355,10 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
     int cases[NATIVE_N] = {0}, bad[NATIVE_N] = {0}, back[NATIVE_N] = {0}, unmapped[NATIVE_N] = {0}, image[NATIVE_N] = {0}, fi;
     uint64_t tiles_ran = 0u, pairs_ran = 0u, minv_ran = 0u, rays_ran = 0u, sins_ran = 0u, rbind_ran = 0u, cbind_ran = 0u,
-             steer_ran = 0u;
+             steer_ran = 0u, vfs_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
                                                 "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550", "1033fd90",
-                                                "11464310", "11464040", "11456d10", "10340da0"};
+                                                "11464310", "11464040", "11456d10", "10340da0", "112da500"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -2958,7 +3394,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
             h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry) &&
             h->entry != SINS_ENTRY && h->entry != NATIVE_RBIND_ENTRY && h->entry != NATIVE_CBIND_ENTRY &&
-            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0) {
+            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0 &&
+            vfs_start(h->entry) < 0) {
             ++other;
             continue;
         }
@@ -3011,11 +3448,13 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                                   k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY
                               ? 4u
                           : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
-                          : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY || steer_start(k->h->entry) >= 0 ? 0u
+                          : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY || steer_start(k->h->entry) >= 0 ||
+                                    vfs_start(k->h->entry) >= 0                                                          ? 0u
                           : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME                       ? 0x14u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = steer_start(k->h->entry) >= 0                                    ? 17
+        fi = vfs_start(k->h->entry) >= 0                                      ? 18
+             : steer_start(k->h->entry) >= 0                                  ? 17
              : k->h->entry == NATIVE_AABB_ENTRY                               ? 16
              : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? 15
              : k->h->entry == NATIVE_RBIND_ENTRY                              ? 14
@@ -3077,6 +3516,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             G32(k->h->r[LM_ESP] + NATIVE_CBIND_BELOW) = SENTINEL; /* the return address (cbuffer_binds.h) */
         } else if (fi == 17 && k->h->entry != STEER_ENTRY) {
             G32(k->h->r[LM_ESP] + 0x28u) = SENTINEL; /* the return address, above the frame (steer_blend.h) */
+        } else if (fi == 18) {
+            G32(vfs_S(k->h->entry, k->h->r[LM_ESP]) + 0x8cu) = SENTINEL; /* the return address, above the frame (vfs_refresh.h) */
         } else {
             G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
         }
@@ -3092,19 +3533,23 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         } else {
             char name[64];
             uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
-            uint64_t s0[5], s1[5];
+            uint64_t s0[5], s1[5], v0[5], v1[5];
             g_rays_stubs = fi == 12;
             for (j = 0u; j < 64u; ++j) g_rays_h[j] = fbits((float)j - 32.0f);
             g_rays_mix = 0x0000ffffu;
             g_steer_mode = fi == 17 ? 2 : 0; /* one segment: to the next call, or the ret */
+            g_vfs_mode = fi == 18 ? 2 : 0;   /* one segment: to the next call, or the ret */
             run_rec(k, 0, pop, &a);
             live_native_counts(n0);
             live_native_steer_stats(s0);
+            live_native_vfs_stats(v0);
             run_rec(k, 1, pop, &b);
             live_native_counts(n1);
             g_rays_stubs = 0;
             live_native_steer_stats(s1);
+            live_native_vfs_stats(v1);
             g_steer_mode = 0;
+            g_vfs_mode = 0;
             sprintf(name, "%08x recorded call %u", k->h->entry, k->h->call);
             bad[fi] += compare(name, (int)i, &a, &b);
             if (fi == 2) {
@@ -3131,6 +3576,9 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             } else if (fi == 17) {
                 back[fi] += n1[35] != n0[35] || s1[4] != s0[4]; /* declined, or handed back at an instruction */
                 steer_ran += n1[34] - n0[34];
+            } else if (fi == 18) {
+                back[fi] += n1[37] != n0[37] || v1[4] != v0[4]; /* declined, or handed back at an instruction */
+                vfs_ran += n1[36] - n0[36];
             } else {
                 back[fi] += b.fallback;
             }
@@ -3154,6 +3602,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
         if (fi == 14) printf(" core_runs=%llu", (unsigned long long)rbind_ran);
         if (fi == 15) printf(" core_runs=%llu", (unsigned long long)cbind_ran);
         if (fi == 17) printf(" core_runs=%llu", (unsigned long long)steer_ran);
+        if (fi == 18) printf(" core_runs=%llu", (unsigned long long)vfs_ran);
         printf("\n");
     }
     printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
@@ -3288,6 +3737,8 @@ int main(int argc, char **argv) {
     memcpy(GP(PAIRS_RDATA_B), g_rdata_b, sizeof g_rdata_b);
     map_region(PAIRS_GLOBALS, 0x2000u, 0u);
     map_region(PAIRS_T_LO, PAIRS_T_HI - PAIRS_T_LO, 0u);
+    map_region(VFS_BSS_VEC, 4096u, 0u);
+    map_region(VFS_BSS_TLS, 4096u, 0u);
     g_core = live_core_get();
     g_c = lift_ctx_create();
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
@@ -3307,6 +3758,9 @@ int main(int argc, char **argv) {
     set_pages(RAYS_GLOBALS, 4096u);
     set_pages(PAIRS_GLOBALS, 0x2000u);
     set_pages(PAIRS_T_LO, PAIRS_T_HI - PAIRS_T_LO);
+    set_pages(VFS_BSS_VEC, 4096u);
+    set_pages(VFS_BSS_TLS, 4096u);
+    set_pages(VFS_BSS_LO, VFS_BSS_HI - VFS_BSS_LO);
     g_snap_data = malloc(DATA_SIZE);
     g_snap_stack = malloc(STACK_SIZE);
     if (argc > 2 && strcmp(argv[2], "bench") == 0) {
@@ -3736,6 +4190,25 @@ int main(int argc, char **argv) {
                (unsigned long long)sr[1][1], (unsigned long long)sr[1][2], (unsigned long long)sr[1][3],
                (unsigned long long)sr[1][4], linked);
         bad += bad10;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N], vr[2][5];
+        uint32_t linked = 0u;
+        int fb11, bad11, faulted;
+        live_native_counts(n0);
+        bad11 = vfs_differential(iterations, &fb11, vr, &linked, &faulted);
+        live_native_counts(n1);
+        printf("0x112da500: %d cases, %d mismatches, %d handed to the lifted body (declined, or handed back at an unmapped "
+               "read/div), %d wrote memory, %d ended at a fault; the core ran %llu segments (declined %llu): links off, %llu "
+               "ended at the ret, %llu at a call left to the dispatch loop, %llu handed back; links on, %llu at the ret, %llu "
+               "at a call linked back to its return, %llu at a call left to the dispatch loop, %llu at a linked call back "
+               "elsewhere, %llu handed back; %u linked calls\n", iterations, bad11, fb11, g_changed, faulted,
+               (unsigned long long)(n1[36] - n0[36]), (unsigned long long)(n1[37] - n0[37]), (unsigned long long)vr[0][0],
+               (unsigned long long)vr[0][2], (unsigned long long)vr[0][4], (unsigned long long)vr[1][0],
+               (unsigned long long)vr[1][1], (unsigned long long)vr[1][2], (unsigned long long)vr[1][3],
+               (unsigned long long)vr[1][4], linked);
+        bad += bad11;
     }
     return bad != 0;
 }

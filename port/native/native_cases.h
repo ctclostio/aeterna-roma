@@ -37,7 +37,7 @@ typedef struct native_case_head {
     uint8_t flags[8];     /* CF PF AF ZF SF OF DF (0 or 1), then 0 */
     uint32_t mxcsr;
     uint32_t n_ptrs, n_ranges;
-    uint32_t reserved;
+    uint32_t fs_base;     /* guest FS base (c->env.fs_base); 0 when unused */
     uint8_t xmm[8][16]; /* guest XMM0-7 */
     uint8_t fx[512];    /* fxsave image of the guest's x87 state (and MXCSR at +24); FOP, FIP, FDP, the XMM area and the
                            reserved bytes are zero (host addresses and host registers, not guest state) */
