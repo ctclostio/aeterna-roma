@@ -3572,15 +3572,8 @@ callees.
 ## Current verification
 
 The counts the status page shows come from the last Tests run on `main` whose
-jobs all passed: run 46294443387 on `fe69d27` (2026-11-29). They are copied
-here by hand, so they are as old as the run they name: **135/135** native
-CTest suites (the `analyze` and `asan` jobs alike), **1,201** clean-public
-Python tests (**453** skipped) on Python 3.14 and 3.15, and **3,219**
-cumulative REA records (Layer 86, the last handwritten layer; not a CI count).
-
-The next run, 46607506359 on `ebbe18b` (2026-12-01), passed both native jobs
-with 135 of 135 suites and failed both Python jobs and the live-tier job's
-ledger step: 1,370 Python tests ran, 484 skipped, 6 failed, five in
-`test_lane.py` and one in `test_live_milestones.py`, which compared the long
-form of a path with the runners' 8.3 short `TEMP` path. The fix (each test
-resolves its temporary folder) has not yet run in CI.
+jobs all passed: run 49024027771 on `90b819f` (2026-12-12). They are copied
+here by hand from that run: **135/135** native CTest suites (the `analyze` and
+`asan` jobs alike), **1,723** clean-public Python tests (**587** skipped) on
+Python 3.14 and 3.15, and **3,219** cumulative REA records (Layer 86, the last
+handwritten layer; not a CI count).
