@@ -40,6 +40,7 @@
 #include "grid_cells.h"
 #include "layer_blend.h"
 #include "matrix_inverses.h"
+#include "name_insert.h"
 #include "native_cases.h"
 #include "ray_vertices.h"
 #include "spatial_insert.h"
@@ -6667,6 +6668,394 @@ static void rec_steer(const native_case_head *h, const char *head, steer_stats *
                   (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && ((tw >> ((top + 7u) & 7u)) & 1u) == 0u, head, st);
 }
 
+/* ==== 0x112ddee0: VFS name-table insert-or-assign (name_insert.h) ========================================
+ * thiscall, ECX this (12 bytes: +0 buckets, +4 count, +8 empty_key), two stack args ([E+4] &key, [E+8] &val), `ret 8`.
+ * Original runs from entry 0x112ddee0 to `ret 8` (0x112de09d / 0x112de0b8), calling 0x100f3040 (leaf hash) and
+ * 0x1011fe30 / 0x101028f0 / 0x10101a40 / 0x101206e0 (and 0x10102f50 / 0x100fcc50 on rehash). Core runs the fast path
+ * inline and declines on frame/aliasing/unmapped/count==0/full-table rehash. */
+#define NINS_LO NATIVE_NINS_ENTRY
+#define NINS_HI 0x112de0bbu /* one past `ret 8` at 0x112de0b8 */
+#define NINS_NINSN 164u     /* instructions in 0x112ddee0..0x112de0b8 */
+#define NINS_HASH_LO 0x100f3040u
+#define NINS_HASH_HI 0x100f3090u
+#define NINS_K1_LO 0x10101a40u
+#define NINS_K1_HI 0x10101a44u
+#define NINS_K2_LO 0x101028f0u
+#define NINS_K2_HI 0x101028f3u
+#define NINS_ALLOC_LO 0x10102f50u
+#define NINS_ALLOC_HI 0x10102f8du
+#define NINS_CPY_LO 0x1011fe30u
+#define NINS_CPY_HI 0x1011fe3du
+#define NINS_CMP_LO 0x101206e0u
+#define NINS_CMP_HI 0x101206ecu
+static uint8_t g_cov_nins[NINS_HI - NINS_LO];
+enum { NK_MATCH_FIRST, NK_MATCH_COLLIDE, NK_MATCH_WRAP, NK_EMPTY_FIRST, NK_EMPTY_COLLIDE, NK_EMPTY_WRAP,
+       NK_KEY_IS_EMPTY, NK_EMPTY_STR, NK_SIGNED_STR, NK_FULL, NK_COUNT0, NK_OVER_FRAME, NK_OVER_THIS, NK_UNMAPPED, NK_N };
+
+typedef struct nins_stats {
+    int cases, mismatches, compared, hits, inserts, handed_back, raised, stepped, kinds[NK_N];
+    int own, moved, unmapped, image_differs;
+} nins_stats;
+
+static __declspec(noinline) int run_native_nins(uint32_t self, uint32_t esp0, native_nins_out *o) {
+    int st;
+    __try {
+        fp_setup();
+        st = native_nins_run(NULL, self, esp0, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+static __declspec(noinline) int nins_must(uint32_t self, uint32_t esp0) {
+    uint32_t lo, arg1, arg2, key_val, s, count, buckets, empty_key, start_idx, step, len, hash;
+    uint16_t di = 0u, si = 0u;
+    int r = 0;
+    if (esp0 < NATIVE_NINS_BELOW) return 1;
+    lo = esp0 - NATIVE_NINS_BELOW;
+    __try {
+        arg1 = native_rd32(esp0 + 4u);
+        arg2 = native_rd32(esp0 + 8u);
+        if ((uint64_t)arg1 + 4ull > 0x100000000ull || ovl(arg1, 4ull, lo, NATIVE_NINS_FRAME)) {
+            r = 1;
+            __leave;
+        }
+        key_val = native_rd32(arg1);
+        if (key_val > 0xfffffff4u || ovl(key_val + 8u, 4ull, lo, NATIVE_NINS_FRAME)) {
+            r = 1;
+            __leave;
+        }
+        s = native_rd32(key_val + 8u);
+        for (len = 0u;; ++len) {
+            uint8_t ch;
+            if (len >= NATIVE_NINS_MAX_STR || (uint64_t)s + len >= 0x100000000ull || ovl(s + len, 1ull, lo, NATIVE_NINS_FRAME)) {
+                r = 1;
+                __leave;
+            }
+            ch = NATIVE_GP(s + len)[0];
+            if (ch == 0u) break;
+            if ((len & 1u) == 0u) di = (uint16_t)(di + (uint16_t)(int16_t)(int8_t)ch);
+            else si = (uint16_t)(si + (uint16_t)(int16_t)(int8_t)ch);
+        }
+        hash = ((uint32_t)si << 16) | (uint32_t)di;
+        if ((uint64_t)self + 12ull > 0x100000000ull || ovl(self, 12ull, lo, NATIVE_NINS_FRAME)) {
+            r = 1;
+            __leave;
+        }
+        count = native_rd32(self + 4u);
+        if (count == 0u || count >= 0x20000000u) {
+            r = 1;
+            __leave;
+        }
+        buckets = native_rd32(self);
+        empty_key = native_rd32(self + 8u);
+        start_idx = hash % count;
+        for (step = 0u; step < count; ++step) {
+            uint32_t idx = start_idx + step, slot, bkey;
+            uint64_t slot64;
+            if (idx >= count) idx -= count;
+            slot64 = (uint64_t)buckets + (uint64_t)idx * 8u;
+            if (slot64 + 4ull > 0x100000000ull || ovl((uint32_t)slot64, 4ull, lo, NATIVE_NINS_FRAME)) {
+                r = 1;
+                __leave;
+            }
+            slot = (uint32_t)slot64;
+            bkey = native_rd32(slot);
+            if (bkey == key_val) {
+                if (slot64 + 8ull > 0x100000000ull || ovl(slot + 4u, 4ull, lo, NATIVE_NINS_FRAME) ||
+                    ovl(slot + 4u, 4ull, self, 12ull) || (uint64_t)arg2 + 4ull > 0x100000000ull ||
+                    ovl(arg2, 4ull, lo, NATIVE_NINS_FRAME)) {
+                    r = 1;
+                    __leave;
+                }
+                (void)native_rd32(slot + 4u);
+                (void)native_rd32(arg2);
+                __leave;
+            }
+            if (bkey == empty_key) {
+                if (slot64 + 8ull > 0x100000000ull || ovl(slot, 8ull, lo, NATIVE_NINS_FRAME) ||
+                    ovl(slot, 8ull, self, 12ull) || (uint64_t)arg2 + 4ull > 0x100000000ull ||
+                    ovl(arg2, 4ull, lo, NATIVE_NINS_FRAME) || ovl(slot, 4ull, arg2, 4ull)) {
+                    r = 1;
+                    __leave;
+                }
+                (void)native_rd32(slot + 4u);
+                (void)native_rd32(arg2);
+                __leave;
+            }
+        }
+        r = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = -1;
+    }
+    return r;
+}
+
+static uint32_t nins_hash_local(const uint8_t *s) {
+    uint16_t di = 0u, si = 0u;
+    uint32_t i;
+    for (i = 0u; s[i] != 0u; ++i) {
+        if ((i & 1u) == 0u) di = (uint16_t)(di + (uint16_t)(int16_t)(int8_t)s[i]);
+        else si = (uint16_t)(si + (uint16_t)(int16_t)(int8_t)s[i]);
+    }
+    return ((uint32_t)si << 16) | (uint32_t)di;
+}
+
+static int nins_judge(int ok, int nat, int must, const cpu_state *so, const cpu_state *sn, const native_nins_out *o,
+                      const uint32_t in[8], uint32_t esp0, const uint8_t *xmm_in, nins_stats *st) {
+    int bad = 0, i;
+    if (nat < 0) {
+        if (ok || must == 0) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original %s\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr, ok ? "returned" : "raised too, but no read the original makes faults before it");
+            bad = 1;
+        }
+        ++st->raised;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        if (must == 0) {
+            rep("  the core declined a call it takes\n");
+            bad = 1;
+        }
+    } else if (must != 0) {
+        rep("  the core ran a call it must decline (%s)\n", must > 0 ? "overlap, count, or full table" : "a read faults");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+            g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        if (o->hit) ++st->hits; else ++st->inserts;
+        bad |= cmp_u32("EAX", so->r[0], o->eax);
+        bad |= cmp_u32("ECX", so->r[1], o->ecx);
+        bad |= cmp_u32("EDX", so->r[2], o->edx);
+        bad |= cmp_u32("EBX", so->r[3], in[3]);
+        bad |= cmp_u32("ESP", so->r[4], esp0 + 12u);
+        bad |= cmp_u32("EBP", so->r[5], in[5]);
+        bad |= cmp_u32("ESI", so->r[6], in[6]);
+        bad |= cmp_u32("EDI", so->r[7], in[7]);
+        bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, add_flags(esp0 - 0x10u, 0x10u));
+        for (i = 0; i < 8; ++i) {
+            bad |= cmp_xmm(i, so->xmm[i], xmm_in + 16 * i);
+        }
+        bad |= cmp_fp(so, sn);
+    }
+    return bad;
+}
+
+static void nins_case(int it, nins_stats *st) {
+    static const char *const names[NK_N] = {"match first", "match collide", "match wrap", "empty first", "empty collide",
+                                            "empty wrap", "key == empty_key", "empty string", "signed/long string",
+                                            "full table (rehash)", "count == 0", "over frame", "over this/arg2", "unmapped"};
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), lo = esp0 - NATIVE_NINS_BELOW;
+    uint32_t self, buckets, count, empty_key, arg1, arg2, key_val, str_addr, val, hash, start_idx, target_idx, i, args[2];
+    uint32_t s_len;
+    native_nins_out o;
+    cpu_state so, sn;
+    int ok, nat, must, bad = 0, stk_orig, stk_nat;
+    char head[512];
+    kind = r < 150u ? NK_MATCH_FIRST : r < 270u ? NK_MATCH_COLLIDE : r < 370u ? NK_MATCH_WRAP
+         : r < 520u ? NK_EMPTY_FIRST : r < 630u ? NK_EMPTY_COLLIDE : r < 720u ? NK_EMPTY_WRAP
+         : r < 770u ? NK_KEY_IS_EMPTY : r < 810u ? NK_EMPTY_STR : r < 860u ? NK_SIGNED_STR
+         : r < 900u ? NK_FULL : r < 925u ? NK_COUNT0 : r < 950u ? NK_OVER_FRAME
+         : r < 975u ? NK_OVER_THIS : NK_UNMAPPED;
+    ar_reset();
+    (void)ar_take(rn(64));
+    self = ar_take(12u);
+    arg1 = ar_take(4u);
+    arg2 = ar_take(4u);
+    key_val = ar_take(12u);
+    s_len = kind == NK_EMPTY_STR ? 0u : kind == NK_SIGNED_STR ? (40u + rn(260)) : (1u + rn(32));
+    str_addr = ar_take(s_len + 1u);
+    for (i = 0u; i < s_len; ++i) {
+        uint8_t ch = kind == NK_SIGNED_STR ? (uint8_t)(0x80u + rn(127)) : (uint8_t)('a' + rn(26));
+        if (kind == NK_SIGNED_STR && rn(3) == 0u) ch = (uint8_t)(1u + rn(127));
+        NATIVE_GP(str_addr)[i] = ch;
+    }
+    NATIVE_GP(str_addr)[s_len] = 0u;
+    native_wr32(key_val + 8u, str_addr);
+    native_wr32(arg1, key_val);
+    val = rnd();
+    native_wr32(arg2, val);
+    hash = nins_hash_local(NATIVE_GP(str_addr));
+    count = kind == NK_COUNT0 ? 0u
+          : (kind == NK_MATCH_WRAP || kind == NK_EMPTY_WRAP) ? (3u + rn(12))
+          : kind == NK_FULL ? (1u + rn(10))
+          : (1u + rn(20));
+    if ((kind == NK_MATCH_WRAP || kind == NK_EMPTY_WRAP) && count >= 2u && (hash % count) == 0u) {
+        NATIVE_GP(str_addr)[0] = (uint8_t)('b' + rn(20));
+        if (s_len == 0u) { NATIVE_GP(str_addr)[0] = 'x'; NATIVE_GP(str_addr)[1] = 0u; }
+        hash = nins_hash_local(NATIVE_GP(str_addr));
+        if ((hash % count) == 0u) count += (hash % (count + 1u)) != 0u ? 1u : 2u;
+    }
+    empty_key = kind == NK_KEY_IS_EMPTY ? key_val : (rn(2) ? 0u : (rnd() | 1u));
+    if (empty_key == key_val && kind != NK_KEY_IS_EMPTY) empty_key ^= 1u;
+    buckets = count != 0u ? ar_take(4u + count * 8u) + 4u : ar_take(16u);
+    if (count != 0u) native_wr32(buckets - 4u, buckets - 4u);
+    start_idx = count != 0u ? (hash % count) : 0u;
+    if (kind == NK_MATCH_WRAP || kind == NK_EMPTY_WRAP) {
+        target_idx = start_idx != 0u ? rn(start_idx) : 0u;
+    } else if (kind == NK_MATCH_COLLIDE || kind == NK_EMPTY_COLLIDE) {
+        uint32_t span = 1u + rn(count);
+        target_idx = (start_idx + span) % count;
+    } else {
+        target_idx = start_idx;
+    }
+    for (i = 0u; i < count; ++i) {
+        uint32_t kobj = ar_take(12u), ks = ar_take(8u), c;
+        NATIVE_GP(ks)[0] = (uint8_t)('k' + (i % 15u));
+        NATIVE_GP(ks)[1] = 0u;
+        native_wr32(kobj + 8u, ks);
+        c = kobj;
+        if (c == key_val || c == empty_key) c ^= 0x100u;
+        if (kind == NK_FULL) {
+            native_wr32(buckets + i * 8u, c);
+        } else {
+            uint32_t step = (i + count - start_idx) % count, tstep = (target_idx + count - start_idx) % count;
+            if (step < tstep) {
+                native_wr32(buckets + i * 8u, c);
+            } else if (step == tstep) {
+                if (kind == NK_MATCH_FIRST || kind == NK_MATCH_COLLIDE || kind == NK_MATCH_WRAP || kind == NK_KEY_IS_EMPTY) {
+                    native_wr32(buckets + i * 8u, key_val);
+                } else {
+                    native_wr32(buckets + i * 8u, empty_key);
+                }
+            } else {
+                native_wr32(buckets + i * 8u, rn(3) == 0u ? c : empty_key);
+            }
+        }
+        native_wr32(buckets + i * 8u + 4u, rnd());
+    }
+    native_wr32(self, buckets);
+    native_wr32(self + 4u, count);
+    native_wr32(self + 8u, empty_key);
+    if (kind == NK_OVER_FRAME) {
+        uint32_t which = rn(5);
+        if (which == 0u) self = lo + 4u * rn(14);
+        else if (which == 1u) arg1 = lo + 4u * rn(14);
+        else if (which == 2u) arg2 = lo + 4u * rn(14);
+        else if (which == 3u) native_wr32(key_val + 8u, lo + rn(0x38));
+        else {
+            buckets = lo + 4u * rn(14) - start_idx * 8u;
+            native_wr32(self, buckets);
+        }
+    } else if (kind == NK_OVER_THIS && count != 0u) {
+        if (rn(2)) {
+            buckets = self - target_idx * 8u + 4u * rn(2);
+            native_wr32(self, buckets);
+        } else {
+            arg2 = buckets + target_idx * 8u;
+        }
+    } else if (kind == NK_UNMAPPED) {
+        uint32_t which = rn(5);
+        if (which == 0u) arg1 = rn(0x1000u) & ~3u;
+        else if (which == 1u) native_wr32(arg1, rn(0x1000u) & ~3u);
+        else if (which == 2u) native_wr32(key_val + 8u, rn(0x1000u) & ~3u);
+        else if (which == 3u) self = rn(0x1000u) & ~3u;
+        else {
+            buckets = (rn(0x1000u) & ~7u) - target_idx * 8u;
+            native_wr32(self, buckets);
+        }
+    }
+    args[0] = arg1;
+    args[1] = arg2;
+    sprintf(head, "0x112ddee0 iteration %d (%s): this 0x%08x buckets 0x%08x count %u start %u target %u esp0 0x%08x",
+            it, names[kind], self, buckets, count, start_idx, target_idx, esp0);
+    ++st->cases;
+    ++st->kinds[kind];
+    fp_case_setup(k_fcw[rn(5)], pick_depth());
+    g_in[0] = rnd();
+    g_in[1] = self;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = NINS_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    memcpy(g_snap, g_arena, g_ar_used);
+    stack_prep(esp0, args, 2u);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    must = nins_must(self, esp0);
+    if (kind == NK_OVER_FRAME) {
+        memset(&o, 0, sizeof o);
+        nat = run_native_nins(self, esp0, &o);
+        if (nat != 0 || must != 1) {
+            rep("  the core %s a call it must decline (nins_must %d)\n", nat > 0 ? "ran" : nat < 0 ? "raised on" : "declined", must);
+            bad = 1;
+        } else if (memcmp(g_arena, g_snap, g_ar_used) != 0 || !stack_above_same(esp0, esp0 - STK_LO)) {
+            rep("  the core wrote memory before declining\n");
+            bad = 1;
+        }
+        st->handed_back += nat == 0;
+        if (bad) { ++st->mismatches; rep_print(head); } else { rep_clear(); }
+        return;
+    }
+    heap_reset();
+    if (it % 16 == 0 && kind != NK_UNMAPPED && kind != NK_COUNT0 && kind != NK_OVER_FRAME) {
+        run_orig_stepped(NINS_LO, NINS_HI, g_cov_nins);
+        ++st->stepped;
+        memcpy(g_arena, g_snap, g_ar_used);
+        stack_prep(esp0, args, 2u);
+        heap_reset();
+    }
+    ok = run_orig();
+    save_state(&so);
+    stk_orig = stack_above_same(esp0, esp0 + 12u);
+    memcpy(g_res, g_arena, g_ar_used);
+    memcpy(g_arena, g_snap, g_ar_used);
+    stack_prep(esp0, args, 2u);
+    memset(&o, 0, sizeof o);
+    nat = run_native_nins(self, esp0, &o);
+    save_state(&sn);
+    stk_nat = stack_above_same(esp0, esp0 - STK_LO);
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    if (nat == 0) {
+        bad |= cmp_bytes("case memory (declined)", g_ar, g_snap, g_arena, g_ar_used);
+    } else if (ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    bad |= nins_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void rec_nins(const native_case_head *h, const char *head, nins_stats *st) {
+    native_nins_out o;
+    uint32_t esp0 = g_esp0, dead = esp0 - REC_MARGIN;
+    cpu_state so, sn;
+    int ok, nat, must, bad = 0;
+    must = nins_must(g_in[1], esp0);
+    ok = run_orig();
+    save_state(&so);
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = run_native_nins(g_in[1], esp0, &o);
+    save_state(&sn);
+    if (nat == 0) bad |= rec_cmp("memory (declined)", 0, 0u, 0u, 0);
+    else if (nat == 1 && ok) bad |= rec_cmp("memory", 1, dead, esp0 + 12u, 0);
+    bad |= nins_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, (const uint8_t *)h->xmm, st);
+    if (bad) { ++st->mismatches; rep_print(head); } else { rep_clear(); }
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -6685,6 +7074,7 @@ static int run_cases(const char *path) {
     binds_stats rbst, cbst;
     aabb_stats abst;
     steer_stats stst;
+    nins_stats nist;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -6711,6 +7101,7 @@ static int run_cases(const char *path) {
     memset(&cbst, 0, sizeof cbst);
     memset(&abst, 0, sizeof abst);
     memset(&stst, 0, sizeof stst);
+    memset(&nist, 0, sizeof nist);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -6720,7 +7111,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer, nins;
         binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
@@ -6753,14 +7144,15 @@ static int run_cases(const char *path) {
         bs = rb ? &rbst : cb ? &cbst : NULL;
         aabbs = h.entry == AABB_LO;
         steer = steer_start_index(h.entry) >= 0;
+        nins = h.entry == NINS_LO;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer) {
+            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer && !nins) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
         s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL || aabbs ||
-                    steer
+                    steer || nins
                 ? &tiles_dummy
                 : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
@@ -6779,6 +7171,7 @@ static int run_cases(const char *path) {
         if (bs != NULL) ++bs->cases;
         abst.cases += aabbs;
         stst.cases += steer;
+        nist.cases += nins;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -6810,6 +7203,7 @@ static int run_cases(const char *path) {
             if (bs != NULL) ++bs->unmapped;
             abst.unmapped += aabbs;
             stst.unmapped += steer;
+            nist.unmapped += nins;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -6861,6 +7255,9 @@ static int run_cases(const char *path) {
         }
         if (steer) {
             if (delta == 0u) ++stst.own; else ++stst.moved;
+        }
+        if (nins) {
+            if (delta == 0u) ++nist.own; else ++nist.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -6949,6 +7346,8 @@ static int run_cases(const char *path) {
             abst.mismatches += aabbs;
             stst.image_differs += steer;
             stst.mismatches += steer;
+            nist.image_differs += nins;
+            nist.mismatches += nins;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -6981,6 +7380,8 @@ static int run_cases(const char *path) {
             rec_aabb(&h, head, &abst);
         } else if (steer) {
             rec_steer(&h, head, &stst);
+        } else if (nins) {
+            rec_nins(&h, head, &nist);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -7116,6 +7517,12 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 10340da0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", stst.cases, stst.mismatches, stst.compared, stst.raised,
            stst.declined, stst.own, stst.moved, stst.unmapped, stst.image_differs, stst.from[0], stst.ends[NATIVE_STEER_END_RET]);
+    printf("recorded 0x112ddee0: %d cases, %d mismatches, %d compared (%d hits, %d inserts), %d handed back, %d faulted "
+           "alike, %d at their own addresses, %d moved, %d not mapped\n", nist.cases, nist.mismatches, nist.compared,
+           nist.hits, nist.inserts, nist.handed_back, nist.raised, nist.own, nist.moved, nist.unmapped);
+    printf("RESULT original recorded 112ddee0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d hits=%d inserts=%d\n", nist.cases, nist.mismatches, nist.compared, nist.raised,
+           nist.handed_back, nist.own, nist.moved, nist.unmapped, nist.image_differs, nist.hits, nist.inserts);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -7125,7 +7532,7 @@ static int run_cases(const char *path) {
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
                    sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
                    cbst.mismatches == 0 && cbst.unmapped == 0 && abst.mismatches == 0 && abst.unmapped == 0 &&
-                   stst.mismatches == 0 && stst.unmapped == 0
+                   stst.mismatches == 0 && stst.unmapped == 0 && nist.mismatches == 0 && nist.unmapped == 0
                ? 0
                : 1;
 }
@@ -7184,6 +7591,9 @@ int main(int argc, char **argv) {
     static const uint8_t aabb_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u};                          /* at 0x117453c0 */
     steer_stats stst;
     static const uint8_t steer_head[6] = {0x83u, 0xecu, 0x24u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x24; push esi; mov esi, ecx */
+    nins_stats nist;
+    static const uint8_t nins_head[7] = {0x83u, 0xecu, 0x10u, 0x53u, 0x55u, 0x56u, 0x57u}; /* sub esp, 0x10; push ebx; push ebp; push esi; push edi */
+    static const uint8_t nins_hash_head[5] = {0x51u, 0x8bu, 0x4cu, 0x24u, 0x08u}; /* push ecx; mov ecx, [esp+8] */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -7236,6 +7646,8 @@ int main(int argc, char **argv) {
     map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
     map_fixed(STEER_LO, STEER_CALL_A + 6u, "0x10340da0 and the stub at 0x10341c30");
     map_fixed(STEER_CALL_G, STEER_CALL_G + 6u, "the stub at 0x103751a0");
+    map_fixed(NINS_K1_LO, NINS_CMP_HI, "0x112ddee0's callees in 0x10100000-0x10120fff");
+    map_fixed(NINS_LO, NINS_HI, "0x112ddee0");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, FIND_LO, FIND_HI - FIND_LO);
@@ -7267,6 +7679,13 @@ int main(int argc, char **argv) {
     read_image(f, RAYS_LO, RAYS_HI - RAYS_LO);
     read_image(f, RAYS_RDATA, 0x1000u);
     read_image(f, STEER_LO, STEER_HI - STEER_LO);
+    read_image(f, NINS_HASH_LO, NINS_HASH_HI - NINS_HASH_LO);
+    read_image(f, NINS_K1_LO, NINS_K1_HI - NINS_K1_LO);
+    read_image(f, NINS_K2_LO, NINS_K2_HI - NINS_K2_LO);
+    read_image(f, NINS_ALLOC_LO, NINS_ALLOC_HI - NINS_ALLOC_LO);
+    read_image(f, NINS_CPY_LO, NINS_CPY_HI - NINS_CPY_LO);
+    read_image(f, NINS_CMP_LO, NINS_CMP_HI - NINS_CMP_LO);
+    read_image(f, NINS_LO, NINS_HI - NINS_LO);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -7332,6 +7751,10 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_AABB_SIGN, aabb_sign, 4u);
     expect_bytes(STEER_LO, steer_head, 6u);
     expect_bytes(STEER_HI - 1u, ret1, 1u);
+    expect_bytes(NINS_LO, nins_head, 7u);
+    expect_bytes(0x112de09du, ret8, 3u);
+    expect_bytes(NINS_HI - 3u, ret8, 3u);
+    expect_bytes(NINS_HASH_LO, nins_hash_head, 5u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -7461,6 +7884,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         steer_case(it, &stst);
     }
+    memset(&nist, 0, sizeof nist);
+    for (it = 0; it < iters; ++it) {
+        nins_case(it, &nist);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -7580,6 +8007,12 @@ int main(int argc, char **argv) {
            stst.sites[9], stst.ends[NATIVE_STEER_END_RET], stst.paths[0], stst.paths[1], stst.paths[2], stst.paths[3],
            stst.paths[4], stst.paths[5], stst.paths[6], stst.paths[7], stst.paths[8], stst.paths[9], stst.paths[10], stst.paths[11],
            stst.paths[12], stst.paths[13], stst.paths[14], stst.paths[15], stst.declined, stst.raised);
+    printf("0x112ddee0: %d cases, %d mismatches, %d compared (%d hits, %d inserts; kinds %d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d), "
+           "%d handed to the lifted body (declined), %d faulted alike, single-stepped %d cases: %u of %u instructions reached\n",
+           nist.cases, nist.mismatches, nist.compared, nist.hits, nist.inserts, nist.kinds[0], nist.kinds[1], nist.kinds[2],
+           nist.kinds[3], nist.kinds[4], nist.kinds[5], nist.kinds[6], nist.kinds[7], nist.kinds[8], nist.kinds[9],
+           nist.kinds[10], nist.kinds[11], nist.kinds[12], nist.kinds[13], nist.handed_back, nist.raised, nist.stepped,
+           cov_count(g_cov_nins, sizeof g_cov_nins), NINS_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -7609,7 +8042,7 @@ int main(int argc, char **argv) {
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
                    ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
                    sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0 && abst.mismatches == 0 &&
-                   stst.mismatches == 0
+                   stst.mismatches == 0 && nist.mismatches == 0
                ? 0
                : 1;
 }

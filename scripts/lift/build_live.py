@@ -108,7 +108,7 @@ EXPORTS = (
     "live_native_minv_stats",
     "live_native_rays_stats",
     "live_native_rbind_stats", "live_native_cbind_stats",
-    "live_native_steer_stats",
+    "live_native_steer_stats", "live_native_ntbl_stats",
 )
 LIVE_GEN_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W0", "/O2", "/guard:cf-", "/GS-", "/bigobj"]
 EXTRA_SHARD_FUNCS = 600
