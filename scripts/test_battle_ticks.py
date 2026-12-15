@@ -203,6 +203,7 @@ if args.get("--end") == "exit":
 t0 = time.monotonic()
 while time.monotonic() - t0 < float(args.get("--wait", "30")):
     if stop.exists() and args.get("--end") != "ignore":
+        time.sleep(float(args.get("--post-stop-sleep", "0")))
         print("REACHED: stop file seen after 1.000 s, 0 frames presented (--stop-file x)", flush=True)
         sys.exit(0)
     time.sleep(0.1)
@@ -260,6 +261,24 @@ class DriveTests(unittest.TestCase):
     def test_the_time_limit_is_a_kill(self) -> None:
         r = self.drive("--wait", "30", limit=1.5)
         self.assertEqual((r["verdict"], r["exit_code"]), ("killed: over 2 s", None))
+
+    def test_no_foreground_look_after_stop_is_requested(self) -> None:
+        holder_pid = []
+
+        def fake_allow(pid: int) -> str:
+            holder_pid.append(pid)
+            return ""
+
+        def fake_fg() -> int:
+            return holder_pid[0] if (holder_pid and not self.stop.exists()) else 0
+
+        with (unittest.mock.patch.object(battle_ticks, "FOREGROUND_EVERY", 0.05),
+              unittest.mock.patch.object(battle_ticks.run_log, "allow_foreground", fake_allow),
+              unittest.mock.patch.object(battle_ticks, "foreground_pid", fake_fg)):
+            r = self.drive("--ticks", "3", "--post-stop-sleep", "0.4", ticks=3)
+        self.assertEqual((r["verdict"], r["exit_code"], r["stop_requested"]), ("reached tick 2", 0, True))
+        self.assertIn("in front from", r["foreground"])
+        self.assertNotIn("behind from", r["foreground"])
 
 
 class SummaryTests(unittest.TestCase):

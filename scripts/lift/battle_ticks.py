@@ -629,7 +629,7 @@ class Watch:
             found = sorted(f.name for f in self.logs.glob("sync_logger_tick_*.txt")) if self.logs.is_dir() else []
             if new or len(found) != n_ticks:  # a battle prints nothing while it runs: a new tick log is a sign of life
                 n_ticks, last = len(found), time.monotonic()
-            if found and (self.looked is None or time.monotonic() - self.looked >= FOREGROUND_EVERY):
+            if self.requested is None and found and (self.looked is None or time.monotonic() - self.looked >= FOREGROUND_EVERY):
                 self.look(proc.pid)
             for row in new.splitlines():
                 said = row.split("\t", 2)[-1]
