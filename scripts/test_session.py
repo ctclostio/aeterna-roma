@@ -260,7 +260,7 @@ class RouteTests(unittest.TestCase):
                          "End Battle, a custom battle's defeat panel having a Rematch above it")
         self.assertEqual(session.CONCEDE[-1].events, (f"730:click:1920,1106{session.CLIENT}",))
         args = session.command("s", route)
-        for flag, value in (("--mode", "front_end"), ("--stop-after", "102224d8+40")):
+        for flag, value in (("--mode", "front_end"), ("--stop-after", "110a47c9+40")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
         for flag in ("--mode-arg", "--profile-from", "--ticks"):
             self.assertNotIn(flag, args)

@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 17,
+  "reached": 18,
   "rungs": 18,
   "rung": [
     {
@@ -1006,12 +1006,12 @@
     {
       "id": "custom_battle_from_menu",
       "name": "custom battle from the menu",
-      "shows": "in a front_end run, after the front end (FrontendScreenTransition: probe 0x11056dba) the battle set-up screen's button_ready is taken (0x111cc53f), the battle's conflict phase starts (0x1018583f) and the battle is over (the battle script's Complete: 0x102224d8 or 0x10222516), with no STOP",
+      "shows": "in a front_end run, after the front end (FrontendScreenTransition: probe 0x11056dba) the battle set-up screen's button_ready is taken (0x111cc53f), the battle's conflict phase starts (0x1018583f) and, after End Battle, the post-battle results screen is filled with the battle's results (0x110a47c9), with no STOP",
       "rule": [
         "REACHED:\\ guest\\ address\\ 11056dba,\\ first\\ at\\ ",
         "REACHED:\\ guest\\ address\\ 111cc53f,\\ first\\ at\\ ",
         "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ ",
-        "REACHED:\\ guest\\ address\\ 102224d8,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 10222516,\\ first\\ at\\ "
+        "REACHED:\\ guest\\ address\\ 110a47c9,\\ first\\ at\\ "
       ],
       "absent": [
         "STOP: "
@@ -1019,7 +1019,52 @@
       "run": [
         "mode=front_end"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 11056dba, first at 82.584 s, thread 13928 (main)",
+        "REACHED: guest address 111cc53f, first at 95.681 s, thread 13928 (main)",
+        "REACHED: guest address 1018583f, first at 161.887 s, thread 30828",
+        "REACHED: guest address 110a47c9, first at 176.067 s, thread 13928 (main)",
+        "summary.json: mode front_end"
+      ],
+      "archive": "20261214-192239-9e06e2fff9",
+      "log_sha256": "0cd26da3acaa7367daa1bb2b68828b94cefb34400350ae3eb4155f387c906210",
+      "log": "generated/lifted/battle_ticks/cb_check/run.txt",
+      "build": {
+        "live_exe_sha256": "ab2b641e41fef36f12637b371e8bf9026b7c19938fe6ce675036d263c45aa12c",
+        "lifted_dll_sha256": "1652599bf778ed065b1911c7c5f7a4f2eed837dcb2575b967b1e1ce0a075abc7",
+        "source_commit": "9e06e2fff9c75a602b93a58cb040509008d83f6e",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cb_check\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cb_check\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,1014@3840x2160;600:dblclick:1408,1000@3840x2160;660:dblclick:1408,1136@3840x2160;730:click:2082,732@3840x2160;950:click:1980,1526@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1158@3840x2160",
+          "--stop-after",
+          "102224d8+40",
+          "--screenshots",
+          "on1+300:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+300.bmp;on1+330:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+330.bmp;on1+640:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+640.bmp;on1+700:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+700.bmp;on1+770:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+770.bmp;on1+840:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+840.bmp;on1+900:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+900.bmp;on1+1000:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+1000.bmp;on1+1100:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+1100.bmp;on1+1600:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on1+1600.bmp;on2+380:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+380.bmp;on2+470:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+470.bmp;on2+540:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+540.bmp;on2+610:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+610.bmp;on2+680:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+680.bmp;on2+800:generated\\lifted\\battle_ticks\\cb_check\\shots\\frame_on2+800.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cb_check\\shots\\last_frame.bmp",
+          "--native",
+          "1"
+        ]
+      },
+      "recorded": "2026-12-14"
     }
   ]
 }

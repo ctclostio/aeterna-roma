@@ -206,12 +206,16 @@ RUNGS = (
      (*CAMPAIGN_FROM_MENU, probe(0x111B2A4A), probe(0x107B34BA), probe(0x106C3D21)), (STOP,), ("mode=front_end",)),
     # A battle set up as a player sets one up: the Custom Battle screen (the MPBattleSetup panel, whose component handler
     # 0x111cc510 takes the click on its button_ready: port/lifted_live/probes.tsv), not the Historical Battles screen
-    # frontend_pydna and battle_results start Pydna from, nor a battle_logger run's battle.
+    # frontend_pydna and battle_results start Pydna from, nor a battle_logger run's battle. Like campaign battles, a
+    # custom battle has no battle script path ([battle+0x64158]), so [battle+0x643ec] is not made and the battle
+    # script's notifier 0x10222380 (102224d8, 10222516) is not reached (cb_menu6, cb_check: 102224d8=0, 10222516=0);
+    # End Battle on the defeat panel opens PostBattleLoadingScreenPanel filled with the battle's results (0x110a47c9,
+    # past its [edi+0x90] test of [ecx+0x68808], populated by 0x10f9d360 when the battle finishes).
     ("custom_battle_from_menu", "custom battle from the menu", "in a front_end run, after the front end "
      "(FrontendScreenTransition: probe 0x11056dba) the battle set-up screen's button_ready is taken (0x111cc53f), the "
-     "battle's conflict phase starts (0x1018583f) and the battle is over (the battle script's Complete: 0x102224d8 or "
-     "0x10222516), with no STOP",
-     (probe(0x11056DBA), probe(0x111CC53F), probe(0x1018583F), probe(0x102224D8, 0x10222516)), (STOP,),
+     "battle's conflict phase starts (0x1018583f) and, after End Battle, the post-battle results screen is filled with "
+     "the battle's results (0x110a47c9), with no STOP",
+     (probe(0x11056DBA), probe(0x111CC53F), probe(0x1018583F), probe(0x110A47C9)), (STOP,),
      ("mode=front_end",)),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")

@@ -448,7 +448,7 @@ ROUTES: dict[str, Route] = {
     "custom_battle": Route(
         about="from the front end, Battles > Custom Battle; on its set-up screen a general and a melee infantry unit for "
               "each side (the player's army, then the computer's, chosen by its portrait), and Start Battle; the battle "
-              "started and conceded as in frontend_pydna; the run ends once the battle is over",
+              "started, conceded, and ended from the defeat panel; the run ends once the post-battle results screen is filled",
         mode="front_end", mode_arg=None, force_exit=False, ticks=None,
         steps=(
             Step("battles menu", ("on:TIME TO FIRST FRAME", f"250:move:35,985{CLIENT}", f"290:move:150,964{CLIENT}"),
@@ -478,12 +478,12 @@ ROUTES: dict[str, Route] = {
             Marker("front end", probe(0x11056DBA)),
             Marker("set-up's Ready", probe(0x111CC53F)),
             Marker("conflict", probe(0x1018583F)),
-            Marker("battle over", probe(0x102224D8, 0x10222516)),
+            Marker("post-battle results", probe(0x110A47C9)),
         ),
         limit=1800, stall=900,
         screenshots="on1+300,on1+330,on1+640,on1+700,on1+770,on1+840,on1+900,on1+1000,on1+1100,on1+1600,on2+380,on2+470,"
                     "on2+540,on2+610,on2+680,on2+800",
-        stop_after="102224d8+40", last_frame=True),
+        stop_after="110a47c9+40", last_frame=True),
 }
 
 

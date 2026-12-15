@@ -350,15 +350,12 @@ class RuleTests(unittest.TestCase):
             self.assertNotIn("next_turn", gameplay_ladder.assess([log]), why)
 
     def test_a_custom_battle_from_the_menu(self) -> None:
-        front, ready, conflict = hit(0x11056DBA), hit(0x111CC53F), hit(0x1018583F)
-        text = front + ready + conflict + hit(0x102224D8)
+        front, ready, conflict, results = hit(0x11056DBA), hit(0x111CC53F), hit(0x1018583F), hit(0x110A47C9)
+        text = front + ready + conflict + results
         log = self.log("cb/run.txt", text)
         summary(log, mode="front_end")
         found = gameplay_ladder.assess([log])
         self.assertEqual(found["custom_battle_from_menu"]["evidence"], [*text.splitlines(), "summary.json: mode front_end"])
-        log.write_text(front + ready + conflict + hit(0x10222516), encoding="utf-8", newline="\n")
-        summary(log, mode="front_end")
-        self.assertIn("custom_battle_from_menu", gameplay_ladder.assess([log]), "the other Complete")
         self.assertNotIn("custom_battle_from_menu", gameplay_ladder.assess([self.log("cb2/run.txt", text)]),
                          "no run record: the start-up mode is not known")
         for mode in ("battle_logger", "campaign"):
@@ -366,16 +363,15 @@ class RuleTests(unittest.TestCase):
             summary(log, mode=mode)
             self.assertNotIn("custom_battle_from_menu", gameplay_ladder.assess([log]), f"a {mode} run")
         stop = "STOP: guest called TerminateProcess(ffffffff, 1) from 1168d295\n"
-        over = hit(0x102224D8)
         for body, why in (
-                (ready + conflict + over, "no front end"),
-                (front + conflict + over, "the set-up screen's Ready not taken: Pydna from the Historical Battles screen"),
-                (front + ready + over, "no conflict phase"),
-                (front + ready + conflict, "the battle not over"),
+                (ready + conflict + results, "no front end"),
+                (front + conflict + results, "the set-up screen's Ready not taken: Pydna from the Historical Battles screen"),
+                (front + ready + results, "no conflict phase"),
+                (front + ready + conflict, "no post-battle results screen"),
                 (front + ready + conflict + hit(0x102224C1), "a victory countdown only"),
-                (front + conflict + ready + over, "the conflict before the set-up's Ready"),
-                (ready + front + conflict + over, "the Ready before the front end"),
-                (front + ready + over + conflict, "the battle over before its conflict"),
+                (front + conflict + ready + results, "the conflict before the set-up's Ready"),
+                (ready + front + conflict + results, "the Ready before the front end"),
+                (front + ready + results + conflict, "the post-battle results before its conflict"),
                 (text + stop, "a STOP")):
             log.write_text(body, encoding="utf-8", newline="\n")
             summary(log, mode="front_end")
