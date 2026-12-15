@@ -50,6 +50,7 @@
 #include "terrain_sample.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "vfs_name_find.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -6667,6 +6668,396 @@ static void rec_steer(const native_case_head *h, const char *head, steer_stats *
                   (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && ((tw >> ((top + 7u) & 7u)) & 1u) == 0u, head, st);
 }
 
+/* ==== 0x112c1130: VFS name table lookup (vfs_name_find.h) ================================================
+ * The original bytes 0x112c1130..0x112c120d and its five direct callees (0x1011fe30, 0x101028f0, 0x10101a40,
+ * 0x100f3040, 0x101206e0) are mapped at their own addresses. */
+#define VFS_FIND_LO NATIVE_VFS_FIND_ENTRY
+#define VFS_FIND_HI 0x112c120eu /* one past `ret 4` at 0x112c120b */
+#define VFS_FIND_NINSN 89u
+#define VFS_HASH_LO 0x100f3040u
+#define VFS_HASH_HI 0x100f3090u
+#define VFS_GET_ACTOR_LO 0x10101a40u
+#define VFS_GET_ACTOR_HI 0x10101a44u
+#define VFS_GET_NAME_LO 0x101028f0u
+#define VFS_GET_NAME_HI 0x101028f3u
+#define VFS_COPY_LO 0x1011fe30u
+#define VFS_COPY_HI 0x1011fe3du
+#define VFS_KEY_EQ_LO 0x101206e0u
+#define VFS_KEY_EQ_HI 0x101206ecu
+
+static uint8_t g_cov_vfs_find[VFS_FIND_HI - VFS_FIND_LO];
+enum { VK_HIT_FIRST, VK_HIT_WRAP, VK_MISS_EMPTY_L1, VK_MISS_EMPTY_L2, VK_MISS_FULL, VK_KEY_EQ_EMPTY,
+       VK_STR_EDGE, VK_ZERO_BUCKETS, VK_OVER_FRAME, VK_UNMAPPED, VK_HUGE_BUCKETS, VK_N };
+
+typedef struct vfs_find_stats {
+    int cases, mismatches, compared, handed_back, raised, own, moved, unmapped, image_differs;
+    int hits, stepped, kinds[VK_N];
+} vfs_find_stats;
+
+static __declspec(noinline) int run_native_vfs_find(uint32_t self, uint32_t esp0, native_vfs_find_out *o) {
+    int st;
+    __try {
+        fp_setup();
+        st = native_vfs_find_run(NULL, self, esp0, o);
+        fp_capture();
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+        fp_reset();
+    }
+    return st;
+}
+
+static __declspec(noinline) int vfs_find_must(uint32_t self, uint32_t esp0) {
+    uint32_t stk_lo = esp0 - NATIVE_VFS_FIND_BELOW, arg1, key, str_slot, str, p, idx = 0u;
+    uint32_t items, bucket_count, empty_name, start, i, slot, slot_name;
+    uint16_t lo16 = 0u, hi16 = 0u;
+    int r = 0;
+    __try {
+        if (esp0 < NATIVE_VFS_FIND_BELOW || (uint64_t)stk_lo + NATIVE_VFS_FIND_FRAME > 0x100000000ull) {
+            r = 1;
+            __leave;
+        }
+        arg1 = native_rd32(esp0 + 4u);
+        if ((uint64_t)arg1 + 4u > 0x100000000ull || ovl(arg1, 4u, stk_lo, NATIVE_VFS_FIND_BELOW)) {
+            r = 1;
+            __leave;
+        }
+        key = native_rd32(arg1);
+        str_slot = (uint32_t)(key + 8u);
+        if ((uint64_t)str_slot + 4u > 0x100000000ull || ovl(str_slot, 4u, stk_lo, NATIVE_VFS_FIND_BELOW)) {
+            r = 1;
+            __leave;
+        }
+        str = native_rd32(str_slot);
+        p = str;
+        for (;;) {
+            uint8_t b;
+            if (p >= stk_lo && p < esp0) {
+                r = 1;
+                __leave;
+            }
+            b = *NATIVE_GP(p);
+            if (b == 0u) {
+                break;
+            }
+            {
+                uint16_t ext = (uint16_t)((b & 0x80u) ? (b | 0xff00u) : b);
+                if ((idx & 1u) == 0u) lo16 = (uint16_t)(lo16 + ext);
+                else hi16 = (uint16_t)(hi16 + ext);
+            }
+            ++idx;
+            if (p == 0xffffffffu) {
+                r = 1;
+                __leave;
+            }
+            ++p;
+        }
+        if ((uint64_t)self + 12u > 0x100000000ull || ovl(self, 12u, stk_lo, NATIVE_VFS_FIND_BELOW)) {
+            r = 1;
+            __leave;
+        }
+        items = native_rd32(self);
+        bucket_count = native_rd32(self + 4u);
+        empty_name = native_rd32(self + 8u);
+        if (bucket_count == 0u || bucket_count >= 0x20000000u) {
+            r = 1;
+            __leave;
+        }
+        start = (((uint32_t)hi16 << 16) | (uint32_t)lo16) % bucket_count;
+        for (i = 0u; i < bucket_count; ++i) {
+            uint32_t j = start + i;
+            if (j >= bucket_count) j -= bucket_count;
+            slot = (uint32_t)(items + (j << 3));
+            if ((uint64_t)slot + 4u > 0x100000000ull || ovl(slot, 4u, stk_lo, NATIVE_VFS_FIND_BELOW)) {
+                r = 1;
+                __leave;
+            }
+            slot_name = native_rd32(slot);
+            if (slot_name == key || slot_name == empty_name) {
+                break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = -1;
+    }
+    return r;
+}
+
+static int vfs_find_judge(int ok, int nat, int must, const cpu_state *so, const cpu_state *sn, const native_vfs_find_out *o,
+                          const uint32_t in[8], uint32_t esp0, const uint8_t *xmm_in, vfs_find_stats *st) {
+    int bad = 0, i;
+    if (nat < 0) {
+        if (ok || must == 0) {
+            rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original %s\n", (unsigned long)g_exc_code,
+                g_exc_eip, g_exc_addr, ok ? "returned" : "raised too, but no read the original makes faults before it");
+            bad = 1;
+        }
+        ++st->raised;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        if (must == 0) {
+            rep("  the core declined a call it takes\n");
+            bad = 1;
+        }
+    } else if (must != 0) {
+        rep("  the core ran a call it must decline (%s)\n", must > 0 ? "zero/huge buckets, wrap or overlap" : "a read faults");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x); the core returned\n", (unsigned long)g_exc_code,
+            g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        st->hits += o->eax != 0u;
+        bad |= cmp_u32("EAX", so->r[0], o->eax);
+        bad |= cmp_u32("ECX", so->r[1], o->ecx);
+        bad |= cmp_u32("EDX", so->r[2], o->edx);
+        bad |= cmp_u32("EBX", so->r[3], in[3]);
+        bad |= cmp_u32("ESP", so->r[4], esp0 + 8u);
+        bad |= cmp_u32("EBP", so->r[5], in[5]);
+        bad |= cmp_u32("ESI", so->r[6], in[6]);
+        bad |= cmp_u32("EDI", so->r[7], in[7]);
+        bad |= cmp_u32("EFLAGS & 0x8d5", so->fl & FLAGS_MASK, add_flags(esp0 - 8u, 8u));
+        for (i = 0; i < 8; ++i) {
+            bad |= cmp_xmm(i, so->xmm[i], xmm_in + 16 * i);
+        }
+        bad |= cmp_fp(so, sn);
+    }
+    return bad;
+}
+
+static uint32_t vfs_hash_ref(uint32_t str_addr) {
+    uint16_t lo16 = 0u, hi16 = 0u;
+    uint32_t idx = 0u;
+    const uint8_t *p = NATIVE_GP(str_addr);
+    while (p[idx] != 0u) {
+        uint8_t b = p[idx];
+        uint16_t ext = (uint16_t)((b & 0x80u) ? (b | 0xff00u) : b);
+        if ((idx & 1u) == 0u) lo16 = (uint16_t)(lo16 + ext);
+        else hi16 = (uint16_t)(hi16 + ext);
+        ++idx;
+    }
+    return ((uint32_t)hi16 << 16) | (uint32_t)lo16;
+}
+
+static void vfs_find_case(int it, vfs_find_stats *st) {
+    static const char *const names[VK_N] = {"match first", "match wrap", "miss empty L1", "miss empty L2", "miss full",
+                                            "key == empty", "string edge", "zero buckets", "over frame", "unmapped",
+                                            "huge buckets"};
+    uint32_t r = rn(1000), kind, esp0 = g_stack_top - 4u * rn(4), self, arg1, key, str, items, bucket_count, empty_name;
+    uint32_t str_len, i, hash, start, stop_at, arg;
+    native_vfs_find_out o;
+    cpu_state so, sn;
+    int ok, nat, must, bad = 0, stk_orig, stk_nat;
+    char head[512];
+    kind = r < 140u ? VK_HIT_FIRST : r < 270u ? VK_HIT_WRAP : r < 400u ? VK_MISS_EMPTY_L1 : r < 520u ? VK_MISS_EMPTY_L2
+         : r < 630u ? VK_MISS_FULL : r < 700u ? VK_KEY_EQ_EMPTY : r < 800u ? VK_STR_EDGE : r < 840u ? VK_ZERO_BUCKETS
+         : r < 890u ? VK_OVER_FRAME : r < 950u ? VK_UNMAPPED : VK_HUGE_BUCKETS;
+    ar_reset();
+    (void)ar_take(rn(64));
+    self = ar_take(12u);
+    arg1 = ar_take(4u);
+    key = ar_take(16u);
+    if (kind == VK_STR_EDGE) {
+        uint32_t sub = rn(5);
+        str_len = sub == 0u ? 0u : sub == 1u ? 1u : sub == 2u ? 2u : sub == 3u ? 300u + rn(400) : 4100u + rn(200);
+    } else {
+        str_len = 1u + rn(48);
+    }
+    if (kind == VK_STR_EDGE && str_len >= 4096u) { /* cross a 4 KiB page boundary */
+        uint32_t cur = g_ar + g_ar_used;
+        uint32_t next_pg = (cur + 0xfffu) & ~0xfffu;
+        if (next_pg > cur && next_pg - cur < str_len) {
+            (void)ar_take(next_pg - cur - (1u + rn(16)));
+        }
+    }
+    str = ar_take(str_len + 1u);
+    for (i = 0u; i < str_len; ++i) {
+        uint8_t ch = (uint8_t)(kind == VK_STR_EDGE ? (rn(2) ? 0x80u + rn(128) : 1u + rn(127)) : 1u + rn(255));
+        NATIVE_GP(str)[i] = ch;
+    }
+    NATIVE_GP(str)[str_len] = 0u;
+    if (kind == VK_MISS_FULL && rn(2) == 0u) { /* exercise start == 0 (0x112c11b4 je) */
+        NATIVE_GP(str)[0] = 0u;
+    }
+    native_wr32(arg1, key);
+    native_wr32(key + 8u, str);
+    hash = vfs_hash_ref(str);
+    bucket_count = kind == VK_ZERO_BUCKETS ? 0u
+                 : kind == VK_HUGE_BUCKETS ? 0x20000000u + rn(0x100000u)
+                 : kind == VK_HIT_WRAP || kind == VK_MISS_EMPTY_L2 ? 3u + rn(29)
+                                                                   : 1u + rn(32);
+    if ((kind == VK_HIT_WRAP || kind == VK_MISS_EMPTY_L2) && hash % bucket_count == 0u) {
+        bucket_count = (hash % 31u != 0u) ? 31u : 29u;
+        if (hash % bucket_count == 0u) { /* hash == 0 */
+            NATIVE_GP(str)[0] = (uint8_t)(1u + rn(126));
+            NATIVE_GP(str)[1] = 0u;
+            hash = vfs_hash_ref(str);
+        }
+    }
+    empty_name = kind == VK_KEY_EQ_EMPTY ? key : (key ^ (1u + rn(255)));
+    {
+        uint32_t n_slots = kind == VK_ZERO_BUCKETS ? 0u : kind == VK_HUGE_BUCKETS ? 4u : bucket_count;
+        items = n_slots != 0u ? ar_take(8u * n_slots) : ar_take(8u);
+        start = bucket_count != 0u && kind != VK_HUGE_BUCKETS ? hash % bucket_count : 0u;
+        if (kind == VK_HIT_FIRST || kind == VK_KEY_EQ_EMPTY) {
+            stop_at = start;
+        } else if (kind == VK_HIT_WRAP || kind == VK_MISS_EMPTY_L2) {
+            stop_at = rn(start);
+        } else if (kind == VK_MISS_EMPTY_L1) {
+            stop_at = start + rn(bucket_count - start);
+        } else if (kind == VK_STR_EDGE) {
+            stop_at = rn(bucket_count);
+        } else {
+            stop_at = bucket_count; /* VK_MISS_FULL */
+        }
+        for (i = 0u; i < n_slots; ++i) {
+            uint32_t kword = rnd();
+            if (kword == key || kword == empty_name) kword ^= 2u;
+            native_wr32(items + i * 8u, kword);
+            native_wr32(items + i * 8u + 4u, rnd());
+        }
+        if (kind == VK_HIT_FIRST || kind == VK_HIT_WRAP || kind == VK_KEY_EQ_EMPTY || (kind == VK_STR_EDGE && rn(2))) {
+            native_wr32(items + stop_at * 8u, key);
+        } else if (kind == VK_MISS_EMPTY_L1 || kind == VK_MISS_EMPTY_L2 || kind == VK_STR_EDGE) {
+            native_wr32(items + stop_at * 8u, empty_name);
+        }
+    }
+    if (kind == VK_OVER_FRAME) {
+        uint32_t which = rn(5);
+        if (which == 0u) {
+            arg1 = esp0 - 4u - 4u * rn(10);
+        } else if (which == 1u) {
+            key = esp0 - 12u - 4u * rn(8);
+            native_wr32(arg1, key);
+        } else if (which == 2u) {
+            str = esp0 - 1u - rn(40);
+            native_wr32(key + 8u, str);
+        } else if (which == 3u) {
+            self = esp0 - 12u - 4u * rn(8);
+        } else {
+            uint32_t bad_slot = esp0 - 4u - 4u * rn(10);
+            items = bad_slot - (start << 3);
+        }
+    } else if (kind == VK_UNMAPPED) {
+        uint32_t bad_addr = rn(0x1000u) & ~3u;
+        uint32_t which = rn(5);
+        if (which == 0u) arg1 = bad_addr;
+        else if (which == 1u) native_wr32(arg1, bad_addr);
+        else if (which == 2u) native_wr32(key + 8u, bad_addr);
+        else if (which == 3u) self = bad_addr;
+        else items = bad_addr - (start << 3);
+    }
+    if (kind != VK_OVER_FRAME || self >= g_ar) {
+        if (kind != VK_UNMAPPED || self >= g_ar) {
+            native_wr32(self, items);
+            native_wr32(self + 4u, bucket_count);
+            native_wr32(self + 8u, empty_name);
+        }
+    }
+    arg = arg1;
+    sprintf(head, "0x112c1130 iteration %d (%s): table 0x%08x, items 0x%08x, buckets 0x%08x, arg1 0x%08x, esp0=0x%08x",
+            it, names[kind], self, items, bucket_count, arg1, esp0);
+    ++st->cases;
+    ++st->kinds[kind];
+    fp_case_setup(k_fcw[rn(5)], pick_depth());
+    g_in[0] = rnd();
+    g_in[1] = self;
+    g_in[2] = rnd();
+    g_in[3] = rnd();
+    g_in[4] = 0u;
+    g_in[5] = rnd();
+    g_in[6] = rnd();
+    g_in[7] = rnd();
+    g_target = VFS_FIND_LO;
+    g_esp0 = esp0;
+    stack_pattern();
+    memcpy(g_snap, g_arena, g_ar_used);
+    stack_prep(esp0, &arg, 1u);
+    memcpy(g_stk_ready, NATIVE_GP(esp0 - STK_LO), sizeof g_stk_ready);
+    must = vfs_find_must(self, esp0);
+    if (kind == VK_OVER_FRAME || kind == VK_HUGE_BUCKETS) { /* must be declined; original not run */
+        memset(&o, 0, sizeof o);
+        nat = run_native_vfs_find(self, esp0, &o);
+        if (nat != 0 || must != 1) {
+            rep("  the core %s a call it must decline (vfs_find_must %d)\n", nat > 0 ? "ran" : nat < 0 ? "raised on" : "declined", must);
+            bad = 1;
+        } else if (memcmp(g_arena, g_snap, g_ar_used) != 0 || !stack_above_same(esp0, esp0 - STK_LO)) {
+            rep("  the core wrote memory before declining\n");
+            bad = 1;
+        }
+        st->handed_back += nat == 0;
+        if (bad) {
+            ++st->mismatches;
+            rep_print(head);
+        } else {
+            rep_clear();
+        }
+        return;
+    }
+    if (it % 16 == 0 && kind != VK_UNMAPPED && kind != VK_ZERO_BUCKETS) {
+        run_orig_stepped(VFS_FIND_LO, VFS_FIND_HI, g_cov_vfs_find);
+        ++st->stepped;
+        memcpy(g_arena, g_snap, g_ar_used);
+        stack_prep(esp0, &arg, 1u);
+    }
+    ok = run_orig();
+    save_state(&so);
+    stk_orig = stack_above_same(esp0, esp0 + 8u);
+    memcpy(g_res, g_arena, g_ar_used);
+    memcpy(g_arena, g_snap, g_ar_used);
+    stack_prep(esp0, &arg, 1u);
+    memset(&o, 0, sizeof o);
+    nat = run_native_vfs_find(self, esp0, &o);
+    save_state(&sn);
+    stk_nat = stack_above_same(esp0, esp0 - STK_LO);
+    bad |= cmp_bytes("case memory (the core writes none)", g_ar, g_snap, g_arena, g_ar_used);
+    if (!stk_nat) {
+        rep("  the core changed the stack\n");
+        bad = 1;
+    }
+    if (nat == 1 && ok) {
+        bad |= cmp_bytes("case memory", g_ar, g_res, g_arena, g_ar_used);
+        if (!stk_orig) {
+            rep("  the original changed the stack above the final ESP\n");
+            bad = 1;
+        }
+    }
+    bad |= vfs_find_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, g_xmm_in, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void rec_vfs_find(const native_case_head *h, const char *head, vfs_find_stats *st) {
+    native_vfs_find_out o;
+    cpu_state so, sn;
+    uint32_t esp0 = g_esp0, dead = esp0 - REC_MARGIN;
+    int ok, nat, must, bad = 0;
+    must = vfs_find_must(g_in[1], esp0);
+    ok = run_orig();
+    save_state(&so);
+    runs_copy(1);
+    runs_copy(2);
+    memset(&o, 0, sizeof o);
+    nat = run_native_vfs_find(g_in[1], esp0, &o);
+    save_state(&sn);
+    bad |= rec_cmp("memory the core wrote (it writes none)", 0, 0u, 0u, 0);
+    if (nat == 1 && ok) {
+        bad |= rec_cmp("memory", 1, dead, esp0 + 8u, 0);
+    }
+    bad |= vfs_find_judge(ok, nat, must, &so, &sn, &o, g_in, esp0, (const uint8_t *)h->xmm, st);
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -6685,6 +7076,7 @@ static int run_cases(const char *path) {
     binds_stats rbst, cbst;
     aabb_stats abst;
     steer_stats stst;
+    vfs_find_stats vfst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -6711,6 +7103,7 @@ static int run_cases(const char *path) {
     memset(&cbst, 0, sizeof cbst);
     memset(&abst, 0, sizeof abst);
     memset(&stst, 0, sizeof stst);
+    memset(&vfst, 0, sizeof vfst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -6720,7 +7113,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer, vfsf;
         binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
@@ -6753,14 +7146,15 @@ static int run_cases(const char *path) {
         bs = rb ? &rbst : cb ? &cbst : NULL;
         aabbs = h.entry == AABB_LO;
         steer = steer_start_index(h.entry) >= 0;
+        vfsf = h.entry == VFS_FIND_LO;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer) {
+            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer && !vfsf) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
         s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL || aabbs ||
-                    steer
+                    steer || vfsf
                 ? &tiles_dummy
                 : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
@@ -6779,6 +7173,7 @@ static int run_cases(const char *path) {
         if (bs != NULL) ++bs->cases;
         abst.cases += aabbs;
         stst.cases += steer;
+        vfst.cases += vfsf;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -6810,6 +7205,7 @@ static int run_cases(const char *path) {
             if (bs != NULL) ++bs->unmapped;
             abst.unmapped += aabbs;
             stst.unmapped += steer;
+            vfst.unmapped += vfsf;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -6861,6 +7257,9 @@ static int run_cases(const char *path) {
         }
         if (steer) {
             if (delta == 0u) ++stst.own; else ++stst.moved;
+        }
+        if (vfsf) {
+            if (delta == 0u) ++vfst.own; else ++vfst.moved;
         }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
@@ -6949,6 +7348,8 @@ static int run_cases(const char *path) {
             abst.mismatches += aabbs;
             stst.image_differs += steer;
             stst.mismatches += steer;
+            vfst.image_differs += vfsf;
+            vfst.mismatches += vfsf;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -6981,6 +7382,8 @@ static int run_cases(const char *path) {
             rec_aabb(&h, head, &abst);
         } else if (steer) {
             rec_steer(&h, head, &stst);
+        } else if (vfsf) {
+            rec_vfs_find(&h, head, &vfst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -7116,6 +7519,12 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 10340da0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", stst.cases, stst.mismatches, stst.compared, stst.raised,
            stst.declined, stst.own, stst.moved, stst.unmapped, stst.image_differs, stst.from[0], stst.ends[NATIVE_STEER_END_RET]);
+    printf("recorded 0x112c1130: %d cases, %d mismatches, %d compared (%d found), %d handed back to the lifted body, "
+           "%d faulted alike, %d at their own addresses, %d moved, %d not mapped\n", vfst.cases, vfst.mismatches, vfst.compared,
+           vfst.hits, vfst.handed_back, vfst.raised, vfst.own, vfst.moved, vfst.unmapped);
+    printf("RESULT original recorded 112c1130 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d found=%d\n", vfst.cases, vfst.mismatches, vfst.compared, vfst.raised, vfst.handed_back,
+           vfst.own, vfst.moved, vfst.unmapped, vfst.image_differs, vfst.hits);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -7125,7 +7534,7 @@ static int run_cases(const char *path) {
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
                    sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
                    cbst.mismatches == 0 && cbst.unmapped == 0 && abst.mismatches == 0 && abst.unmapped == 0 &&
-                   stst.mismatches == 0 && stst.unmapped == 0
+                   stst.mismatches == 0 && stst.unmapped == 0 && vfst.mismatches == 0 && vfst.unmapped == 0
                ? 0
                : 1;
 }
@@ -7184,6 +7593,13 @@ int main(int argc, char **argv) {
     static const uint8_t aabb_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u};                          /* at 0x117453c0 */
     steer_stats stst;
     static const uint8_t steer_head[6] = {0x83u, 0xecu, 0x24u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x24; push esi; mov esi, ecx */
+    vfs_find_stats vfst;
+    static const uint8_t vfs_find_head[8] = {0x83u, 0xecu, 0x08u, 0x53u, 0x55u, 0x56u, 0x57u, 0xffu};
+    static const uint8_t vfs_hash_head[8] = {0x51u, 0x8bu, 0x4cu, 0x24u, 0x08u, 0x33u, 0xc0u, 0x89u};
+    static const uint8_t vfs_actor_bytes[4] = {0x8bu, 0x41u, 0x08u, 0xc3u};
+    static const uint8_t vfs_name_bytes[3] = {0x8bu, 0x01u, 0xc3u};
+    static const uint8_t vfs_copy_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x00u, 0x89u, 0x01u};
+    static const uint8_t vfs_key_eq_head[8] = {0x8bu, 0x01u, 0x3bu, 0x44u, 0x24u, 0x04u, 0x0fu, 0x94u};
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -7236,6 +7652,10 @@ int main(int argc, char **argv) {
     map_fixed(PAIRS_T_LO, PAIRS_T_HI, "image pages of 0x120351f0 (.data)");
     map_fixed(STEER_LO, STEER_CALL_A + 6u, "0x10340da0 and the stub at 0x10341c30");
     map_fixed(STEER_CALL_G, STEER_CALL_G + 6u, "the stub at 0x103751a0");
+    map_fixed(VFS_FIND_LO, VFS_FIND_HI, "0x112c1130");
+    map_fixed(VFS_GET_ACTOR_LO, VFS_GET_NAME_HI, "0x10101a40 and 0x101028f0");
+    map_fixed(VFS_COPY_LO, VFS_COPY_HI, "0x1011fe30");
+    map_fixed(VFS_KEY_EQ_LO, VFS_KEY_EQ_HI, "0x101206e0");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, FIND_LO, FIND_HI - FIND_LO);
@@ -7267,6 +7687,12 @@ int main(int argc, char **argv) {
     read_image(f, RAYS_LO, RAYS_HI - RAYS_LO);
     read_image(f, RAYS_RDATA, 0x1000u);
     read_image(f, STEER_LO, STEER_HI - STEER_LO);
+    read_image(f, VFS_FIND_LO, VFS_FIND_HI - VFS_FIND_LO);
+    read_image(f, VFS_HASH_LO, VFS_HASH_HI - VFS_HASH_LO);
+    read_image(f, VFS_GET_ACTOR_LO, VFS_GET_ACTOR_HI - VFS_GET_ACTOR_LO);
+    read_image(f, VFS_GET_NAME_LO, VFS_GET_NAME_HI - VFS_GET_NAME_LO);
+    read_image(f, VFS_COPY_LO, VFS_COPY_HI - VFS_COPY_LO);
+    read_image(f, VFS_KEY_EQ_LO, VFS_KEY_EQ_HI - VFS_KEY_EQ_LO);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -7332,6 +7758,16 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_AABB_SIGN, aabb_sign, 4u);
     expect_bytes(STEER_LO, steer_head, 6u);
     expect_bytes(STEER_HI - 1u, ret1, 1u);
+    expect_bytes(VFS_FIND_LO, vfs_find_head, 8u);
+    expect_bytes(VFS_FIND_HI - 3u, ret4, 3u);
+    expect_bytes(VFS_HASH_LO, vfs_hash_head, 8u);
+    expect_bytes(VFS_HASH_HI - 3u, ret4, 3u);
+    expect_bytes(VFS_GET_ACTOR_LO, vfs_actor_bytes, 4u);
+    expect_bytes(VFS_GET_NAME_LO, vfs_name_bytes, 3u);
+    expect_bytes(VFS_COPY_LO, vfs_copy_head, 8u);
+    expect_bytes(VFS_COPY_HI - 3u, ret4, 3u);
+    expect_bytes(VFS_KEY_EQ_LO, vfs_key_eq_head, 8u);
+    expect_bytes(VFS_KEY_EQ_HI - 3u, ret4, 3u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -7461,6 +7897,10 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         steer_case(it, &stst);
     }
+    memset(&vfst, 0, sizeof vfst);
+    for (it = 0; it < iters; ++it) {
+        vfs_find_case(it, &vfst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -7580,6 +8020,11 @@ int main(int argc, char **argv) {
            stst.sites[9], stst.ends[NATIVE_STEER_END_RET], stst.paths[0], stst.paths[1], stst.paths[2], stst.paths[3],
            stst.paths[4], stst.paths[5], stst.paths[6], stst.paths[7], stst.paths[8], stst.paths[9], stst.paths[10], stst.paths[11],
            stst.paths[12], stst.paths[13], stst.paths[14], stst.paths[15], stst.declined, stst.raised);
+    printf("0x112c1130: %d cases, %d mismatches, %d compared (%d found; kinds %d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d), %d handed to "
+           "the lifted body (declined: kinds 7-8, 10 hold the cases that may be), %d faulted alike, single-stepped %d cases: %u of %u "
+           "instructions reached\n", vfst.cases, vfst.mismatches, vfst.compared, vfst.hits, vfst.kinds[0], vfst.kinds[1], vfst.kinds[2],
+           vfst.kinds[3], vfst.kinds[4], vfst.kinds[5], vfst.kinds[6], vfst.kinds[7], vfst.kinds[8], vfst.kinds[9], vfst.kinds[10],
+           vfst.handed_back, vfst.raised, vfst.stepped, cov_count(g_cov_vfs_find, sizeof g_cov_vfs_find), VFS_FIND_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -7609,7 +8054,7 @@ int main(int argc, char **argv) {
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
                    ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
                    sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0 && abst.mismatches == 0 &&
-                   stst.mismatches == 0
+                   stst.mismatches == 0 && vfst.mismatches == 0
                ? 0
                : 1;
 }
