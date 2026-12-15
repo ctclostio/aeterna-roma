@@ -97,12 +97,12 @@ FORCE_RELIFT = frozenset({0x112DDEE0})
 # atomic_<entry>, the stand-in's fallback.
 NATIVE = frozenset({0x1156A650, 0x1018CE70, 0x1156D710, 0x11357E10, 0x11448AA0, 0x1038A6A0, 0x103C0230, 0x100FF8F0, 0x100F28A0,
                     0x10D99350, 0x10D9A080, 0x11450EA0, 0x113E1550, 0x1033FD90, 0x11464310, 0x11464040, 0x11456D10,
-                    0x10340DA0})
+                    0x10340DA0, 0x112C1130})
 # The stand-ins of NATIVE that leave by returning, as a lifted function of the live build does (live_only.h), not
 # through lift_leave: build_live.py leaves their atomic_<entry>'s leave to live_only.h (it returns to the stand-in,
 # which returns), and live.exe links calls to them (live_main.c g_native_returns, which names the same entries).
 NATIVE_RETURNS = frozenset({0x103C0230, 0x100FF8F0, 0x100F28A0, 0x10D99350, 0x10D9A080, 0x1033FD90, 0x11464310, 0x11464040,
-                            0x11456D10, 0x10340DA0})
+                            0x11456D10, 0x10340DA0, 0x112C1130})
 # The stand-ins of NATIVE_RETURNS whose fallback keeps its hot form's linked call sites (linked()), so that the rest of
 # a call the stand-in hands back runs as it does in a build without the stand-in. Unlinked, each call there would go
 # back through run() and unwind the linked callers above it. 0x11464040: an update's calls (0x114640ee, 0x11464103,

@@ -62,6 +62,7 @@
 #include "terrain_sample.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "vfs_name_find.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
@@ -81,10 +82,11 @@ void atomic_11464310(lift_ctx *c);
 void atomic_11464040(lift_ctx *c);
 void atomic_11456d10(lift_ctx *c);
 void atomic_10340da0(lift_ctx *c);
+void atomic_112c1130(lift_ctx *c);
 
-#define NATIVE_N 18u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+#define NATIVE_N 19u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
                        0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0,
-                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0 */
+                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0, 0x112c1130 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -116,7 +118,8 @@ int live_native_set(int on) {
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,
-                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u};
+                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u,
+                                               0x112c1130u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] != 0u && entries[k] == entry) {
@@ -136,9 +139,9 @@ int live_native_skip(uint32_t entry) {
  * is its resume point, matrix_inverses.h), 12 (0x113e1550, whose "entries" are its entry and the returns of its two
  * calls, ray_vertices.h), 13 (0x1033fd90, spatial_insert.h: [27] counts its hand-backs at the entry and at its
  * loop's head), 14 (0x11464310, resource_binds.h), 15 (0x11464040, whose "entries" are its entry and the return of
- * its update's method +0x10, cbuffer_binds.h), 16 (0x11456d10, frustum_aabb.h) and 17 (0x10340da0, whose "entries"
- * are its entry and the returns of its ten calls, each segment counted, steer_blend.h). live.exe prints them in its
- * report. */
+ * its update's method +0x10, cbuffer_binds.h), 16 (0x11456d10, frustum_aabb.h), 17 (0x10340da0, whose "entries"
+ * are its entry and the returns of its ten calls, each segment counted, steer_blend.h) and 18 (0x112c1130,
+ * vfs_name_find.h). live.exe prints them in its report. */
 static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
@@ -207,6 +210,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_AABB_EVERY 1024u
 #define CAP_STEER_FIRST 256u
 #define CAP_STEER_EVERY 1024u
+#define CAP_VFS_FIND_FIRST 256u
+#define CAP_VFS_FIND_EVERY 1024u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
 #define CAP_STR_FIRST 256u             /* 0x100ff8f0 and 0x100f28a0: many calls, each small */
 #define CAP_STR_EVERY 4096u
@@ -257,8 +262,8 @@ int live_native_capture_open(const char *path) {
 /* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points), 3 = 0x11357e10, 4 = 0x11448aa0 (their
  * resume points), 5 = 0x1038a6a0, 6 = 0x103c0230, 7 = 0x100ff8f0, 8 = 0x100f28a0, 9 = 0x10d99350, 10 = 0x10d9a080,
  * 11 = 0x11450ea0 (its resume point), 12 = 0x113e1550 (its entry and resume points), 13 = 0x1033fd90, 14 = 0x11464310,
- * 15 = 0x11464040 (its entry and its resume point), 16 = 0x11456d10, 17 = 0x10340da0 (its segments): calls at the
- * entry, records written, sampled calls not recorded. */
+ * 15 = 0x11464040 (its entry and its resume point), 16 = 0x11456d10, 17 = 0x10340da0 (its segments),
+ * 18 = 0x112c1130: calls at the entry, records written, sampled calls not recorded. */
 void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
@@ -347,6 +352,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 14u || idx == 15u ? CAP_BINDS_FIRST
                      : idx == 16u ? CAP_AABB_FIRST
                      : idx == 17u ? CAP_STEER_FIRST
+                     : idx == 18u ? CAP_VFS_FIND_FIRST
                      : idx == 7u || idx == 8u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -362,6 +368,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 14u || idx == 15u ? CAP_BINDS_EVERY
                      : idx == 16u ? CAP_AABB_EVERY
                      : idx == 17u ? CAP_STEER_EVERY
+                     : idx == 18u ? CAP_VFS_FIND_EVERY
                      : idx == 7u || idx == 8u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -441,7 +448,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u) ||
+         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u && idx != 18u) ||
           cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
          (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES) &&
          ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
@@ -2742,4 +2749,159 @@ void live_native_10340da0(lift_ctx *c) {
         }
         _InterlockedIncrement64(&steer_stats[1]);
     }
+}
+
+/* ---- 0x112c1130: VFS name table lookup (vfs_name_find.h) ------------------------------------------------
+ * Capture at the entry: the frame [esp0 - 44, esp0 + 8), [this, this + 12), [arg1, arg1 + 4), [key + 8, key + 12),
+ * the C-string up to and including its NUL byte, and each probed slot [slot, slot + 4) up to key or empty_name.
+ * Pointers: ESP, ECX, [esp0 + 4] (arg1), arg1 (key), key + 8 (str), this (items), matched slot, and this + 8
+ * (when empty_name == key). */
+static void cap_112c1130(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[18]) - 1u;
+    uint32_t esp0 = c->r[LM_ESP], this_ptr = c->r[LM_ECX], arg1, key, str, p, str_len = 0u;
+    uint32_t items, bucket_count, empty_name, start, i, slot, slot_name;
+    uint16_t lo16 = 0u, hi16 = 0u;
+    cap_case *kc;
+    if (!cap_wanted(18u, call)) {
+        return;
+    }
+    kc = malloc(sizeof *kc);
+    if (kc == NULL) {
+        _InterlockedIncrement64(&cap_skipped[18]);
+        return;
+    }
+    cap_init(kc);
+    kc->rg = malloc(CAP_PAIRS_RANGES * sizeof *kc->rg);
+    kc->ptr = malloc(CAP_PAIRS_PTRS * sizeof *kc->ptr);
+    kc->rg_cap = CAP_PAIRS_RANGES;
+    kc->ptr_cap = CAP_PAIRS_PTRS;
+    if (kc->rg == NULL || kc->ptr == NULL) {
+        _InterlockedIncrement64(&cap_skipped[18]);
+        goto done;
+    }
+    if (esp0 < NATIVE_VFS_FIND_BELOW) {
+        kc->bad = 1;
+        cap_write(c, 18u, call, kc);
+        goto done;
+    }
+    cap_range(kc, c->pt, esp0 - NATIVE_VFS_FIND_BELOW, NATIVE_VFS_FIND_FRAME, 0u);
+    cap_range(kc, c->pt, this_ptr, 12u, 0u);
+    if (kc->bad) {
+        cap_write(c, 18u, call, kc);
+        goto done;
+    }
+    cap_ptr(kc, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(kc, NATIVE_PTR_REG, LM_ECX);
+    arg1 = native_rd32(esp0 + 4u);
+    cap_range(kc, c->pt, arg1, 4u, 0u);
+    if (kc->bad) {
+        cap_write(c, 18u, call, kc);
+        goto done;
+    }
+    cap_ptr(kc, NATIVE_PTR_MEM, esp0 + 4u);
+    key = native_rd32(arg1);
+    cap_range(kc, c->pt, (uint32_t)(key + 8u), 4u, 0u);
+    if (kc->bad) {
+        cap_write(c, 18u, call, kc);
+        goto done;
+    }
+    cap_ptr(kc, NATIVE_PTR_MEM, arg1);
+    str = native_rd32((uint32_t)(key + 8u));
+    cap_ptr(kc, NATIVE_PTR_MEM, (uint32_t)(key + 8u));
+    p = str;
+    for (;;) {
+        uint8_t b;
+        if (str_len >= CAP_STR_CASE_BYTES || !native_mapped(c->pt, p, 1u)) {
+            kc->bad = 1;
+            cap_write(c, 18u, call, kc);
+            goto done;
+        }
+        b = *NATIVE_GP(p);
+        ++str_len;
+        if (b == 0u) {
+            break;
+        }
+        {
+            uint16_t ext = (uint16_t)((b & 0x80u) ? (b | 0xff00u) : b);
+            if (((str_len - 1u) & 1u) == 0u) {
+                lo16 = (uint16_t)(lo16 + ext);
+            } else {
+                hi16 = (uint16_t)(hi16 + ext);
+            }
+        }
+        if (p == 0xffffffffu) {
+            kc->bad = 1;
+            cap_write(c, 18u, call, kc);
+            goto done;
+        }
+        ++p;
+    }
+    cap_range(kc, c->pt, str, str_len, 0u);
+    items = native_rd32(this_ptr);
+    bucket_count = native_rd32(this_ptr + 4u);
+    empty_name = native_rd32(this_ptr + 8u);
+    if (bucket_count == 0u || bucket_count >= 0x20000000u) {
+        kc->bad = 1;
+        cap_write(c, 18u, call, kc);
+        goto done;
+    }
+    cap_ptr(kc, NATIVE_PTR_MEM, this_ptr);
+    if (empty_name == key) {
+        cap_ptr(kc, NATIVE_PTR_MEM, (uint32_t)(this_ptr + 8u));
+    }
+    start = (((uint32_t)hi16 << 16) | (uint32_t)lo16) % bucket_count;
+    for (i = 0u; i < bucket_count && !kc->bad; ++i) {
+        uint32_t idx = start + i;
+        if (idx >= bucket_count) {
+            idx -= bucket_count;
+        }
+        slot = (uint32_t)(items + (idx << 3));
+        cap_range(kc, c->pt, slot, 4u, 0u);
+        if (kc->bad) {
+            break;
+        }
+        slot_name = native_rd32(slot);
+        if (slot_name == key) {
+            cap_ptr(kc, NATIVE_PTR_MEM, slot);
+            break;
+        }
+        if (slot_name == empty_name) {
+            break;
+        }
+        if (kc->n > kc->rg_cap - 8u) {
+            cap_merge(kc);
+            if (kc->n > kc->rg_cap - 8u) {
+                kc->bad = 1;
+            }
+        }
+    }
+    cap_write(c, 18u, call, kc);
+done:
+    if (kc->rg != kc->rg_own) free(kc->rg);
+    if (kc->ptr != kc->ptr_own) free(kc->ptr);
+    free(kc);
+}
+
+void live_native_112c1130(lift_ctx *c) {
+    native_vfs_find_out o;
+    const uint32_t esp0 = c->r[LM_ESP];
+    if (c->eip == NATIVE_VFS_FIND_ENTRY && cap_file != INVALID_HANDLE_VALUE) {
+        cap_112c1130(c);
+    }
+    if (c->eip != NATIVE_VFS_FIND_ENTRY || !native_on_k(18u)) {
+        atomic_112c1130(c);
+        return;
+    }
+    if (!native_vfs_find_run(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(37u);
+        atomic_112c1130(c);
+        return;
+    }
+    native_count(36u);
+    c->r[LM_EAX] = o.eax;
+    c->r[LM_ECX] = o.ecx;
+    c->r[LM_EDX] = o.edx;
+    (void)lift_add32(c, esp0 - 8u, 8u); /* 0x112c11fb / 0x112c1208 add esp, 8: the flags at the ret */
+    c->eip = native_rd32(esp0);         /* 0x112c11fe / 0x112c120b ret 4: the stack was found mapped */
+    c->r[LM_ESP] = esp0 + 8u;
 }

@@ -49,28 +49,28 @@
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 22752,
-      "matched": 22752
+      "comparable": 22759,
+      "matched": 22759
     },
     "instructions": {
       "total": 280992,
-      "covered_in_verified": 234471,
+      "covered_in_verified": 234469,
       "verified_functions_fully_covered": 937
     },
     "form": {
-      "exact": 1328,
-      "no-atomic": 128,
+      "exact": 1329,
+      "no-atomic": 127,
       "-": 0
     },
     "functions_by_seeds": {
       "16": 1455,
       "64": 1
     },
-    "reach_what_their_od_row_reaches": 1455,
+    "reach_what_their_od_row_reaches": 1454,
     "sources": {
       "port/lifted_live/fast_inc/lift_rt.h": "260bbdf5402e3175648216bfed1cc99f4f8cf1c2a3203a990951bfc770d5778f",
       "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
-      "scripts/lift/live_ops.py": "3afc387ce0cc8978771bd440e841d56adff3faae1832eecba1c6d21eb970accc",
+      "scripts/lift/live_ops.py": "8e0ce0e14f5043109f3f49847cd3b26d81472113af04350ffce25f0330cc7a36",
       "LIVE_GEN_CFLAGS": "/nologo /std:c17 /TC /W0 /O2 /guard:cf- /GS- /bigobj"
     }
   },
@@ -99,7 +99,7 @@
     },
     "live_hot_ledger.tsv": {
       "rows": 1456,
-      "sha256": "decd5df40eb232c74958b69e6c19c676a29ea1e26d79760cae4fd781e18c1a24"
+      "sha256": "3107e7ca5b564db9941cc97e3ab219322858a841aabac15b3fc37a766605c6ae"
     }
   }
 }

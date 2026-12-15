@@ -36,6 +36,7 @@
 #include "string_find.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "vfs_name_find.h"
 
 #define SENTINEL 0xfffffff0u
 #define DATA_LO 0x20000000u
@@ -56,7 +57,7 @@
 #define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu) /* 0x11464040's byte 0x120ffa30: in DEVICE_PAGE's 64 KiB block */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 18 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 19 /* live_native.c NATIVE_N: the stand-ins */
 #define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
@@ -2462,6 +2463,137 @@ static void make_aabb(start_state *s, int bench) {
              s->esp0, s->mxcsr);
 }
 
+/* ---- 0x112c1130 (vfs_name_find.h) ---------------------------------------------------------------------------
+ * ECX the table ([0] items, [4] bucket_count, [8] empty_name), [esp0+4] arg1 -> key -> +8 str.
+ * Kinds: 0 match first, 1 match wrap, 2 miss empty L1, 3 miss empty L2, 4 miss full (half with start == 0),
+ * 5 key == empty_name (match wins), 6 string edge (empty, 1-2 bytes, signed bytes, page-crossing), 7 zero buckets
+ * (declined; divide by zero in atomic_112c1130), 8 operand over written frame [esp0-44, esp0) (declined), 9 unmapped
+ * (declined; atomic_112c1130 faults), 10 huge bucket_count >= 0x20000000 (declined). */
+static uint32_t vfs_hash_ref64(uint32_t str_addr) {
+    uint16_t lo16 = 0u, hi16 = 0u;
+    uint32_t idx = 0u;
+    const uint8_t *p = GP(str_addr);
+    while (p[idx] != 0u) {
+        uint8_t b = p[idx];
+        uint16_t ext = (uint16_t)((b & 0x80u) ? (b | 0xff00u) : b);
+        if ((idx & 1u) == 0u) lo16 = (uint16_t)(lo16 + ext);
+        else hi16 = (uint16_t)(hi16 + ext);
+        ++idx;
+    }
+    return ((uint32_t)hi16 << 16) | (uint32_t)lo16;
+}
+
+static void make_vfs_find(start_state *s, int bench) {
+    uint32_t kind = bench ? 0u : rnd() % 11u, self, arg1, key, str, items, bucket_count, empty_name;
+    uint32_t str_len, i, hash, start, stop_at;
+    g_data_hi = DATA_LO;
+    base_state(s, NATIVE_VFS_FIND_ENTRY, 4u);
+    self = galloc(12u);
+    arg1 = galloc(4u);
+    key = galloc(16u);
+    if (bench) {
+        str_len = 24u;
+    } else if (kind == 6u) {
+        uint32_t sub = rnd() % 5u;
+        str_len = sub == 0u ? 0u : sub == 1u ? 1u : sub == 2u ? 2u : sub == 3u ? 300u + rnd() % 400u : 4100u + rnd() % 200u;
+    } else {
+        str_len = 1u + rnd() % 48u;
+    }
+    if (kind == 6u && str_len >= 4096u) {
+        uint32_t next_pg = (g_data_hi + 0xfffu) & ~0xfffu;
+        if (next_pg > g_data_hi && next_pg - g_data_hi < str_len) {
+            (void)galloc(next_pg - g_data_hi - (1u + rnd() % 16u));
+        }
+    }
+    str = galloc(str_len + 1u);
+    for (i = 0u; i < str_len; ++i) {
+        GP(str)[i] = (uint8_t)(kind == 6u ? (rnd() % 2u ? 0x80u + rnd() % 128u : 1u + rnd() % 127u) : 1u + rnd() % 255u);
+    }
+    GP(str)[str_len] = 0u;
+    if (!bench && ((kind == 4u && rnd() % 2u == 0u) || kind == 10u)) {
+        GP(str)[0] = 0u;
+    }
+    G32(arg1) = key;
+    G32(key + 8u) = str;
+    hash = vfs_hash_ref64(str);
+    bucket_count = bench ? 64u
+                 : kind == 7u ? 0u
+                 : kind == 10u ? 0x20000000u + rnd() % 0x100000u
+                 : kind == 1u || kind == 3u ? 3u + rnd() % 29u
+                                            : 1u + rnd() % 32u;
+    if (!bench && (kind == 1u || kind == 3u) && hash % bucket_count == 0u) {
+        bucket_count = (hash % 31u != 0u) ? 31u : 29u;
+        if (hash % bucket_count == 0u) {
+            GP(str)[0] = (uint8_t)(1u + rnd() % 126u);
+            GP(str)[1] = 0u;
+            hash = vfs_hash_ref64(str);
+        }
+    }
+    empty_name = kind == 5u ? key : (key ^ (1u + rnd() % 255u));
+    {
+        uint32_t n_slots = kind == 7u ? 0u : kind == 10u ? 4u : bucket_count;
+        items = n_slots != 0u ? galloc(8u * n_slots) : galloc(8u);
+        start = bucket_count != 0u && kind != 10u ? hash % bucket_count : 0u;
+        if (bench || kind == 0u || kind == 5u || kind == 10u) {
+            stop_at = start;
+        } else if (kind == 1u || kind == 3u) {
+            stop_at = rnd() % start;
+        } else if (kind == 2u) {
+            stop_at = start + rnd() % (bucket_count - start);
+        } else if (kind == 6u) {
+            stop_at = rnd() % bucket_count;
+        } else {
+            stop_at = bucket_count;
+        }
+        for (i = 0u; i < n_slots; ++i) {
+            uint32_t kw = rnd();
+            if (kw == key || kw == empty_name) kw ^= 2u;
+            G32(items + i * 8u) = kw;
+            G32(items + i * 8u + 4u) = rnd();
+        }
+        if (bench || kind == 0u || kind == 1u || kind == 5u || kind == 10u || (kind == 6u && rnd() % 2u)) {
+            G32(items + stop_at * 8u) = key;
+        } else if (kind == 2u || kind == 3u || kind == 6u) {
+            G32(items + stop_at * 8u) = empty_name;
+        }
+    }
+    if (!bench && kind == 8u) {
+        uint32_t which = rnd() % 5u;
+        if (which == 0u) {
+            arg1 = s->esp0 - 4u - 4u * (rnd() % 10u);
+        } else if (which == 1u) {
+            key = s->esp0 - 12u - 4u * (rnd() % 8u);
+            G32(arg1) = key;
+        } else if (which == 2u) {
+            str = s->esp0 - 1u - rnd() % 40u;
+            G32(key + 8u) = str;
+        } else if (which == 3u) {
+            self = s->esp0 - 12u - 4u * (rnd() % 8u);
+        } else {
+            uint32_t bad_slot = s->esp0 - 4u - 4u * (rnd() % 10u);
+            items = bad_slot - (start << 3);
+        }
+    } else if (!bench && kind == 9u) {
+        uint32_t bad_addr = UNMAPPED + (rnd() & 0xff0u);
+        uint32_t which = rnd() % 5u;
+        if (which == 0u) arg1 = bad_addr;
+        else if (which == 1u) G32(arg1) = bad_addr;
+        else if (which == 2u) G32(key + 8u) = bad_addr;
+        else if (which == 3u) self = bad_addr;
+        else items = bad_addr - (start << 3);
+    }
+    if (self >= DATA_LO && self < g_data_hi) {
+        G32(self) = items;
+        G32(self + 4u) = bucket_count;
+        G32(self + 8u) = empty_name;
+    }
+    s->r[LM_ECX] = self;
+    G32(s->esp0) = SENTINEL;
+    G32(s->esp0 + 4u) = arg1;
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, table %08x, items %08x, buckets %08x, arg1 %08x, esp0 %08x", kind,
+             self, items, bucket_count, arg1, s->esp0);
+}
+
 /* ---- 0x10340da0 (steer_blend.h): a stand-in that calls ----------------------------------------------------
  * From the entry or the return of one of its ten calls to its `ret` (ESP E + 4, S + 0x2c), every call made: 0x10341c30
  * and the slots +0x10 and C's +0x2c are drive's stubs (steer_stub), the +0x50 slot is a lifted function, 0x1026ce40
@@ -2922,7 +3054,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
              steer_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
                                                 "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550", "1033fd90",
-                                                "11464310", "11464040", "11456d10", "10340da0"};
+                                                "11464310", "11464040", "11456d10", "10340da0", "112c1130"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -2958,7 +3090,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             h->entry != BILIN_ENTRY && h->entry != NATIVE_FIND_ENTRY && h->entry != NATIVE_EQ_ENTRY && h->entry != NATIVE_ATTR_ENTRY &&
             h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry) &&
             h->entry != SINS_ENTRY && h->entry != NATIVE_RBIND_ENTRY && h->entry != NATIVE_CBIND_ENTRY &&
-            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0) {
+            h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0 &&
+            h->entry != NATIVE_VFS_FIND_ENTRY) {
             ++other;
             continue;
         }
@@ -3008,14 +3141,16 @@ static int run_cases(const char *path, const uint8_t *table_page) {
     for (i = 0u; i < n; ++i) {
         const rec_ref *k = &refs[i];
         uint32_t j, pop = k->h->entry == 0x1156a650u || k->h->entry == NATIVE_PAIRS_ENTRY || k->h->entry == BILIN_ENTRY ||
-                                  k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY
+                                  k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY ||
+                                  k->h->entry == NATIVE_VFS_FIND_ENTRY
                               ? 4u
                           : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
                           : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY || steer_start(k->h->entry) >= 0 ? 0u
                           : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME                       ? 0x14u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = steer_start(k->h->entry) >= 0                                    ? 17
+        fi = k->h->entry == NATIVE_VFS_FIND_ENTRY                         ? 18
+             : steer_start(k->h->entry) >= 0                                  ? 17
              : k->h->entry == NATIVE_AABB_ENTRY                               ? 16
              : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME ? 15
              : k->h->entry == NATIVE_RBIND_ENTRY                              ? 14
@@ -3513,6 +3648,19 @@ int main(int argc, char **argv) {
             (void)f19;
             (void)f20;
         }
+        {
+            uint64_t c0[2 * NATIVE_N], c1[2 * NATIVE_N];
+            int f19, f20;
+            double l10 = bench_one(make_vfs_find, 0, 8000, &f19), n10;
+            live_native_counts(c0);
+            n10 = bench_one(make_vfs_find, 1, 8000, &f20);
+            live_native_counts(c1);
+            printf("0x112c1130 (synthetic: 64-bucket table, 24-byte name, hit at start): lifted %.3f us, native %.3f us per call "
+                   "(%.1fx), %llu core runs, %llu declined\n", l10 * 1e6, n10 * 1e6, l10 / n10,
+                   (unsigned long long)(c1[36] - c0[36]), (unsigned long long)(c1[37] - c0[37]));
+            (void)f19;
+            (void)f20;
+        }
         (void)f1;
         (void)f3;
         return 0;
@@ -3736,6 +3884,17 @@ int main(int argc, char **argv) {
                (unsigned long long)sr[1][1], (unsigned long long)sr[1][2], (unsigned long long)sr[1][3],
                (unsigned long long)sr[1][4], linked);
         bad += bad10;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+        int fb18, bad18;
+        live_native_counts(n0);
+        bad18 = differential("0x112c1130", make_vfs_find, iterations, &fb18, -1);
+        live_native_counts(n1);
+        printf("0x112c1130: %d cases, %d mismatches, %d handed to the lifted body (declined), %d wrote memory; the core ran "
+               "%llu times\n", iterations, bad18, fb18, g_changed, (unsigned long long)(n1[36] - n0[36]));
+        bad += bad18;
     }
     return bad != 0;
 }
