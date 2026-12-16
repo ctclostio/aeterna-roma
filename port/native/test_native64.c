@@ -30,6 +30,7 @@
 #include "frustum_classify.h"
 #include "layer_blend.h"
 #include "matrix_inverses.h"
+#include "name_insert.h"
 #include "native_cases.h"
 #include "resource_binds.h"
 #include "string_equals.h"
@@ -58,7 +59,7 @@
 #define FORCE_PAGE (NATIVE_CBIND_FORCE & ~0xfffu) /* 0x11464040's byte 0x120ffa30: in DEVICE_PAGE's 64 KiB block */
 
 /* lifted.dll (live_native.c): per stand-in k, [2k] calls run natively, [2k + 1] handed to the lifted body by a check */
-#define NATIVE_N 19 /* live_native.c NATIVE_N: the stand-ins */
+#define NATIVE_N 21 /* live_native.c NATIVE_N: the stand-ins */
 #define NATIVE_COUNTS (2 * NATIVE_N)
 void live_native_counts(uint64_t out[2 * NATIVE_N]);
 /* 0x1038a6a0's runs: [0] to the ret, handed back [1] at the pair call, [2] at an append to grow, [3] at a kind-8 entry, [4] elsewhere;
@@ -3281,6 +3282,107 @@ static int vfs_differential(int iterations, int *handed, uint64_t sr[2][5], uint
     return bad;
 }
 
+/* ---- 0x112ddee0 (name_insert.h) ------------------------------------------------------------------------
+ * this: +0 buckets (8 bytes/slot: +0 key, +4 val), +4 count, +8 empty_key; [E+4] &key, [E+8] &val (`ret 8`).
+ * Kinds: 0-9 hits/inserts/collisions/wraps/key==empty_key/empty-string/signed-long-strings; 10 full table
+ * (rehash: core declines, atomic_112ddee0 grows to 2*count+1 via 0x10102f50 -> ALLOC_FN, recursively reinserts,
+ * frees via FREE_FN); 11-12 overlap frame or this/arg2 (declined); 13 unmapped (both fault alike). */
+static uint32_t nins_hash64(const uint8_t *s) {
+    uint16_t di = 0u, si = 0u;
+    uint32_t i;
+    for (i = 0u; s[i] != 0u; ++i) {
+        if ((i & 1u) == 0u) di = (uint16_t)(di + (uint16_t)(int16_t)(int8_t)s[i]);
+        else si = (uint16_t)(si + (uint16_t)(int16_t)(int8_t)s[i]);
+    }
+    return ((uint32_t)si << 16) | (uint32_t)di;
+}
+
+static void make_nins(start_state *s, int bench) {
+    uint32_t kind = bench ? 0u : rnd() % 14u;
+    uint32_t self, buckets, count, empty_key, arg1, arg2, key_val, str_addr, s_len, val, hash, start_idx, target_idx, i, lo;
+    g_data_hi = DATA_LO;
+    base_state(s, NATIVE_NINS_ENTRY, 8u);
+    s->budget = 2000000u;
+    lo = s->esp0 - NATIVE_NINS_BELOW;
+    self = galloc(12u);
+    arg1 = galloc(4u);
+    arg2 = galloc(4u);
+    key_val = galloc(12u);
+    s_len = bench ? 12u : kind == 7u ? 0u : kind == 8u ? (40u + rnd() % 260u) : (1u + rnd() % 32u);
+    str_addr = galloc(s_len + 1u);
+    for (i = 0u; i < s_len; ++i) {
+        uint8_t ch = kind == 8u ? (uint8_t)(0x80u + rnd() % 127u) : (uint8_t)('a' + rnd() % 26u);
+        if (kind == 8u && rnd() % 3u == 0u) ch = (uint8_t)(1u + rnd() % 127u);
+        GP(str_addr)[i] = ch;
+    }
+    GP(str_addr)[s_len] = 0u;
+    G32(key_val + 8u) = str_addr;
+    G32(arg1) = key_val;
+    val = rnd();
+    G32(arg2) = val;
+    hash = nins_hash64(GP(str_addr));
+    count = bench ? 16u : kind == 10u ? (1u + rnd() % 8u) : (1u + rnd() % 20u);
+    if ((kind == 2u || kind == 5u) && count >= 2u && (hash % count) == 0u) {
+        GP(str_addr)[0] = (uint8_t)('b' + rnd() % 20u);
+        if (s_len == 0u) { GP(str_addr)[0] = 'x'; GP(str_addr)[1] = 0u; }
+        hash = nins_hash64(GP(str_addr));
+        if ((hash % count) == 0u) count += (hash % (count + 1u)) != 0u ? 1u : 2u;
+    }
+    empty_key = kind == 6u ? key_val : (rnd() % 2u ? 0u : (rnd() | 1u));
+    if (empty_key == key_val && kind != 6u) empty_key ^= 1u;
+    buckets = galloc(4u + count * 8u) + 4u;
+    G32(buckets - 4u) = buckets - 4u;
+    start_idx = hash % count;
+    target_idx = bench ? start_idx
+               : (kind == 2u || kind == 5u) ? (start_idx != 0u ? rnd() % start_idx : 0u)
+               : (kind == 1u || kind == 4u) ? ((start_idx + 1u + rnd() % count) % count)
+                                            : start_idx;
+    for (i = 0u; i < count; ++i) {
+        uint32_t kobj = galloc(12u), ks = galloc(8u), c;
+        GP(ks)[0] = (uint8_t)('k' + (i % 15u));
+        GP(ks)[1] = 0u;
+        G32(kobj + 8u) = ks;
+        c = kobj;
+        if (c == key_val || c == empty_key) c ^= 0x100u;
+        if (kind == 10u) {
+            G32(buckets + i * 8u) = c;
+        } else {
+            uint32_t step = (i + count - start_idx) % count, tstep = (target_idx + count - start_idx) % count;
+            if (step < tstep) G32(buckets + i * 8u) = c;
+            else if (step == tstep) G32(buckets + i * 8u) = (bench || kind <= 2u || kind == 6u) ? key_val : empty_key;
+            else G32(buckets + i * 8u) = rnd() % 3u == 0u ? c : empty_key;
+        }
+        G32(buckets + i * 8u + 4u) = rnd();
+    }
+    G32(self) = buckets;
+    G32(self + 4u) = count;
+    G32(self + 8u) = empty_key;
+    if (kind == 11u) {
+        uint32_t w = rnd() % 5u;
+        if (w == 0u) self = lo + 4u * (rnd() % 14u);
+        else if (w == 1u) arg1 = lo + 4u * (rnd() % 14u);
+        else if (w == 2u) arg2 = lo + 4u * (rnd() % 14u);
+        else if (w == 3u) G32(key_val + 8u) = lo + rnd() % 0x38u;
+        else { buckets = lo + 4u * (rnd() % 14u) - start_idx * 8u; G32(self) = buckets; }
+    } else if (kind == 12u) {
+        if (rnd() % 2u) { buckets = self - target_idx * 8u + 4u * (rnd() % 2u); G32(self) = buckets; }
+        else arg2 = buckets + target_idx * 8u;
+    } else if (kind == 13u) {
+        uint32_t w = rnd() % 5u;
+        if (w == 0u) arg1 = UNMAPPED;
+        else if (w == 1u) G32(arg1) = UNMAPPED;
+        else if (w == 2u) G32(key_val + 8u) = UNMAPPED;
+        else if (w == 3u) self = UNMAPPED;
+        else { buckets = UNMAPPED - target_idx * 8u; G32(self) = buckets; }
+    }
+    s->r[LM_ECX] = self;
+    G32(s->esp0) = SENTINEL;
+    G32(s->esp0 + 4u) = arg1;
+    G32(s->esp0 + 8u) = arg2;
+    snprintf(g_case_note, sizeof g_case_note, "kind %u, this %08x, buckets %08x, count %u, start %u, target %u, esp0 %08x",
+             kind, self, buckets, count, start_idx, target_idx, s->esp0);
+}
+
 /* ---- recorded calls (cases mode) -----------------------------------------------------------------------
  * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
  * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
@@ -3490,7 +3592,8 @@ static int run_cases(const char *path, const uint8_t *table_page) {
              steer_ran = 0u, vfs_ran = 0u;
     static const char *const names[NATIVE_N] = {"1156a650", "1018ce70", "1156d710", "11357e10", "11448aa0", "1038a6a0", "103c0230",
                                                 "100ff8f0", "100f28a0", "10d99350", "10d9a080", "11450ea0", "113e1550", "1033fd90",
-                                                "11464310", "11464040", "11456d10", "10340da0", "112c1130", "112da500"};
+                                                "11464310", "11464040", "11456d10", "10340da0", "112c1130", "112da500",
+                                                "112ddee0"};
     FILE *f = fopen(path, "rb");
     if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
         fprintf(stderr, "test_native64: cannot read %s\n", path);
@@ -3527,7 +3630,7 @@ static int run_cases(const char *path, const uint8_t *table_page) {
             h->entry != NATIVE_DBFIND_ENTRY && h->entry != NATIVE_MINV_RESUME && h->entry != RAYS_ENTRY && !rays_resume(h->entry) &&
             h->entry != SINS_ENTRY && h->entry != NATIVE_RBIND_ENTRY && h->entry != NATIVE_CBIND_ENTRY &&
             h->entry != NATIVE_CBIND_RESUME && h->entry != NATIVE_AABB_ENTRY && steer_start(h->entry) < 0 &&
-            h->entry != NATIVE_VFS_FIND_ENTRY && vfs_start(h->entry) < 0) {
+            h->entry != NATIVE_VFS_FIND_ENTRY && vfs_start(h->entry) < 0 && h->entry != NATIVE_NINS_ENTRY) {
             ++other;
             continue;
         }
@@ -3580,13 +3683,15 @@ static int run_cases(const char *path, const uint8_t *table_page) {
                                   k->h->entry == NATIVE_ATTR_ENTRY || k->h->entry == RAYS_ENTRY || k->h->entry == NATIVE_AABB_ENTRY ||
                                   k->h->entry == NATIVE_VFS_FIND_ENTRY
                               ? 4u
-                          : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY                        ? 8u
+                          : k->h->entry == NATIVE_FIND_ENTRY || k->h->entry == NATIVE_DBFIND_ENTRY ||
+                            k->h->entry == NATIVE_NINS_ENTRY                                                             ? 8u
                           : k->h->entry == NATIVE_EQ_ENTRY || k->h->entry == SINS_ENTRY || steer_start(k->h->entry) >= 0 ||
                                     vfs_start(k->h->entry) >= 0                                                          ? 0u
                           : k->h->entry == NATIVE_CBIND_ENTRY || k->h->entry == NATIVE_CBIND_RESUME                       ? 0x14u
                                                                                                                           : 0xcu;
         int image_ok = 1;
-        fi = vfs_start(k->h->entry) >= 0                                      ? 19
+        fi = k->h->entry == NATIVE_NINS_ENTRY                                 ? 20
+             : vfs_start(k->h->entry) >= 0                                    ? 19
              : k->h->entry == NATIVE_VFS_FIND_ENTRY                           ? 18
              : steer_start(k->h->entry) >= 0                                  ? 17
              : k->h->entry == NATIVE_AABB_ENTRY                               ? 16
@@ -4114,6 +4219,19 @@ int main(int argc, char **argv) {
             (void)f19;
             (void)f20;
         }
+        {
+            uint64_t c0[2 * NATIVE_N], c1[2 * NATIVE_N];
+            int f21, f22;
+            double l11 = bench_one(make_nins, 0, 4000, &f21), n11;
+            live_native_counts(c0);
+            n11 = bench_one(make_nins, 1, 4000, &f22);
+            live_native_counts(c1);
+            printf("0x112ddee0 (synthetic: 16-bucket table hit on 12-byte key string, from the entry to the ret 8): "
+                   "lifted %.3f us, native %.3f us per call (%.1fx), %llu core runs, %llu declined\n", l11 * 1e6, n11 * 1e6,
+                   l11 / n11, (unsigned long long)(c1[40] - c0[40]), (unsigned long long)(c1[41] - c0[41]));
+            (void)f21;
+            (void)f22;
+        }
         (void)f1;
         (void)f3;
         return 0;
@@ -4367,6 +4485,17 @@ int main(int argc, char **argv) {
                (unsigned long long)vr[1][1], (unsigned long long)vr[1][2], (unsigned long long)vr[1][3],
                (unsigned long long)vr[1][4], linked);
         bad += bad19;
+    }
+    g_changed = 0;
+    {
+        uint64_t n0[2 * NATIVE_N], n1[2 * NATIVE_N];
+        int fb20, bad20;
+        live_native_counts(n0);
+        bad20 = differential("0x112ddee0", make_nins, iterations, &fb20, 41);
+        live_native_counts(n1);
+        printf("0x112ddee0: %d cases, %d mismatches, %d handed to the lifted body (declined/rehash), %d wrote memory; the core "
+               "ran %llu times\n", iterations, bad20, fb20, g_changed, (unsigned long long)(n1[40] - n0[40]));
+        bad += bad20;
     }
     return bad != 0;
 }
