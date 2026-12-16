@@ -51,6 +51,7 @@
 #include "tile_feedback.h"
 #include "unit_attribute.h"
 #include "vfs_name_find.h"
+#include "vfs_refresh.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -6324,6 +6325,396 @@ static void rec_aabb(const native_case_head *h, const char *head, aabb_stats *st
  * [+0x130], 6 of [+0x1b0], 4 of [+0x138] and the byte [0x11bd1b20] (D, F, G); EAX of a +0x50 call a word in the frame
  * (S+4, S+8, as 0x1026ce40 returns its argument) or the arena, of 0x103751a0 S+0x1c (its argument) or the arena; equal
  * differences and lengths (comiss equal), odd floats (NaNs, infinities, denormals, zeros) in the floats read. */
+static const uint32_t vfs_callees[26] = {
+    0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x1011fe30u, 0x100fcc50u, 0x112e3c60u, 0x112b5450u,
+    0x112c1130u, 0x101028f0u, 0x10101a40u, 0x100f3040u, 0x101206e0u, 0x112dc030u, 0x112ddd70u,
+    0x100ff8c0u, 0x112d7dc0u, 0x100f1bb0u, 0x1011fdd0u, 0x100f1aa0u, 0x112d7f50u, 0x100f1cc0u,
+    0x112ac2d0u, 0x11683a32u, 0x112a7550u, 0x116838eau, 0x116839e8u,
+};
+static const uint32_t vfs_direct_targets[53] = {
+    0x112d2910u, 0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x1011fe30u, 0x100fcc50u, 0x112e3c60u,
+    0x112b5450u, 0x112c01f0u, 0x1011fe30u, 0x112c1130u, 0x112e3c60u, 0x1011fe30u, 0x101028f0u,
+    0x10101a40u, 0x100f3040u, 0x1011fe30u, 0x101206e0u, 0x1011fe30u, 0x101206e0u, 0x1011fe30u,
+    0x101206e0u, 0x1011fe30u, 0x101206e0u, 0x112dc030u, 0x112ddd70u, 0x100ff8c0u, 0u,
+    0x112d7dc0u, 0u,          0x100f1bb0u, 0u,          0x1011fdd0u, 0x1011fe30u, 0x1011fe30u,
+    0x100f1aa0u, 0x1011fe30u, 0x112d7f50u, 0x100f1cc0u, 0x100f1cc0u, 0x112ac2d0u, 0x1011fe30u,
+    0x11683a32u, 0x112a7550u, 0x116838eau, 0x116839e8u, 0x11683a32u, 0x100fcc80u, 0x116838eau,
+    0x116839e8u, 0x11683a32u, 0x116838eau, 0x116839e8u,
+};
+
+#define VFS_LO NATIVE_VFS_ENTRY
+#define VFS_HI 0x112da9ecu
+#define VFS_BSS_VEC 0x119e1000u
+#define VFS_BSS_TLS 0x12125000u
+#define VFS_BSS_LO 0x12031000u
+#define VFS_BSS_HI 0x12033000u
+#define VFS_STK 0x140u
+#define VFS_STK_HI 0xc0u
+
+typedef struct vfs_stats {
+    int cases, mismatches, compared, declined, raised, from[54], ends[4], calls[53];
+    int own, moved, unmapped, image_differs;
+} vfs_stats;
+
+static int vfs_start_index(uint32_t eip) {
+    uint32_t k;
+    if (eip == NATIVE_VFS_ENTRY) return 0;
+    for (k = 0u; k < NATIVE_VFS_N_SITES; ++k) {
+        if (native_vfs_resume[k] == eip) return (int)k + 1;
+    }
+    return -1;
+}
+
+static uint32_t vfs_shl_flags(uint32_t a, uint32_t n) {
+    uint32_t r = a << (n & 31u);
+    uint32_t cf = (a >> (32u - (n & 31u))) & 1u;
+    uint32_t of = ((a >> 31) ^ (a >> 30)) & 1u;
+    return cf | parity_flag(r) | (r == 0u ? 0x40u : 0u) | ((r >> 24) & 0x80u) | (of << 11);
+}
+
+static uint32_t vfs_inc_flags(uint32_t a, uint32_t fl_in) {
+    uint32_t r = a + 1u;
+    return (fl_in & 1u) | parity_flag(r) | ((r & 15u) == 0u ? 0x10u : 0u) | (r == 0u ? 0x40u : 0u) |
+           ((r >> 24) & 0x80u) | (r == 0x80000000u ? 0x800u : 0u);
+}
+
+static uint32_t sub_flags_n(uint32_t a, uint32_t b, uint32_t bits);
+
+static uint32_t vfs_eflags(const native_vfs_out *o, uint32_t fl_in) {
+    switch (o->fl_kind) {
+    case NATIVE_VFS_FL_KEEP: return fl_in & FLAGS_MASK;
+    case NATIVE_VFS_FL_LOGIC8: return parity_flag(o->fl_a) | ((o->fl_a & 0xffu) == 0u ? 0x40u : 0u) | (o->fl_a & 0x80u);
+    case NATIVE_VFS_FL_LOGIC32: return logic_flags(o->fl_a);
+    case NATIVE_VFS_FL_SUB8: return sub_flags_n(o->fl_a, o->fl_b, 8u);
+    case NATIVE_VFS_FL_SUB32: return sub_flags(o->fl_a, o->fl_b);
+    case NATIVE_VFS_FL_ADD32: return add_flags(o->fl_a, o->fl_b);
+    case NATIVE_VFS_FL_SHL32: return vfs_shl_flags(o->fl_a, o->fl_b);
+    default: return vfs_inc_flags(o->fl_a, fl_in);
+    }
+}
+
+static void vfs_stubs(int seg) {
+    put_stub(ALLOC_ENTRY, seg ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&h_alloc);
+    put_stub(FREE_ENTRY, seg ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&h_free);
+    FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
+}
+
+static uint8_t g_vfs_stk[3][VFS_STK + VFS_STK_HI], g_vfs_bss[3][0x2000], g_vfs_vec[3][0x1000], g_vfs_tls[3][0x1000];
+static uint32_t g_vfs_esp0;
+
+static void vfs_mem(int what) {
+    uint8_t *stk = NATIVE_GP(g_vfs_esp0 - VFS_STK);
+    if (what == 0) {
+        memcpy(g_snap, g_arena, g_ar_used);
+        memcpy(g_vfs_stk[0], stk, sizeof g_vfs_stk[0]);
+        memcpy(g_vfs_bss[0], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+        memcpy(g_vfs_vec[0], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(g_vfs_tls[0], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
+    } else if (what == 1) {
+        memcpy(g_res, g_arena, g_ar_used);
+        memcpy(g_vfs_stk[1], stk, sizeof g_vfs_stk[1]);
+        memcpy(g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+        memcpy(g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
+    } else {
+        memcpy(g_arena, g_snap, g_ar_used);
+        memcpy(stk, g_vfs_stk[0], sizeof g_vfs_stk[0]);
+        memcpy(NATIVE_GP(VFS_BSS_LO), g_vfs_bss[0], 0x2000u);
+        memcpy(NATIVE_GP(VFS_BSS_VEC), g_vfs_vec[0], 0x1000u);
+        memcpy(NATIVE_GP(VFS_BSS_TLS), g_vfs_tls[0], 0x1000u);
+    }
+}
+
+static int vfs_mem_cmp(const char *what, uint32_t final_esp) {
+    const uint32_t lo = g_vfs_esp0 - VFS_STK;
+    uint8_t *stk = NATIVE_GP(lo);
+    uint32_t a;
+    int bad = 0;
+    bad |= cmp_bytes(what, g_ar, g_res, g_arena, g_ar_used);
+    memcpy(g_vfs_stk[2], stk, sizeof g_vfs_stk[2]);
+    for (a = final_esp - 4u; a < final_esp; ++a) {
+        if (a >= lo && a < lo + sizeof g_vfs_stk[2]) g_vfs_stk[2][a - lo] = g_vfs_stk[1][a - lo];
+    }
+    bad |= cmp_bytes(what, lo, g_vfs_stk[1], g_vfs_stk[2], sizeof g_vfs_stk[2]);
+    bad |= cmp_bytes(what, VFS_BSS_LO, g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+    bad |= cmp_bytes(what, VFS_BSS_VEC, g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+    bad |= cmp_bytes(what, VFS_BSS_TLS, g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
+    return bad;
+}
+
+static __declspec(noinline) int run_native_vfs(uint32_t fs_base, uint32_t eip, const uint32_t r[8], native_vfs_out *o) {
+    int st = -1;
+    __try {
+        st = native_vfs_run(NULL, fs_base, eip, r, o);
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+    }
+    return st;
+}
+
+static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uint32_t fl, int rec, const char *head,
+                        vfs_stats *st) {
+    native_vfs_out o;
+    cpu_state so, sn;
+    uint32_t i, want, teb = __readfsdword(0x18u), saved_tls = *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu);
+    int ok, nat, bad = 0;
+    ++st->from[vfs_start_index(eip)];
+    vfs_stubs(1);
+    if (fs_base != 0u) *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu) = native_rd32(fs_base + 0x2cu);
+    ok = run_seg(eip, r, fl);
+    *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu) = saved_tls;
+    vfs_stubs(0);
+    save_state(&so);
+    if (rec) {
+        runs_copy(1);
+        runs_copy(2);
+    } else {
+        vfs_mem(1);
+        vfs_mem(2);
+    }
+    memset(&o, 0, sizeof o);
+    nat = run_native_vfs(fs_base, eip, r, &o);
+    save_state(&sn);
+    if (!ok && nat < 0) {
+        ++st->raised;
+    } else if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        ++st->raised;
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        rep("  the core declined a start it must run\n");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        uint32_t mask = o.fl_kind == NATIVE_VFS_FL_SHL32 ? 0xd5u : FLAGS_MASK; /* multi-bit shl leaves OF undefined on x86 */
+        ++st->compared;
+        ++st->ends[o.end <= 3u ? o.end : 0u];
+        memcpy(sn.r, o.r, sizeof sn.r);
+        sn.fl = vfs_eflags(&o, fl);
+        if (o.end == NATIVE_VFS_END_CALL) {
+            ++st->calls[o.site];
+            want = o.direct ? vfs_direct_targets[o.site] : (uint32_t)(uintptr_t)&seg_stop;
+            bad |= cmp_u32("the call's target", want, o.eip);
+            bad |= cmp_u32("the return address pushed", native_vfs_resume[o.site], native_rd32(o.r[4]));
+        } else if (o.end == NATIVE_VFS_END_RET) {
+            bad |= cmp_u32("EIP (the return address)", (uint32_t)(uintptr_t)&seg_stop, o.eip);
+        } else {
+            rep("  the core handed back at 0x%08x with every page mapped\n", o.eip);
+            bad = 1;
+        }
+        for (i = 0u; i < 8u; ++i) {
+            static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+            bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+        }
+        bad |= cmp_u32("EFLAGS", so.fl & mask, sn.fl & mask);
+        if (rec) {
+            bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+        } else {
+            bad |= vfs_mem_cmp("memory", so.r[4]);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: start 0x%08x, end %u at 0x%08x (site %u), flags kind %u; registers in", eip, o.end, o.eip, o.site, o.fl_kind);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void vfs_case(int it, vfs_stats *st) {
+    uint32_t r[8], fl, start = (uint32_t)(it % 54), eip, esp0, S, i;
+    uint32_t fake_teb, tls_arr, tls_blk, tls_idx, old_buf, new_buf, arr_hdr, hash_tbl, hash_arr, cap;
+    uint32_t node, n14, n14_4, n14_0, obj24, obj_vt, s18_hdr;
+    char head[512];
+    ++st->cases;
+    eip = start == 0u ? NATIVE_VFS_ENTRY : native_vfs_resume[start - 1u];
+    ar_reset();
+    fake_teb = ar_take(0x40u);
+    tls_idx = rn(8);
+    tls_arr = ar_take(32u);
+    tls_blk = ar_take(16u);
+    native_wr32(0x12125644u, tls_idx);
+    native_wr32(fake_teb + 0x2cu, tls_arr);
+    native_wr32(tls_arr + tls_idx * 4u, tls_blk);
+    native_wr32(tls_blk + 4u, rn(2) ? 0x7fffffffu : (uint32_t)(int32_t)-10);
+    native_wr32(0x12032a3cu, rn(3) == 0u ? 0xffffffffu : 0u);
+    native_wr32(0x12032b00u, rn(3) == 0u ? 0xffffffffu : 0u);
+    native_wr32(0x12032940u, rn(3) == 0u ? 0xffffffffu : 0u);
+    *NATIVE_GP(0x12031f14u) = (uint8_t)(rn(2));
+
+    cap = 1u + rn(8);
+    old_buf = rn(3) == 0u ? 0u : ar_take(16u * cap + 16u);
+    if (old_buf != 0u) {
+        for (i = 0u; i < 4u * cap; ++i) native_wr32(old_buf + i * 4u, rnd());
+    }
+    new_buf = ar_take(16u * (cap + 8u));
+    arr_hdr = ar_take(16u);
+    native_wr32(arr_hdr + 0u, rn(8));
+    native_wr32(arr_hdr + 4u, rn(2) ? 0u : 1u + rn(cap));
+    native_wr32(arr_hdr + 8u, old_buf);
+
+    hash_tbl = ar_take(16u);
+    hash_arr = ar_take(8u * cap + 8u);
+    for (i = 0u; i < 2u * cap; ++i) native_wr32(hash_arr + i * 4u, rnd());
+    native_wr32(hash_tbl + 0u, hash_arr);
+    native_wr32(hash_tbl + 4u, rn(4) == 0u && eip == 0x112da672u ? cap : 1u + rn(cap));
+    native_wr32(hash_tbl + 8u, rnd());
+
+    node = ar_take(0x20u);
+    n14 = ar_take(16u);
+    n14_4 = ar_take(16u);
+    n14_0 = ar_take(32u);
+    native_wr32(node + 0x10u, rnd());
+    native_wr32(node + 0x14u, n14);
+    native_wr32(n14 + 4u, n14_4);
+    native_wr32(n14_4 + 0u, n14_0);
+    native_wr32(n14_0 + 0x10u, 0u); /* patched below */
+
+    s18_hdr = ar_take(32u);
+    {
+        uint32_t s18_sub = ar_take(32u);
+        native_wr32(s18_hdr + 0u, s18_sub);
+        native_wr32(s18_sub + 0x1cu, rnd());
+    }
+    native_wr32(n14_0 + 0x10u, s18_hdr);
+
+    obj24 = ar_take(0x20u);
+    obj_vt = ar_take(0x20u);
+    native_wr32(obj24 + 0u, obj_vt);
+    native_wr32(obj24 + 0x10u, rnd());
+    native_wr32(obj24 + 0x14u, rnd());
+    native_wr32(obj_vt + 4u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(obj_vt + 0xcu, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(obj_vt + 0x10u, (uint32_t)(uintptr_t)&seg_stop);
+    {
+        uint32_t s24_ptr = ar_take(8u);
+        native_wr32(s24_ptr, obj24);
+        native_wr32(0x12032a34u, rn(3) == 0u ? node : ar_take(8u));
+
+        esp0 = (g_stack_top - 0x400u - 4u * rn(64)) & ~3u;
+        S = start == 0u ? esp0 - 0x8cu : esp0 - (uint32_t)native_vfs_s_off[start - 1u];
+        stack_pattern();
+        memcpy(NATIVE_GP(esp0 - VFS_STK), g_stk_pat, sizeof g_stk_pat < VFS_STK + STK_HI ? sizeof g_stk_pat : VFS_STK + STK_HI);
+        for (i = 0u; i < 0x8cu; i += 4u) native_wr32(S + i, rnd());
+        native_wr32(S + 0x8cu, (uint32_t)(uintptr_t)&seg_stop);
+        native_wr32(S + 0x18u, s18_hdr);
+        native_wr32(S + 0x1cu, tls_idx * 4u);
+        native_wr32(S + 0x20u, rn(cap));
+        native_wr32(S + 0x24u, (eip == 0x112da54au || eip == 0x112da581u) ? old_buf : s24_ptr);
+        native_wr32(S + 0x28u, (eip == 0x112da54au || eip == 0x112da581u) ? (0xfffffff8u - old_buf) : node);
+
+        for (i = 0u; i < 8u; ++i) r[i] = rnd();
+        r[4] = esp0;
+        switch (eip) {
+        case 0x112da50eu:
+            r[0] = ar_take(16u);
+            break;
+        case 0x112da521u:
+            r[0] = ar_take(16u);
+            native_wr32(r[0] + 4u, rn(2) ? (native_rd32(arr_hdr) + 1u + rn(4)) : (rn(2) ? 0u : native_rd32(arr_hdr)));
+            if (rn(8) == 0u) native_wr32(r[0] + 4u, 0x80000001u); /* cmovs negative */
+            r[3] = arr_hdr;
+            break;
+        case 0x112da54au:
+            r[0] = new_buf;
+            r[3] = arr_hdr;
+            r[6] = old_buf;
+            native_wr32(arr_hdr + 4u, rn(cap));
+            native_wr32(S + 0x24u, old_buf);
+            break;
+        case 0x112da581u:
+            if (old_buf == 0u) {
+                old_buf = ar_take(16u * cap + 16u);
+                for (i = 0u; i < 4u * cap; ++i) native_wr32(old_buf + i * 4u, rnd());
+            }
+            r[3] = arr_hdr;
+            native_wr32(arr_hdr + 4u, 1u + rn(cap));
+            native_wr32(arr_hdr + 8u, new_buf);
+            i = rn(native_rd32(arr_hdr + 4u));
+            native_wr32(S + 0x1cu, i);
+            r[7] = old_buf + 8u + i * 16u;
+            r[6] = new_buf + i * 16u;
+            break;
+        case 0x112da5d2u: {
+            uint32_t p0 = ar_take(8u), p1 = ar_take(8u);
+            native_wr32(p0, p1);
+            native_wr32(p1, node);
+            r[0] = p0;
+            break;
+        }
+        case 0x112da623u:
+        case 0x112da7f7u:
+        case 0x112da80fu:
+        case 0x112da9a2u:
+        case 0x112da9dau:
+        case 0x112da9e4u:
+            r[6] = eip == 0x112da623u ? node : obj24;
+            break;
+        case 0x112da672u:
+            r[6] = hash_tbl;
+            r[0] = rnd();
+            break;
+        case 0x112da6a2u:
+        case 0x112da6fdu:
+            r[6] = hash_tbl;
+            r[0] = rn(2) ? 1u : 0u;
+            r[3] = rn(cap);
+            r[7] = r[3] * 8u;
+            break;
+        case 0x112da6bfu:
+        case 0x112da71au:
+            r[6] = hash_tbl;
+            r[0] = rn(2) ? 1u : 0u;
+            r[3] = rn(native_rd32(S + 0x20u) > 0u ? native_rd32(S + 0x20u) : 1u);
+            if (eip == 0x112da6bfu) r[3] = rn(cap);
+            break;
+        case 0x112da73bu:
+        case 0x112da8d8u:
+            r[6] = hash_tbl;
+            r[7] = rn(cap) * 8u;
+            break;
+        case 0x112da74cu:
+        case 0x112da7b2u:
+        case 0x112da8b2u:
+        case 0x112da907u:
+        case 0x112da935u:
+        case 0x112da947u:
+        case 0x112da990u:
+            r[6] = node;
+            r[1] = tls_idx * 4u;
+            break;
+        default:
+            break;
+        }
+    }
+    fl = rnd() & FLAGS_MASK;
+    g_fx_mode = 0u;
+    g_vfs_esp0 = esp0;
+    vfs_mem(0);
+    sprintf(head, "0x112da500 iteration %d: start 0x%08x (site %u), esp0 0x%08x, flags %03x", it, eip, start, esp0, fl);
+    vfs_compare(eip, fake_teb, r, fl, 0, head, st);
+}
+
+static void rec_vfs(const native_case_head *h, uint32_t delta, const char *head, vfs_stats *st) {
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u};
+    uint32_t r[8], i, fl = 0u, fs_base = 0u;
+    int idx = vfs_start_index(h->entry);
+    uint32_t S;
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    S = idx == 0 ? g_esp0 - 0x8cu : g_esp0 - (uint32_t)native_vfs_s_off[idx - 1];
+    native_wr32(S + 0x8cu, (uint32_t)(uintptr_t)&seg_stop);
+    if (h->fs_base != 0u) fs_base = h->fs_base + delta;
+    runs_copy(0);
+    vfs_compare(h->entry, fs_base, r, fl, 1, head, st);
+}
 #define STEER_LO NATIVE_STEER_ENTRY
 #define STEER_HI 0x10341220u     /* one past the `ret` at 0x1034121f */
 #define STEER_CALL_A 0x10341c30u /* 0x10340e08 / 0x10340e57 call 0x10341c30 */
@@ -6470,7 +6861,9 @@ static void steer_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const 
     memset(&o, 0, sizeof o);
     nat = run_native_steer(eip, r, x, &o);
     save_state(&sn);
-    if (nat < 0) {
+    if (!ok && nat < 0) {
+        ++st->raised;
+    } else if (nat < 0) {
         rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
         ++st->raised;
         bad = 1;
@@ -7077,6 +7470,7 @@ static int run_cases(const char *path) {
     aabb_stats abst;
     steer_stats stst;
     vfs_find_stats vfst;
+    vfs_stats vrst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -7113,7 +7507,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer, vfsf;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer, vfsf, vfs;
         binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
@@ -7147,14 +7541,15 @@ static int run_cases(const char *path) {
         aabbs = h.entry == AABB_LO;
         steer = steer_start_index(h.entry) >= 0;
         vfsf = h.entry == VFS_FIND_LO;
+        vfs = vfs_start_index(h.entry) >= 0;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer && !vfsf) {
+            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer && !vfsf && !vfs) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
         s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL || aabbs ||
-                    steer || vfsf
+                    steer || vfsf || vfs
                 ? &tiles_dummy
                 : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
@@ -7174,6 +7569,7 @@ static int run_cases(const char *path) {
         abst.cases += aabbs;
         stst.cases += steer;
         vfst.cases += vfsf;
+        vrst.cases += vfs;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -7206,6 +7602,7 @@ static int run_cases(const char *path) {
             abst.unmapped += aabbs;
             stst.unmapped += steer;
             vfst.unmapped += vfsf;
+            vrst.unmapped += vfs;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -7261,6 +7658,9 @@ static int run_cases(const char *path) {
         if (vfsf) {
             if (delta == 0u) ++vfst.own; else ++vfst.moved;
         }
+        if (vfs) {
+            if (delta == 0u) ++vrst.own; else ++vrst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -7276,7 +7676,9 @@ static int run_cases(const char *path) {
             } else if (rg[i]->flags & NATIVE_RANGE_FIXED) { /* .data variables, at their own addresses in this process's pages */
                 const uint64_t a = rg[i]->addr, e = a + rg[i]->len;
                 if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI) ||
-                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u) || (a >= FORCE_PAGE && e <= FORCE_PAGE + 0x1000u)) {
+                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u) || (a >= FORCE_PAGE && e <= FORCE_PAGE + 0x1000u) ||
+                    (a >= VFS_BSS_VEC && e <= VFS_BSS_VEC + 0x1000u) || (a >= VFS_BSS_TLS && e <= VFS_BSS_TLS + 0x1000u) ||
+                    (a >= VFS_BSS_LO && e <= VFS_BSS_HI)) {
                     memcpy(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len);
                 } else {
                     image_ok = 0;
@@ -7298,7 +7700,7 @@ static int run_cases(const char *path) {
         }
         for (i = 0u; i < h.n_ranges; ++i) { /* a slot the function calls through: this process's stub */
             if ((rg[i]->flags & NATIVE_RANGE_VCALL) && rg[i]->len == 4u) {
-                native_wr32(rg[i]->addr + delta, steer ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&pairs_vcall);
+                native_wr32(rg[i]->addr + delta, (steer || vfs) ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&pairs_vcall);
             }
         }
         g_in[4] = 0u;
@@ -7350,6 +7752,8 @@ static int run_cases(const char *path) {
             stst.mismatches += steer;
             vfst.image_differs += vfsf;
             vfst.mismatches += vfsf;
+            vrst.image_differs += vfs;
+            vrst.mismatches += vfs;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -7384,6 +7788,8 @@ static int run_cases(const char *path) {
             rec_steer(&h, head, &stst);
         } else if (vfsf) {
             rec_vfs_find(&h, head, &vfst);
+        } else if (vfs) {
+            rec_vfs(&h, delta, head, &vrst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -7525,6 +7931,14 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 112c1130 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d found=%d\n", vfst.cases, vfst.mismatches, vfst.compared, vfst.raised, vfst.handed_back,
            vfst.own, vfst.moved, vfst.unmapped, vfst.image_differs, vfst.hits);
+    printf("recorded 0x112da500: %d cases, %d mismatches, %d compared (from the entry %d, from a return %d; ended at a call "
+           "%d, at the ret %d), %d declined, %d raised, %d at their own addresses, %d moved, %d not mapped\n", vrst.cases,
+           vrst.mismatches, vrst.compared, vrst.from[0], vrst.cases - vrst.unmapped - vrst.from[0],
+           vrst.ends[NATIVE_VFS_END_CALL], vrst.ends[NATIVE_VFS_END_RET], vrst.declined, vrst.raised, vrst.own, vrst.moved,
+           vrst.unmapped);
+    printf("RESULT original recorded 112da500 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", vrst.cases, vrst.mismatches, vrst.compared, vrst.raised,
+           vrst.declined, vrst.own, vrst.moved, vrst.unmapped, vrst.image_differs, vrst.from[0], vrst.ends[NATIVE_VFS_END_RET]);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -7534,7 +7948,8 @@ static int run_cases(const char *path) {
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
                    sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
                    cbst.mismatches == 0 && cbst.unmapped == 0 && abst.mismatches == 0 && abst.unmapped == 0 &&
-                   stst.mismatches == 0 && stst.unmapped == 0 && vfst.mismatches == 0 && vfst.unmapped == 0
+                   stst.mismatches == 0 && stst.unmapped == 0 && vfst.mismatches == 0 && vfst.unmapped == 0 &&
+                   vrst.mismatches == 0 && vrst.unmapped == 0
                ? 0
                : 1;
 }
@@ -7592,6 +8007,7 @@ int main(int argc, char **argv) {
     static const uint8_t aabb_k[8] = {0x00u, 0x00u, 0x80u, 0x3eu, 0x00u, 0x00u, 0x00u, 0x3fu}; /* 0.25f, 0.5f at 0x1173e2c0 */
     static const uint8_t aabb_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u};                          /* at 0x117453c0 */
     steer_stats stst;
+    vfs_stats vrst;
     static const uint8_t steer_head[6] = {0x83u, 0xecu, 0x24u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x24; push esi; mov esi, ecx */
     vfs_find_stats vfst;
     static const uint8_t vfs_find_head[8] = {0x83u, 0xecu, 0x08u, 0x53u, 0x55u, 0x56u, 0x57u, 0xffu};
@@ -7600,6 +8016,7 @@ int main(int argc, char **argv) {
     static const uint8_t vfs_name_bytes[3] = {0x8bu, 0x01u, 0xc3u};
     static const uint8_t vfs_copy_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x00u, 0x89u, 0x01u};
     static const uint8_t vfs_key_eq_head[8] = {0x8bu, 0x01u, 0x3bu, 0x44u, 0x24u, 0x04u, 0x0fu, 0x94u};
+    static const uint8_t vfs_head[6] = {0x81u, 0xecu, 0x80u, 0x00u, 0x00u, 0x00u};   /* sub esp, 0x80 */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
@@ -7656,6 +8073,11 @@ int main(int argc, char **argv) {
     map_fixed(VFS_GET_ACTOR_LO, VFS_GET_NAME_HI, "0x10101a40 and 0x101028f0");
     map_fixed(VFS_COPY_LO, VFS_COPY_HI, "0x1011fe30");
     map_fixed(VFS_KEY_EQ_LO, VFS_KEY_EQ_HI, "0x101206e0");
+    map_fixed(0x10101a40u, 0x101206e0u + 6u, "0x112da500 stubs in 0x10100000-0x10120fff");
+    map_fixed(0x112a7550u, 0x112e3c60u + 6u, "0x112da500 and its 0x112a-0x112e stubs");
+    map_fixed(0x116838eau, 0x11683a32u + 6u, "0x112da500 stubs in 0x11683000");
+    map_fixed(VFS_BSS_VEC, VFS_BSS_VEC + 0x1000u, "image page 0x119e1000 (.bss)");
+    map_fixed(VFS_BSS_TLS, VFS_BSS_TLS + 0x1000u, "image page 0x12125000 (.bss)");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, FIND_LO, FIND_HI - FIND_LO);
@@ -7693,6 +8115,7 @@ int main(int argc, char **argv) {
     read_image(f, VFS_GET_NAME_LO, VFS_GET_NAME_HI - VFS_GET_NAME_LO);
     read_image(f, VFS_COPY_LO, VFS_COPY_HI - VFS_COPY_LO);
     read_image(f, VFS_KEY_EQ_LO, VFS_KEY_EQ_HI - VFS_KEY_EQ_LO);
+    read_image(f, VFS_LO, VFS_HI - VFS_LO);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
@@ -7768,6 +8191,8 @@ int main(int argc, char **argv) {
     expect_bytes(VFS_COPY_HI - 3u, ret4, 3u);
     expect_bytes(VFS_KEY_EQ_LO, vfs_key_eq_head, 8u);
     expect_bytes(VFS_KEY_EQ_HI - 3u, ret4, 3u);
+    expect_bytes(VFS_LO, vfs_head, 6u);
+    expect_bytes(0x112da8fcu, ret1, 1u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -7779,6 +8204,14 @@ int main(int argc, char **argv) {
     put_stub(NATIVE_RAYS_DISPLACE_FN, (uint32_t)(uintptr_t)&rays_displace_stub);
     put_stub(STEER_CALL_A, (uint32_t)(uintptr_t)&seg_stop);
     put_stub(STEER_CALL_G, (uint32_t)(uintptr_t)&seg_stop);
+    {
+        uint32_t vi;
+        for (vi = 0u; vi < 26u; ++vi) {
+            if (vfs_callees[vi] != ALLOC_ENTRY && vfs_callees[vi] != FREE_ENTRY) {
+                put_stub(vfs_callees[vi], (uint32_t)(uintptr_t)&seg_stop);
+            }
+        }
+    }
     FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
     memcpy(g_table_pristine, NATIVE_GP(TABLE_PAGE), 4096u);
 
@@ -7898,8 +8331,11 @@ int main(int argc, char **argv) {
         steer_case(it, &stst);
     }
     memset(&vfst, 0, sizeof vfst);
+    memset(&vrst, 0, sizeof vrst);
     for (it = 0; it < iters; ++it) {
         vfs_find_case(it, &vfst);
+        vfs_case(it, &vrst);
+    }
     }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
@@ -8025,6 +8461,10 @@ int main(int argc, char **argv) {
            "instructions reached\n", vfst.cases, vfst.mismatches, vfst.compared, vfst.hits, vfst.kinds[0], vfst.kinds[1], vfst.kinds[2],
            vfst.kinds[3], vfst.kinds[4], vfst.kinds[5], vfst.kinds[6], vfst.kinds[7], vfst.kinds[8], vfst.kinds[9], vfst.kinds[10],
            vfst.handed_back, vfst.raised, vfst.stepped, cov_count(g_cov_vfs_find, sizeof g_cov_vfs_find), VFS_FIND_NINSN);
+    printf("0x112da500: %d cases, %d mismatches, %d compared (from the entry %d, from the returns of sites 0-52 %d; ended at a "
+           "call %d, at the ret %d), %d declined, %d raised\n", vrst.cases, vrst.mismatches, vrst.compared, vrst.from[0],
+           vrst.compared - vrst.from[0], vrst.ends[NATIVE_VFS_END_CALL], vrst.ends[NATIVE_VFS_END_RET], vrst.declined,
+           vrst.raised);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;

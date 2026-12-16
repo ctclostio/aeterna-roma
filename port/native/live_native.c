@@ -33,6 +33,9 @@
  * and is the pilot of a stand-in that calls: its core runs from the entry or the return of a call to the next call, and
  * the stand-in makes that call a linked call itself (live_link_call, live_link_icall), going on at the return when the
  * callee's C function comes back there (docs/m5_hand_order.md, decision B).
+ *
+ * 0x112da500 (vfs_refresh.h) is stand-in 19 of NATIVE_N. It returns too (live_ops.NATIVE_RETURNS) and follows the
+ * same segmented model across its 53 call sites.
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -63,6 +66,7 @@
 #include "tile_feedback.h"
 #include "unit_attribute.h"
 #include "vfs_name_find.h"
+#include "vfs_refresh.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
@@ -83,10 +87,11 @@ void atomic_11464040(lift_ctx *c);
 void atomic_11456d10(lift_ctx *c);
 void atomic_10340da0(lift_ctx *c);
 void atomic_112c1130(lift_ctx *c);
+void atomic_112da500(lift_ctx *c);
 
-#define NATIVE_N 19u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+#define NATIVE_N 20u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
                        0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0,
-                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0, 0x112c1130 */
+                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0, 0x112c1130, 0x112da500 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -119,7 +124,7 @@ int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,
                                                0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u,
-                                               0x112c1130u};
+                                               0x112c1130u, 0x112da500u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] != 0u && entries[k] == entry) {
@@ -212,6 +217,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_STEER_EVERY 1024u
 #define CAP_VFS_FIND_FIRST 256u
 #define CAP_VFS_FIND_EVERY 1024u
+#define CAP_VFS_FIRST 256u
+#define CAP_VFS_EVERY 1024u
 #define CAP_PAIRS_BYTES 0x20000000ull  /* 512 MiB */
 #define CAP_STR_FIRST 256u             /* 0x100ff8f0 and 0x100f28a0: many calls, each small */
 #define CAP_STR_EVERY 4096u
@@ -353,6 +360,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 16u ? CAP_AABB_FIRST
                      : idx == 17u ? CAP_STEER_FIRST
                      : idx == 18u ? CAP_VFS_FIND_FIRST
+                     : idx == 19u ? CAP_VFS_FIRST
                      : idx == 7u || idx == 8u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
@@ -369,6 +377,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 16u ? CAP_AABB_EVERY
                      : idx == 17u ? CAP_STEER_EVERY
                      : idx == 18u ? CAP_VFS_FIND_EVERY
+                     : idx == 19u ? CAP_VFS_EVERY
                      : idx == 7u || idx == 8u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
@@ -427,6 +436,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
     h.mxcsr = _mm_getcsr();
     h.n_ptrs = k->np;
     h.n_ranges = k->n;
+    h.fs_base = c->env.fs_base;
     memcpy(h.xmm, c->xmm, sizeof h.xmm);
     memcpy(h.fx, fx, sizeof h.fx);
     p = buf;
@@ -448,7 +458,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u && idx != 18u) ||
+         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u && idx != 18u && idx != 19u) ||
           cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
          (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES) &&
          ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
@@ -2904,4 +2914,291 @@ void live_native_112c1130(lift_ctx *c) {
     (void)lift_add32(c, esp0 - 8u, 8u); /* 0x112c11fb / 0x112c1208 add esp, 8: the flags at the ret */
     c->eip = native_rd32(esp0);         /* 0x112c11fe / 0x112c120b ret 4: the stack was found mapped */
     c->r[LM_ESP] = esp0 + 8u;
+}
+
+/* ---- 0x112da500: VFS mount-table refresh (vfs_refresh.h) -------------------------------------------------
+ * Segmented stand-in across 53 call sites (same protocol as live_native_10340da0; no x87 or SSE). */
+static volatile __int64 vfs_stats[5];
+
+void live_native_vfs_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)vfs_stats[k];
+    }
+}
+
+static void cap_vfs_tls(cap_case *k, uint8_t *const *pt, uint32_t fs_base, uint32_t ecx_off) {
+    if (fs_base != 0u && fs_base <= 0xffffffffu - 0x2cu && native_mapped(pt, fs_base + 0x2cu, 4u)) {
+        uint32_t arr = native_rd32(fs_base + 0x2cu);
+        cap_range(k, pt, fs_base + 0x2cu, 4u, 0u);
+        cap_ptr(k, NATIVE_PTR_MEM, fs_base + 0x2cu);
+        if (native_mapped(pt, arr + ecx_off, 4u)) {
+            uint32_t blk = native_rd32(arr + ecx_off);
+            cap_range(k, pt, arr + ecx_off, 4u, 0u);
+            cap_ptr(k, NATIVE_PTR_MEM, arr + ecx_off);
+            if (native_mapped(pt, blk + 4u, 4u)) {
+                cap_range(k, pt, blk + 4u, 4u, 0u);
+            }
+        }
+    }
+}
+
+static void cap_112da500(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[19]) - 1u;
+    const uint32_t eip = c->eip, esp = c->r[LM_ESP], eax = c->r[LM_EAX], ebx = c->r[LM_EBX], esi = c->r[LM_ESI];
+    uint32_t S = 0u, idx = 0u, k_i;
+    cap_case k;
+    if (!cap_wanted(19u, call)) {
+        return;
+    }
+    if (eip == NATIVE_VFS_ENTRY) {
+        S = esp - 0x8cu;
+    } else {
+        for (k_i = 0u; k_i < NATIVE_VFS_N_SITES && native_vfs_resume[k_i] != eip; ++k_i) {
+        }
+        if (k_i == NATIVE_VFS_N_SITES) {
+            return;
+        }
+        idx = k_i + 1u;
+        S = esp - (uint32_t)native_vfs_s_off[k_i];
+    }
+    cap_init(&k);
+    if (S < 0x14u) {
+        k.bad = 1;
+        cap_write(c, 19u, call, &k);
+        return;
+    }
+    cap_range(&k, c->pt, S - 0x14u, 0xa4u, 0u);
+    cap_range(&k, c->pt, 0x12125644u, 4u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12032a3cu, 4u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12032a34u, 4u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12032b00u, 4u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x119e1224u, 12u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12031f14u, 1u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12032940u, 4u, NATIVE_RANGE_FIXED);
+    cap_range(&k, c->pt, 0x12032934u, 12u, NATIVE_RANGE_FIXED);
+    if (k.bad) {
+        cap_write(c, 19u, call, &k);
+        return;
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    switch (eip) {
+    case 0x112da50eu:
+        cap_range(&k, c->pt, eax + 4u, 4u, 0u);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        break;
+    case 0x112da521u:
+        cap_range(&k, c->pt, eax + 4u, 4u, 0u);
+        cap_range(&k, c->pt, ebx, 12u, 0u);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_EBX);
+        if (native_mapped(c->pt, ebx, 12u)) {
+            uint32_t cnt = native_rd32(ebx + 4u), buf = native_rd32(ebx + 8u);
+            if (buf != 0u && cnt != 0u && native_mapped(c->pt, buf, 16ull * cnt)) {
+                cap_range(&k, c->pt, buf, 16ull * cnt, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, ebx + 8u);
+            }
+        }
+        break;
+    case 0x112da54au:
+    case 0x112da581u:
+        cap_range(&k, c->pt, ebx, 12u, 0u);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_EBX);
+        if (native_mapped(c->pt, ebx, 12u)) {
+            uint32_t cnt = native_rd32(ebx + 4u), buf = native_rd32(ebx + 8u), old = native_rd32(S + 0x24u);
+            if (buf != 0u && cnt != 0u && native_mapped(c->pt, buf, 16ull * cnt)) {
+                cap_range(&k, c->pt, buf, 16ull * cnt, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, ebx + 8u);
+            }
+            if (old != 0u && cnt != 0u && native_mapped(c->pt, old, 16ull * cnt)) {
+                cap_range(&k, c->pt, old, 16ull * cnt, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, S + 0x24u);
+            }
+        }
+        if (eip == 0x112da581u) {
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EDI);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+        }
+        break;
+    case 0x112da5d2u:
+        if (native_mapped(c->pt, eax, 4u)) {
+            uint32_t p = native_rd32(eax);
+            cap_range(&k, c->pt, eax, 4u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+            if (native_mapped(c->pt, p, 4u)) {
+                cap_range(&k, c->pt, p, 4u, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, eax);
+                cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(0x12125644u) * 4u);
+            }
+        }
+        break;
+    case 0x112da623u:
+        cap_range(&k, c->pt, esi + 0x14u, 4u, 0u);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+        if (native_mapped(c->pt, esi + 0x14u, 4u)) {
+            uint32_t a = native_rd32(esi + 0x14u);
+            cap_ptr(&k, NATIVE_PTR_MEM, esi + 0x14u);
+            if (native_mapped(c->pt, a + 4u, 4u)) {
+                uint32_t b = native_rd32(a + 4u);
+                cap_range(&k, c->pt, a + 4u, 4u, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, a + 4u);
+                if (native_mapped(c->pt, b, 4u)) {
+                    uint32_t d = native_rd32(b);
+                    cap_range(&k, c->pt, b, 4u, 0u);
+                    cap_ptr(&k, NATIVE_PTR_MEM, b);
+                    cap_range(&k, c->pt, d + 0x10u, 4u, 0u);
+                    cap_ptr(&k, NATIVE_PTR_MEM, d + 0x10u);
+                }
+            }
+        }
+        break;
+    case 0x112da672u:
+    case 0x112da6a2u:
+    case 0x112da6bfu:
+    case 0x112da6fdu:
+    case 0x112da71au:
+    case 0x112da8d8u:
+        cap_range(&k, c->pt, esi, 12u, 0u);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+        if (native_mapped(c->pt, esi, 8u)) {
+            uint32_t arr = native_rd32(esi), cap = native_rd32(esi + 4u);
+            if (cap != 0u && cap <= 0x100000u && native_mapped(c->pt, arr, 8ull * cap)) {
+                cap_range(&k, c->pt, arr, 8ull * cap, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, esi);
+            }
+        }
+        cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(S + 0x1cu));
+        break;
+    case 0x112da74cu:
+    case 0x112da947u:
+    case 0x112da76au:
+    case 0x112da77du:
+    case 0x112da7b2u:
+    case 0x112da9a2u:
+    case 0x112da7f7u:
+    case 0x112da80fu:
+    case 0x112da816u:
+    case 0x112da8b2u:
+    case 0x112da935u:
+    case 0x112da990u:
+    case 0x112da9e4u: {
+        uint32_t s18 = native_rd32(S + 0x18u), s24 = native_rd32(S + 0x24u);
+        cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(S + 0x1cu));
+        if (native_mapped(c->pt, s18, 4u)) {
+            uint32_t p18 = native_rd32(s18);
+            cap_range(&k, c->pt, s18, 4u, 0u);
+            cap_ptr(&k, NATIVE_PTR_MEM, S + 0x18u);
+            if (native_mapped(c->pt, p18, 0x20u)) {
+                cap_range(&k, c->pt, p18, 0x20u, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, s18);
+            }
+        }
+        if (native_mapped(c->pt, s24, 4u)) {
+            uint32_t obj = native_rd32(s24);
+            cap_range(&k, c->pt, s24, 4u, 0u);
+            cap_ptr(&k, NATIVE_PTR_MEM, S + 0x24u);
+            if (native_mapped(c->pt, obj, 0x18u)) {
+                uint32_t vt = native_rd32(obj);
+                cap_range(&k, c->pt, obj, 0x18u, 0u);
+                cap_ptr(&k, NATIVE_PTR_MEM, s24);
+                if (native_mapped(c->pt, vt + 4u, 0x10u)) {
+                    cap_range(&k, c->pt, vt + 4u, 4u, NATIVE_RANGE_VCALL);
+                    cap_range(&k, c->pt, vt + 0xcu, 4u, NATIVE_RANGE_VCALL);
+                    cap_range(&k, c->pt, vt + 0x10u, 4u, NATIVE_RANGE_VCALL);
+                    cap_ptr(&k, NATIVE_PTR_MEM, obj);
+                }
+            }
+        }
+        if (eip == 0x112da7f7u || eip == 0x112da80fu) {
+            if (native_mapped(c->pt, esi, 0x18u)) {
+                uint32_t vt = native_rd32(esi);
+                cap_range(&k, c->pt, esi, 0x18u, 0u);
+                cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+                if (native_mapped(c->pt, vt + 0xcu, 8u)) {
+                    cap_range(&k, c->pt, vt + 0xcu, 4u, NATIVE_RANGE_VCALL);
+                    cap_range(&k, c->pt, vt + 0x10u, 4u, NATIVE_RANGE_VCALL);
+                    cap_ptr(&k, NATIVE_PTR_MEM, esi);
+                }
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    (void)idx;
+    cap_write(c, 19u, call, &k);
+}
+
+static void native_vfs_flags(lift_ctx *c, const native_vfs_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_VFS_FL_KEEP:
+        break;
+    case NATIVE_VFS_FL_LOGIC8:
+        (void)lift_logic8(c, o->fl_a);
+        break;
+    case NATIVE_VFS_FL_LOGIC32:
+        (void)lift_logic32(c, o->fl_a);
+        break;
+    case NATIVE_VFS_FL_SUB8:
+        (void)lift_sub8(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_VFS_FL_SUB32:
+        (void)lift_sub32(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_VFS_FL_ADD32:
+        (void)lift_add32(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_VFS_FL_SHL32:
+        (void)lift_shl32(c, o->fl_a, o->fl_b);
+        break;
+    default: /* NATIVE_VFS_FL_INC32 */
+        (void)lift_inc32(c, o->fl_a);
+        break;
+    }
+}
+
+void live_native_112da500(lift_ctx *c) {
+    static volatile uint32_t sites[NATIVE_VFS_N_SITES];
+    static volatile uint64_t isites[NATIVE_VFS_N_SITES];
+    native_vfs_out o;
+    if (!native_vfs_start(c->eip) || !native_on_k(19u)) {
+        if (cap_file != INVALID_HANDLE_VALUE && native_vfs_start(c->eip)) {
+            cap_112da500(c);
+        }
+        atomic_112da500(c);
+        return;
+    }
+    for (;;) {
+        if (cap_file != INVALID_HANDLE_VALUE) {
+            cap_112da500(c);
+        }
+        if (!native_vfs_run(c->pt, c->env.fs_base, c->eip, c->r, &o)) {
+            native_count(39u);
+            atomic_112da500(c);
+            return;
+        }
+        native_count(38u);
+        memcpy(c->r, o.r, sizeof o.r);
+        native_vfs_flags(c, &o);
+        c->eip = o.eip;
+        if (o.end == NATIVE_VFS_END_RET) {
+            _InterlockedIncrement64(&vfs_stats[0]);
+            return;
+        }
+        if (o.end == NATIVE_VFS_END_HAND) {
+            _InterlockedIncrement64(&vfs_stats[4]);
+            atomic_112da500(c);
+            return;
+        }
+        if (!(o.direct ? live_link_call(c, &sites[o.site], o.eip) : live_link_icall(c, &isites[o.site]))) {
+            _InterlockedIncrement64(&vfs_stats[2]);
+            return; /* the dispatch loop makes the call */
+        }
+        if (c->eip != native_vfs_resume[o.site]) {
+            _InterlockedIncrement64(&vfs_stats[3]);
+            return; /* the dispatch loop goes on at c->eip */
+        }
+        _InterlockedIncrement64(&vfs_stats[1]);
+    }
 }

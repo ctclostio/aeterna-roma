@@ -109,7 +109,8 @@ CORES = {0x1156A650: "port/native/dxt1_strip.h", 0x1018CE70: "port/native/grid_c
          0x11450EA0: "port/native/matrix_inverses.h", 0x113E1550: "port/native/ray_vertices.h",
          0x1033FD90: "port/native/spatial_insert.h", 0x11464310: "port/native/resource_binds.h",
          0x11464040: "port/native/cbuffer_binds.h", 0x11456D10: "port/native/frustum_aabb.h",
-         0x10340DA0: "port/native/steer_blend.h", 0x112C1130: "port/native/vfs_name_find.h"}
+         0x10340DA0: "port/native/steer_blend.h", 0x112C1130: "port/native/vfs_name_find.h",
+         0x112DA500: "port/native/vfs_refresh.h"}
 COMMON = ("port/native/live_native.c", "port/native/native_guest.h")
 HARNESS = ("port/native/native_cases.h", "port/native/test_native32.c", "port/native/test_native64.c")
 
@@ -123,7 +124,7 @@ CAPTURE_ITEM = re.compile(r"([0-9a-f]{8}) (\d+) calls, (\d+) recorded, (\d+) not
 INDEX = {0x1156A650: 0, 0x1018CE70: 1, 0x1156D710: 2, 0x11357E10: 3, 0x11448AA0: 4, 0x1038A6A0: 5,
          0x103C0230: 6, 0x100FF8F0: 7, 0x100F28A0: 8, 0x10D99350: 9, 0x10D9A080: 10,
          0x11450EA0: 11, 0x113E1550: 12, 0x1033FD90: 13, 0x11464310: 14, 0x11464040: 15,
-         0x11456D10: 16, 0x10340DA0: 17, 0x112C1130: 18}  # the stand-ins' order in live.exe's report lines
+         0x11456D10: 16, 0x10340DA0: 17, 0x112C1130: 18, 0x112DA500: 19}  # the stand-ins' order in live.exe's report lines
 # Counts of a recorded-calls run that depend on where the 32-bit process has free memory (its build and layout),
 # not on the calls: how many went to their own addresses and how many were moved.
 PLACEMENT = ("own", "moved")
