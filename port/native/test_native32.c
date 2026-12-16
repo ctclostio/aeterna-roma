@@ -45,11 +45,13 @@
 #include "spatial_insert.h"
 #include "resource_binds.h"
 #include "steer_blend.h"
+#include "string_alloc.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "wstring_alloc.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -6667,6 +6669,417 @@ static void rec_steer(const native_case_head *h, const char *head, steer_stats *
                   (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && ((tw >> ((top + 7u) & 7u)) & 1u) == 0u, head, st);
 }
 
+/* ==== 0x100ef2c0 (string_alloc.h) and 0x100ef330 (wstring_alloc.h) =======================================
+ * Segment-by-segment differential checks against the original bytes (ALLOC_ENTRY = seg_stop for entry
+ * segments, [S+0x18] = seg_stop for resume segments), plus whole-call single-stepping (ALLOC_ENTRY = h_alloc)
+ * to verify full instruction coverage (45/45 and 48/48). */
+#define STR8_LO NATIVE_STR8_ENTRY
+#define STR8_HI 0x100ef32fu
+#define STR8_NINSN 45u
+#define WSTR_LO NATIVE_WSTR_ENTRY
+#define WSTR_HI 0x100ef3acu
+#define WSTR_NINSN 48u
+#define STR_TERM_PAGE 0x11af4000u
+#define STR_STK 0x100u
+
+static uint8_t g_cov_str8[STR8_HI - STR8_LO];
+static uint8_t g_cov_wstr[WSTR_HI - WSTR_LO];
+
+typedef struct str_alloc_stats {
+    int cases, mismatches, compared, declined, raised, from[2], ends[4], stepped, paths[6];
+    int own, moved, unmapped, image_differs;
+} str_alloc_stats;
+
+static uint32_t inc_flags(uint32_t a, uint32_t cf) {
+    uint32_t r = a + 1u;
+    return (cf ? 1u : 0u) | parity_flag(r) | ((r & 15u) == 0u ? 0x10u : 0u) | (r == 0u ? 0x40u : 0u) |
+           ((r >> 24) & 0x80u) | (r == 0x80000000u ? 0x800u : 0u);
+}
+
+static uint32_t str8_eflags(const native_str8_out *o, uint32_t fl_in) {
+    switch (o->fl_kind) {
+    case NATIVE_STR8_FL_KEEP: return fl_in & FLAGS_MASK;
+    case NATIVE_STR8_FL_LOGIC32: return logic_flags(o->fl_a);
+    case NATIVE_STR8_FL_ADD32: return add_flags(o->fl_a, o->fl_b);
+    default: return sub_flags(o->fl_a, o->fl_b);
+    }
+}
+
+static uint32_t wstr_eflags(const native_wstr_out *o, uint32_t fl_in) {
+    switch (o->fl_kind) {
+    case NATIVE_WSTR_FL_KEEP: return fl_in & FLAGS_MASK;
+    case NATIVE_WSTR_FL_LOGIC32: return logic_flags(o->fl_a);
+    case NATIVE_WSTR_FL_ADD32: return add_flags(o->fl_a, o->fl_b);
+    case NATIVE_WSTR_FL_INC32: return inc_flags(o->fl_a, o->fl_b);
+    default: return sub_flags(o->fl_a, o->fl_b);
+    }
+}
+
+static __declspec(noinline) int run_native_str8(uint32_t eip, const uint32_t r[8], native_str8_out *o) {
+    int st = -1;
+    __try {
+        st = native_str8_run(NULL, eip, r, o);
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+    }
+    return st;
+}
+
+static __declspec(noinline) int run_native_wstr(uint32_t eip, const uint32_t r[8], native_wstr_out *o) {
+    int st = -1;
+    __try {
+        st = native_wstr_run(NULL, eip, r, o);
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+    }
+    return st;
+}
+
+static uint8_t g_str_stk[3][STR_STK + STK_HI], g_str_term[3][0x1000];
+static uint32_t g_str_esp0;
+
+static void str_mem(int what) {
+    uint8_t *stk = NATIVE_GP(g_str_esp0 - STR_STK), *term = NATIVE_GP(STR_TERM_PAGE);
+    if (what == 0) {
+        memcpy(g_snap, g_arena, g_ar_used);
+        memcpy(g_str_stk[0], stk, sizeof g_str_stk[0]);
+        memcpy(g_str_term[0], term, sizeof g_str_term[0]);
+    } else if (what == 1) {
+        memcpy(g_res, g_arena, g_ar_used);
+        memcpy(g_str_stk[1], stk, sizeof g_str_stk[1]);
+        memcpy(g_str_term[1], term, sizeof g_str_term[1]);
+    } else {
+        memcpy(g_arena, g_snap, g_ar_used);
+        memcpy(stk, g_str_stk[0], sizeof g_str_stk[0]);
+        memcpy(term, g_str_term[0], sizeof g_str_term[0]);
+    }
+}
+
+static int str_mem_cmp(const char *what, uint32_t final_esp) {
+    const uint32_t lo = g_str_esp0 - STR_STK;
+    uint8_t *stk = NATIVE_GP(lo);
+    uint32_t a;
+    int bad = 0;
+    bad |= cmp_bytes(what, g_ar, g_res, g_arena, g_ar_used);
+    memcpy(g_str_stk[2], stk, sizeof g_str_stk[2]);
+    for (a = final_esp - 4u; a < final_esp; ++a) {
+        if (a >= lo && a < lo + sizeof g_str_stk[2]) {
+            g_str_stk[2][a - lo] = g_str_stk[1][a - lo];
+        }
+    }
+    bad |= cmp_bytes(what, lo, g_str_stk[1], g_str_stk[2], sizeof g_str_stk[2]);
+    bad |= cmp_bytes(what, STR_TERM_PAGE, g_str_term[1], NATIVE_GP(STR_TERM_PAGE), sizeof g_str_term[0]);
+    return bad;
+}
+
+static void str8_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, int rec, const char *head, str_alloc_stats *st) {
+    native_str8_out o;
+    cpu_state so, sn;
+    uint32_t i, want;
+    int ok, nat, bad = 0;
+    ++st->from[eip != NATIVE_STR8_ENTRY];
+    if (eip == NATIVE_STR8_ENTRY) {
+        put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&seg_stop);
+        FlushInstructionCache(GetCurrentProcess(), NATIVE_GP(ALLOC_ENTRY), 6u);
+    }
+    ok = run_seg(eip, r, fl);
+    save_state(&so);
+    if (eip == NATIVE_STR8_ENTRY) {
+        put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
+        FlushInstructionCache(GetCurrentProcess(), NATIVE_GP(ALLOC_ENTRY), 6u);
+    }
+    if (rec) {
+        runs_copy(1);
+        runs_copy(2);
+    } else {
+        str_mem(1);
+        str_mem(2);
+    }
+    memset(&o, 0, sizeof o);
+    nat = run_native_str8(eip, r, &o);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x\n", (unsigned long)g_exc_code, g_exc_eip);
+        ++st->raised;
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        rep("  the core declined a start it must run\n");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (addr 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        ++st->ends[o.end <= 3u ? o.end : 0u];
+        for (i = 0u; i < 6u; ++i) st->paths[i] += (o.path >> i) & 1u;
+        memcpy(sn.r, o.r, sizeof sn.r);
+        sn.fl = str8_eflags(&o, fl);
+        if (o.end == NATIVE_STR8_END_CALL) {
+            bad |= cmp_u32("the call target", NATIVE_STR8_ALLOC, o.eip);
+            bad |= cmp_u32("the return address pushed", NATIVE_STR8_RESUME, native_rd32(o.r[4]));
+        } else if (o.end == NATIVE_STR8_END_RET) {
+            want = (uint32_t)(uintptr_t)&seg_stop;
+            bad |= cmp_u32("EIP (the return address)", want, o.eip);
+        } else {
+            rep("  the core handed back at 0x%08x\n", o.eip);
+            bad = 1;
+        }
+        for (i = 0u; i < 8u; ++i) {
+            static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+            bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+        }
+        bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+        if (rec) {
+            bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+        } else {
+            bad |= str_mem_cmp("memory", so.r[4]);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void wstr_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, int rec, const char *head, str_alloc_stats *st) {
+    native_wstr_out o;
+    cpu_state so, sn;
+    uint32_t i, want;
+    int ok, nat, bad = 0;
+    ++st->from[eip != NATIVE_WSTR_ENTRY];
+    if (eip == NATIVE_WSTR_ENTRY) {
+        put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&seg_stop);
+        FlushInstructionCache(GetCurrentProcess(), NATIVE_GP(ALLOC_ENTRY), 6u);
+    }
+    ok = run_seg(eip, r, fl);
+    save_state(&so);
+    if (eip == NATIVE_WSTR_ENTRY) {
+        put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
+        FlushInstructionCache(GetCurrentProcess(), NATIVE_GP(ALLOC_ENTRY), 6u);
+    }
+    if (rec) {
+        runs_copy(1);
+        runs_copy(2);
+    } else {
+        str_mem(1);
+        str_mem(2);
+    }
+    memset(&o, 0, sizeof o);
+    nat = run_native_wstr(eip, r, &o);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x\n", (unsigned long)g_exc_code, g_exc_eip);
+        ++st->raised;
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->declined;
+        rep("  the core declined a start it must run\n");
+        bad = 1;
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (addr 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        ++st->ends[o.end <= 3u ? o.end : 0u];
+        for (i = 0u; i < 6u; ++i) st->paths[i] += (o.path >> i) & 1u;
+        memcpy(sn.r, o.r, sizeof sn.r);
+        sn.fl = wstr_eflags(&o, fl);
+        if (o.end == NATIVE_WSTR_END_CALL) {
+            bad |= cmp_u32("the call target", NATIVE_WSTR_ALLOC, o.eip);
+            bad |= cmp_u32("the return address pushed", NATIVE_WSTR_RESUME, native_rd32(o.r[4]));
+        } else if (o.end == NATIVE_WSTR_END_RET) {
+            want = (uint32_t)(uintptr_t)&seg_stop;
+            bad |= cmp_u32("EIP (the return address)", want, o.eip);
+        } else {
+            rep("  the core handed back at 0x%08x\n", o.eip);
+            bad = 1;
+        }
+        for (i = 0u; i < 8u; ++i) {
+            static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+            bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+        }
+        bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+        if (rec) {
+            bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+        } else {
+            bad |= str_mem_cmp("memory", so.r[4]);
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void str8_case(int it, str_alloc_stats *st) {
+    uint32_t r[8], fl, eip, esp0, S, obj, buf, src, cap, len, begin, end, i, kind = rn(8);
+    char head[256];
+    ++st->cases;
+    eip = (kind < 3u) ? NATIVE_STR8_ENTRY : NATIVE_STR8_RESUME;
+    ar_reset();
+    esp0 = (g_stack_top - 0x400u - 4u * rn(64)) & ~3u;
+    S = eip == NATIVE_STR8_ENTRY ? esp0 - 0x18u : esp0;
+    stack_pattern();
+    memcpy(NATIVE_GP(esp0 - STR_STK), g_stk_pat, sizeof g_stk_pat < STR_STK + STK_HI ? sizeof g_stk_pat : STR_STK + STK_HI);
+    cap = kind == 0u ? 0u : rn(80) + 1u;
+    len = kind == 4u ? 0u : rn(80);
+    if (kind == 7u && eip == NATIVE_STR8_RESUME) {
+        if (cap < 12u) cap = 12u;
+        if (len < 12u) len = 12u;
+    }
+    src = ar_take(len + 16u);
+    for (i = 0u; i < len + 16u; ++i) NATIVE_GP(src)[i] = (uint8_t)rnd();
+    buf = ar_take(cap + 96u);
+    if (kind == 6u && len > 0u) { /* src and dst overlap */
+        uint32_t off = rn(len < 16u ? len : 16u);
+        buf = src + off;
+        if (cap + 16u > len + 16u - off) cap = len > off ? len - off : 0u;
+    }
+    if (kind == 7u && eip == NATIVE_STR8_RESUME) {
+        buf = (buf + 15u) & ~3u;
+        obj = buf; /* obj aliases dst buffer: copy loop overwrites [obj] and [obj+8] */
+        native_wr32(src, rn(40) + 1u); /* keep reloaded [esi] inside buf */
+        native_wr32(src + 8u, buf + rn(8)); /* keep reloaded [esi+8] inside buf */
+    } else {
+        obj = ar_take(12u);
+    }
+    native_wr32(obj, cap);
+    native_wr32(obj + 4u, rnd());
+    native_wr32(obj + 8u, rnd());
+    begin = src;
+    end = kind == 5u ? begin - (1u + rn(16)) : begin + len;
+    native_wr32(S + 0x18u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + 0x1cu, begin);
+    native_wr32(S + 0x20u, end);
+    NATIVE_GP(NATIVE_STR8_TERM)[0] = (uint8_t)rnd();
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = esp0;
+    if (eip == NATIVE_STR8_ENTRY) {
+        r[1] = obj;
+    } else {
+        r[6] = obj;
+        r[0] = (kind == 7u) ? (buf - 8u + rn(4)) : (buf + rn(4)); /* raw ptr with arbitrary low 2 bits */
+    }
+    fl = rnd() & FLAGS_MASK;
+    fp_case_setup(0x027fu, 0u);
+    g_fx_mode = 0u;
+    g_str_esp0 = esp0;
+    str_mem(0);
+    sprintf(head, "0x100ef2c0 iteration %d: kind %u, eip 0x%08x, cap %u, len %u, obj 0x%08x, buf 0x%08x", it, kind, eip, cap, len, obj, buf);
+    str8_compare(eip, r, fl, 0, head, st);
+    if (it % 64 == 0) {
+        uint32_t args[2] = {begin, end};
+        str_mem(2);
+        heap_reset();
+        stack_prep(esp0, args, 2u);
+        memcpy(g_in, r, sizeof g_in);
+        g_in[1] = obj;
+        g_esp0 = esp0;
+        g_target = NATIVE_STR8_ENTRY;
+        g_in_fl = 0x202u | (fl & FLAGS_MASK);
+        run_orig_stepped(STR8_LO, STR8_HI, g_cov_str8);
+        ++st->stepped;
+        str_mem(2);
+    }
+}
+
+static void wstr_case(int it, str_alloc_stats *st) {
+    uint32_t r[8], fl, eip, esp0, S, obj, buf, src, cap, nbytes, begin, end, i, kind = rn(8);
+    char head[256];
+    ++st->cases;
+    eip = (kind < 3u) ? NATIVE_WSTR_ENTRY : NATIVE_WSTR_RESUME;
+    ar_reset();
+    esp0 = (g_stack_top - 0x400u - 4u * rn(64)) & ~3u;
+    S = eip == NATIVE_WSTR_ENTRY ? esp0 - 0x18u : esp0;
+    stack_pattern();
+    memcpy(NATIVE_GP(esp0 - STR_STK), g_stk_pat, sizeof g_stk_pat < STR_STK + STK_HI ? sizeof g_stk_pat : STR_STK + STK_HI);
+    cap = kind == 0u ? 0u : rn(60) + 1u;
+    nbytes = kind == 4u ? 0u : rn(120); /* includes odd byte deltas! */
+    if (kind == 7u && eip == NATIVE_WSTR_RESUME) {
+        if (cap < 6u) cap = 6u;
+        if (nbytes < 12u) nbytes = 12u;
+    }
+    src = ar_take(nbytes + 16u);
+    for (i = 0u; i < nbytes + 16u; ++i) NATIVE_GP(src)[i] = (uint8_t)rnd();
+    buf = ar_take(cap * 2u + 160u);
+    if (kind == 6u && nbytes > 2u) { /* src and dst overlap */
+        uint32_t off = rn(nbytes < 16u ? nbytes : 16u);
+        buf = src + off;
+        if (cap * 2u + 16u > nbytes + 16u - off) cap = (nbytes > off ? (nbytes - off) / 2u : 0u);
+    }
+    if (kind == 7u && eip == NATIVE_WSTR_RESUME) {
+        buf = (buf + 15u) & ~3u;
+        obj = buf; /* obj aliases dst buffer: copy loop overwrites [obj] and [obj+8] */
+        native_wr32(src, rn(30) + 1u);
+        native_wr32(src + 8u, buf + rn(8));
+    } else {
+        obj = ar_take(12u);
+    }
+    native_wr32(obj, cap);
+    native_wr32(obj + 4u, rnd());
+    native_wr32(obj + 8u, rnd());
+    begin = src;
+    end = kind == 5u ? begin - (1u + rn(16)) : begin + nbytes;
+    native_wr32(S + 0x18u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + 0x1cu, begin);
+    native_wr32(S + 0x20u, end);
+    native_wr32(NATIVE_WSTR_TERM, (uint16_t)rnd());
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = esp0;
+    if (eip == NATIVE_WSTR_ENTRY) {
+        r[1] = obj;
+    } else {
+        r[7] = obj;
+        r[0] = (kind == 7u) ? (buf - 8u + rn(4)) : (buf + rn(4));
+    }
+    fl = rnd() & FLAGS_MASK;
+    fp_case_setup(0x027fu, 0u);
+    g_fx_mode = 0u;
+    g_str_esp0 = esp0;
+    str_mem(0);
+    sprintf(head, "0x100ef330 iteration %d: kind %u, eip 0x%08x, cap %u, nbytes %u, obj 0x%08x, buf 0x%08x", it, kind, eip, cap, nbytes, obj, buf);
+    wstr_compare(eip, r, fl, 0, head, st);
+    if (it % 64 == 0) {
+        uint32_t args[2] = {begin, end};
+        str_mem(2);
+        heap_reset();
+        stack_prep(esp0, args, 2u);
+        memcpy(g_in, r, sizeof g_in);
+        g_in[1] = obj;
+        g_esp0 = esp0;
+        g_target = NATIVE_WSTR_ENTRY;
+        g_in_fl = 0x202u | (fl & FLAGS_MASK);
+        run_orig_stepped(WSTR_LO, WSTR_HI, g_cov_wstr);
+        ++st->stepped;
+        str_mem(2);
+    }
+}
+
+static void rec_str8(const native_case_head *h, const char *head, str_alloc_stats *st) {
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u};
+    uint32_t r[8], i, fl = 0u;
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(h->entry == NATIVE_STR8_ENTRY ? g_esp0 : g_esp0 + 0x18u, (uint32_t)(uintptr_t)&seg_stop);
+    runs_copy(0);
+    str8_compare(h->entry, r, fl, 1, head, st);
+}
+
+static void rec_wstr(const native_case_head *h, const char *head, str_alloc_stats *st) {
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u};
+    uint32_t r[8], i, fl = 0u;
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(h->entry == NATIVE_WSTR_ENTRY ? g_esp0 : g_esp0 + 0x18u, (uint32_t)(uintptr_t)&seg_stop);
+    runs_copy(0);
+    wstr_compare(h->entry, r, fl, 1, head, st);
+}
+
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
@@ -6685,6 +7098,7 @@ static int run_cases(const char *path) {
     binds_stats rbst, cbst;
     aabb_stats abst;
     steer_stats stst;
+    str_alloc_stats s8st, wsst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -6711,6 +7125,8 @@ static int run_cases(const char *path) {
     memset(&cbst, 0, sizeof cbst);
     memset(&abst, 0, sizeof abst);
     memset(&stst, 0, sizeof stst);
+    memset(&s8st, 0, sizeof s8st);
+    memset(&wsst, 0, sizeof wsst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -6720,7 +7136,7 @@ static int run_cases(const char *path) {
         uint32_t i, delta;
         int found, image_ok = 1;
         rec_stats *s, tiles_dummy;
-        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer;
+        int tiles, blend, frus, pairs, bilin, fnd, eqs, attr, dbf, minv, rays, sins, rb, cb, aabbs, steer, str8, wstr;
         binds_stats *bs;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
@@ -6753,14 +7169,16 @@ static int run_cases(const char *path) {
         bs = rb ? &rbst : cb ? &cbst : NULL;
         aabbs = h.entry == AABB_LO;
         steer = steer_start_index(h.entry) >= 0;
+        str8 = h.entry == NATIVE_STR8_ENTRY || h.entry == NATIVE_STR8_RESUME;
+        wstr = h.entry == NATIVE_WSTR_ENTRY || h.entry == NATIVE_WSTR_RESUME;
         if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles && !blend && !frus && !pairs && !bilin && !fnd && !eqs && !attr &&
-            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer) {
+            !dbf && !minv && !rays && !sins && bs == NULL && !aabbs && !steer && !str8 && !wstr) {
             ++other;
             continue;
         }
         memset(&tiles_dummy, 0, sizeof tiles_dummy);
         s = tiles || blend || frus || pairs || bilin || fnd || eqs || attr || dbf || minv || rays || sins || bs != NULL || aabbs ||
-                    steer
+                    steer || str8 || wstr
                 ? &tiles_dummy
                 : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
@@ -6779,6 +7197,8 @@ static int run_cases(const char *path) {
         if (bs != NULL) ++bs->cases;
         abst.cases += aabbs;
         stst.cases += steer;
+        s8st.cases += str8;
+        wsst.cases += wstr;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -6810,6 +7230,8 @@ static int run_cases(const char *path) {
             if (bs != NULL) ++bs->unmapped;
             abst.unmapped += aabbs;
             stst.unmapped += steer;
+            s8st.unmapped += str8;
+            wsst.unmapped += wstr;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -6862,6 +7284,12 @@ static int run_cases(const char *path) {
         if (steer) {
             if (delta == 0u) ++stst.own; else ++stst.moved;
         }
+        if (str8) {
+            if (delta == 0u) ++s8st.own; else ++s8st.moved;
+        }
+        if (wstr) {
+            if (delta == 0u) ++wsst.own; else ++wsst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -6877,7 +7305,8 @@ static int run_cases(const char *path) {
             } else if (rg[i]->flags & NATIVE_RANGE_FIXED) { /* .data variables, at their own addresses in this process's pages */
                 const uint64_t a = rg[i]->addr, e = a + rg[i]->len;
                 if ((a >= PAIRS_GLOBALS && e <= PAIRS_GLOBALS + 0x2000u) || (a >= PAIRS_T_LO && e <= PAIRS_T_HI) ||
-                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u) || (a >= FORCE_PAGE && e <= FORCE_PAGE + 0x1000u)) {
+                    (a >= RAYS_GLOBALS && e <= RAYS_GLOBALS + 0x1000u) || (a >= FORCE_PAGE && e <= FORCE_PAGE + 0x1000u) ||
+                    (a >= STR_TERM_PAGE && e <= STR_TERM_PAGE + 0x1000u)) {
                     memcpy(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len);
                 } else {
                     image_ok = 0;
@@ -6949,6 +7378,10 @@ static int run_cases(const char *path) {
             abst.mismatches += aabbs;
             stst.image_differs += steer;
             stst.mismatches += steer;
+            s8st.image_differs += str8;
+            s8st.mismatches += str8;
+            wsst.image_differs += wstr;
+            wsst.mismatches += wstr;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
         } else if (tiles) {
@@ -6981,6 +7414,10 @@ static int run_cases(const char *path) {
             rec_aabb(&h, head, &abst);
         } else if (steer) {
             rec_steer(&h, head, &stst);
+        } else if (str8) {
+            rec_str8(&h, head, &s8st);
+        } else if (wstr) {
+            rec_wstr(&h, head, &wsst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -7116,6 +7553,18 @@ static int run_cases(const char *path) {
     printf("RESULT original recorded 10340da0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
            "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", stst.cases, stst.mismatches, stst.compared, stst.raised,
            stst.declined, stst.own, stst.moved, stst.unmapped, stst.image_differs, stst.from[0], stst.ends[NATIVE_STEER_END_RET]);
+    printf("recorded 0x100ef2c0: %d cases, %d mismatches, %d compared (from entry %d, from resume %d), %d declined, %d raised, "
+           "%d own, %d moved, %d not mapped\n", s8st.cases, s8st.mismatches, s8st.compared, s8st.from[0], s8st.from[1],
+           s8st.declined, s8st.raised, s8st.own, s8st.moved, s8st.unmapped);
+    printf("RESULT original recorded 100ef2c0 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d\n", s8st.cases, s8st.mismatches, s8st.compared, s8st.raised, s8st.declined,
+           s8st.own, s8st.moved, s8st.unmapped, s8st.image_differs);
+    printf("recorded 0x100ef330: %d cases, %d mismatches, %d compared (from entry %d, from resume %d), %d declined, %d raised, "
+           "%d own, %d moved, %d not mapped\n", wsst.cases, wsst.mismatches, wsst.compared, wsst.from[0], wsst.from[1],
+           wsst.declined, wsst.raised, wsst.own, wsst.moved, wsst.unmapped);
+    printf("RESULT original recorded 100ef330 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
+           "unmapped=%d image_differs=%d\n", wsst.cases, wsst.mismatches, wsst.compared, wsst.raised, wsst.declined,
+           wsst.own, wsst.moved, wsst.unmapped, wsst.image_differs);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
     return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
            tst.mismatches == 0 && tst.unmapped == 0 && bst.mismatches == 0 && bst.unmapped == 0 && fst.mismatches == 0 &&
@@ -7125,7 +7574,8 @@ static int run_cases(const char *path) {
                    mst.mismatches == 0 && mst.unmapped == 0 && ryst.mismatches == 0 && ryst.unmapped == 0 &&
                    sst.mismatches == 0 && sst.unmapped == 0 && rbst.mismatches == 0 && rbst.unmapped == 0 &&
                    cbst.mismatches == 0 && cbst.unmapped == 0 && abst.mismatches == 0 && abst.unmapped == 0 &&
-                   stst.mismatches == 0 && stst.unmapped == 0
+                   stst.mismatches == 0 && stst.unmapped == 0 && s8st.mismatches == 0 && s8st.unmapped == 0 &&
+                   wsst.mismatches == 0 && wsst.unmapped == 0
                ? 0
                : 1;
 }
@@ -7183,6 +7633,9 @@ int main(int argc, char **argv) {
     static const uint8_t aabb_k[8] = {0x00u, 0x00u, 0x80u, 0x3eu, 0x00u, 0x00u, 0x00u, 0x3fu}; /* 0.25f, 0.5f at 0x1173e2c0 */
     static const uint8_t aabb_sign[4] = {0x00u, 0x00u, 0x00u, 0x80u};                          /* at 0x117453c0 */
     steer_stats stst;
+    str_alloc_stats s8st, wsst;
+    static const uint8_t str8_head[6] = {0x56u, 0x8bu, 0xf1u, 0x8bu, 0x06u, 0x89u}; /* push esi; mov esi, ecx; mov eax, [esi]; mov ... */
+    static const uint8_t wstr_head[6] = {0x57u, 0x8bu, 0xf9u, 0x8bu, 0x07u, 0x89u}; /* push edi; mov edi, ecx; mov eax, [edi]; mov ... */
     static const uint8_t steer_head[6] = {0x83u, 0xecu, 0x24u, 0x56u, 0x8bu, 0xf1u}; /* sub esp, 0x24; push esi; mov esi, ecx */
     static const uint8_t eq_head[8] = {0x8bu, 0x44u, 0x24u, 0x04u, 0x8bu, 0x54u, 0x24u, 0x08u}; /* mov eax, [esp+4]; mov edx, [esp+8] */
     static const uint8_t find_head[7] = {0x83u, 0xecu, 0x08u, 0x8bu, 0x44u, 0x24u, 0x0cu}; /* sub esp, 8; mov eax, [esp+0xc] */
@@ -7216,7 +7669,8 @@ int main(int argc, char **argv) {
     }
     map_fixed(DXT_ENTRY, TILES_HI, "0x1156a650 and 0x1156d710");
     map_fixed(CELLS_ENTRY, CELLS_END, "0x1018ce70");
-    map_fixed(PUSH_LO, PUSH_HI, "0x100eaf40");
+    map_fixed(PUSH_LO, WSTR_HI, "0x100eaf40, 0x100ef2c0 and 0x100ef330");
+    map_fixed(STR_TERM_PAGE, STR_TERM_PAGE + 0x1000u, "image page 0x11af4000 (.data)");
     map_fixed(DEVICE_PAGE, FORCE_PAGE + 0x1000u, "the pages of 0x120f5ccc, 0x120fb7b8 and 0x120ffa30"); /* one 64 KiB block */
     map_fixed(FREE_ENTRY, FIND_HI, "0x100f28a0, the 0x100fcc50/0x100fcc80 stubs and 0x100ff8f0"); /* from 0x100f0000 */
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
@@ -7243,6 +7697,7 @@ int main(int argc, char **argv) {
     read_image(f, TABLE_PAGE, 0x1000u);
     read_image(f, TILES_LO, TILES_HI - TILES_LO);
     read_image(f, PUSH_LO, PUSH_HI - PUSH_LO);
+    read_image(f, STR8_LO, WSTR_HI - STR8_LO);
     read_image(f, BLEND_LO, BLEND_HI - BLEND_LO);
     read_image(f, FRUSTUM_LO, FRUSTUM_HI - FRUSTUM_LO);
     read_image(f, FRUSTUM_SIGN_PAGE, 0x1000u);
@@ -7332,6 +7787,10 @@ int main(int argc, char **argv) {
     expect_bytes(NATIVE_AABB_SIGN, aabb_sign, 4u);
     expect_bytes(STEER_LO, steer_head, 6u);
     expect_bytes(STEER_HI - 1u, ret1, 1u);
+    expect_bytes(STR8_LO, str8_head, 6u);
+    expect_bytes(STR8_HI - 3u, ret8, 3u);
+    expect_bytes(WSTR_LO, wstr_head, 6u);
+    expect_bytes(WSTR_HI - 3u, ret8, 3u);
     memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
     native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
     native_wr32(DEVICE_OBJ, DEVICE_VT);
@@ -7461,6 +7920,14 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         steer_case(it, &stst);
     }
+    memset(&s8st, 0, sizeof s8st);
+    for (it = 0; it < iters; ++it) {
+        str8_case(it, &s8st);
+    }
+    memset(&wsst, 0, sizeof wsst);
+    for (it = 0; it < iters; ++it) {
+        wstr_case(it, &wsst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -7580,6 +8047,16 @@ int main(int argc, char **argv) {
            stst.sites[9], stst.ends[NATIVE_STEER_END_RET], stst.paths[0], stst.paths[1], stst.paths[2], stst.paths[3],
            stst.paths[4], stst.paths[5], stst.paths[6], stst.paths[7], stst.paths[8], stst.paths[9], stst.paths[10], stst.paths[11],
            stst.paths[12], stst.paths[13], stst.paths[14], stst.paths[15], stst.declined, stst.raised);
+    printf("0x100ef2c0: %d cases, %d mismatches, %d compared (from entry %d, from resume %d; early %d, alloc %d, cmova %d, zero %d, "
+           "copy %d, slow %d), %d declined, %d raised, single-stepped %d cases: %u of %u instructions reached\n",
+           s8st.cases, s8st.mismatches, s8st.compared, s8st.from[0], s8st.from[1], s8st.paths[0], s8st.paths[1], s8st.paths[2],
+           s8st.paths[3], s8st.paths[4], s8st.paths[5], s8st.declined, s8st.raised, s8st.stepped,
+           cov_count(g_cov_str8, sizeof g_cov_str8), STR8_NINSN);
+    printf("0x100ef330: %d cases, %d mismatches, %d compared (from entry %d, from resume %d; early %d, alloc %d, cmova %d, zero %d, "
+           "copy %d, slow %d), %d declined, %d raised, single-stepped %d cases: %u of %u instructions reached\n",
+           wsst.cases, wsst.mismatches, wsst.compared, wsst.from[0], wsst.from[1], wsst.paths[0], wsst.paths[1], wsst.paths[2],
+           wsst.paths[3], wsst.paths[4], wsst.paths[5], wsst.declined, wsst.raised, wsst.stepped,
+           cov_count(g_cov_wstr, sizeof g_cov_wstr), WSTR_NINSN);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -7609,7 +8086,7 @@ int main(int argc, char **argv) {
                    pst.mismatches == 0 && lst.mismatches == 0 && fist.mismatches == 0 && eqst.mismatches == 0 &&
                    ast.mismatches == 0 && dst.mismatches == 0 && mst.mismatches == 0 && ryst.mismatches == 0 &&
                    sst.mismatches == 0 && rbst.mismatches == 0 && cbst.mismatches == 0 && abst.mismatches == 0 &&
-                   stst.mismatches == 0
+                   stst.mismatches == 0 && s8st.mismatches == 0 && wsst.mismatches == 0
                ? 0
                : 1;
 }

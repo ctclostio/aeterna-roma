@@ -57,11 +57,13 @@
 #include "spatial_insert.h"
 #include "resource_binds.h"
 #include "steer_blend.h"
+#include "string_alloc.h"
 #include "string_equals.h"
 #include "string_find.h"
 #include "terrain_sample.h"
 #include "tile_feedback.h"
 #include "unit_attribute.h"
+#include "wstring_alloc.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
@@ -81,10 +83,13 @@ void atomic_11464310(lift_ctx *c);
 void atomic_11464040(lift_ctx *c);
 void atomic_11456d10(lift_ctx *c);
 void atomic_10340da0(lift_ctx *c);
+void atomic_100ef2c0(lift_ctx *c);
+void atomic_100ef330(lift_ctx *c);
 
-#define NATIVE_N 18u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
+/* Reserved Stage 4 integration indices: 21 (0x100ef2c0) and 22 (0x100ef330); contiguous 18 and 19 in lane/u-w3a. */
+#define NATIVE_N 20u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710, 0x11357e10,
                        0x11448aa0, 0x1038a6a0, 0x103c0230, 0x100ff8f0, 0x100f28a0, 0x10d99350, 0x10d9a080, 0x11450ea0,
-                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0 */
+                       0x113e1550, 0x1033fd90, 0x11464310, 0x11464040, 0x11456d10, 0x10340da0, 0x100ef2c0, 0x100ef330 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -116,7 +121,8 @@ int live_native_set(int on) {
 int live_native_skip(uint32_t entry) {
     static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u, 0x11357e10u, 0x11448aa0u, 0x1038a6a0u,
                                                0x103c0230u, 0x100ff8f0u, 0x100f28a0u, 0x10d99350u, 0x10d9a080u, 0x11450ea0u,
-                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u};
+                                               0x113e1550u, 0x1033fd90u, 0x11464310u, 0x11464040u, 0x11456d10u, 0x10340da0u,
+                                               0x100ef2c0u, 0x100ef330u};
     unsigned k;
     for (k = 0u; k < NATIVE_N; ++k) {
         if (entries[k] != 0u && entries[k] == entry) {
@@ -347,7 +353,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 14u || idx == 15u ? CAP_BINDS_FIRST
                      : idx == 16u ? CAP_AABB_FIRST
                      : idx == 17u ? CAP_STEER_FIRST
-                     : idx == 7u || idx == 8u ? CAP_STR_FIRST
+                     : idx == 7u || idx == 8u || idx == 18u || idx == 19u ? CAP_STR_FIRST
                                  : CAP_FIRST;
     uint64_t every = idx == 2u   ? CAP_TILES_EVERY
                      : idx == 3u ? CAP_BLEND_EVERY
@@ -362,7 +368,7 @@ static int cap_wanted(unsigned idx, uint64_t call) {
                      : idx == 14u || idx == 15u ? CAP_BINDS_EVERY
                      : idx == 16u ? CAP_AABB_EVERY
                      : idx == 17u ? CAP_STEER_EVERY
-                     : idx == 7u || idx == 8u ? CAP_STR_EVERY
+                     : idx == 7u || idx == 8u || idx == 18u || idx == 19u ? CAP_STR_EVERY
                                  : CAP_EVERY;
     return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
@@ -441,7 +447,7 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
          (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES) &&
          (idx != 3u || cap_fn_bytes[idx] + size + data <= CAP_BLEND_BYTES) &&
          (idx != 5u || cap_fn_bytes[idx] + size + data <= CAP_PAIRS_BYTES) &&
-         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u) ||
+         ((idx != 7u && idx != 8u && idx != 12u && idx != 16u && idx != 17u && idx != 18u && idx != 19u) ||
           cap_fn_bytes[idx] + size + data <= CAP_STR_BYTES) &&
          (idx != 10u || cap_fn_bytes[idx] + size + data <= CAP_DBFIND_BYTES) &&
          ((idx != 14u && idx != 15u) || cap_fn_bytes[idx] + size + data <= CAP_BINDS_BYTES);
@@ -2741,5 +2747,258 @@ void live_native_10340da0(lift_ctx *c) {
             return; /* the dispatch loop goes on at c->eip */
         }
         _InterlockedIncrement64(&steer_stats[1]);
+    }
+}
+
+/* ---- 0x100ef2c0: counted byte string from range, with allocator call (string_alloc.h) ------------------------
+ * Reserved index 21 at Stage 4 integration (18 here). Decision-B stand-in: calls 0x100fcc80 via live_link_call. */
+static volatile __int64 str8_stats[5];
+
+void live_native_str_alloc_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)str8_stats[k];
+    }
+}
+
+static void cap_100ef2c0(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[18]) - 1u;
+    const uint32_t eip = c->eip, esp = c->r[LM_ESP];
+    cap_case k;
+    if (!cap_wanted(18u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, NATIVE_STR8_TERM, 1u, NATIVE_RANGE_FIXED);
+    if (eip == NATIVE_STR8_ENTRY) {
+        cap_range(&k, c->pt, (uint32_t)(esp - 0x1cu), 0x28u, 0u);
+        cap_range(&k, c->pt, c->r[LM_ECX], 12u, 0u);
+        if (!k.bad) {
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ECX);
+        }
+    } else {
+        uint32_t obj = c->r[LM_ESI], cap, begin, end, edx, len = 0u;
+        cap_range(&k, c->pt, esp, 0x24u, 0u);
+        cap_range(&k, c->pt, obj, 12u, 0u);
+        if (!k.bad) {
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+            cap = native_rd32(obj);
+            begin = native_rd32(esp + 0x1cu);
+            end = native_rd32(esp + 0x20u);
+            edx = (c->r[LM_EAX] + 8u) & 0xfffffffcu;
+            if (begin < end) {
+                len = end - begin;
+                if (len > CAP_STR_CASE_BYTES) {
+                    k.bad = 1;
+                } else {
+                    cap_range(&k, c->pt, begin, len, 0u);
+                    cap_ptr(&k, NATIVE_PTR_MEM, esp + 0x1cu);
+                    cap_ptr(&k, NATIVE_PTR_MEM, esp + 0x20u);
+                }
+            }
+            if ((uint64_t)cap + 1u > CAP_STR_CASE_BYTES || (uint64_t)edx + cap >= 0x100000000ull) {
+                k.bad = 1;
+            } else {
+                cap_range(&k, c->pt, (uint32_t)(edx - 4u), 4ull + cap + 1u, 0u);
+                if (len > (uint64_t)cap + 1u) {
+                    cap_range(&k, c->pt, edx, len, 0u);
+                }
+                cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+            }
+        }
+    }
+    cap_write(c, 18u, call, &k);
+}
+
+static void native_str8_flags(lift_ctx *c, const native_str8_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_STR8_FL_KEEP:
+        break;
+    case NATIVE_STR8_FL_LOGIC32:
+        (void)lift_logic32(c, o->fl_a);
+        break;
+    case NATIVE_STR8_FL_ADD32:
+        (void)lift_add32(c, o->fl_a, o->fl_b);
+        break;
+    default:
+        (void)lift_sub32(c, o->fl_a, o->fl_b);
+        break;
+    }
+}
+
+void live_native_100ef2c0(lift_ctx *c) {
+    static volatile uint32_t alloc_site;
+    native_str8_out o;
+    const int start = c->eip == NATIVE_STR8_ENTRY || c->eip == NATIVE_STR8_RESUME;
+    if (!start || !native_on_k(18u)) {
+        if (cap_file != INVALID_HANDLE_VALUE && start) {
+            cap_100ef2c0(c);
+        }
+        atomic_100ef2c0(c);
+        return;
+    }
+    for (;;) {
+        if (cap_file != INVALID_HANDLE_VALUE) {
+            cap_100ef2c0(c);
+        }
+        if (!native_str8_run(c->pt, c->eip, c->r, &o)) {
+            native_count(37u);
+            atomic_100ef2c0(c);
+            return;
+        }
+        native_count(36u);
+        memcpy(c->r, o.r, sizeof o.r);
+        native_str8_flags(c, &o);
+        c->eip = o.eip;
+        if (o.end == NATIVE_STR8_END_RET) {
+            _InterlockedIncrement64(&str8_stats[0]);
+            return;
+        }
+        if (o.end == NATIVE_STR8_END_HAND) {
+            _InterlockedIncrement64(&str8_stats[4]);
+            atomic_100ef2c0(c);
+            return;
+        }
+        if (!live_link_call(c, &alloc_site, o.eip)) {
+            _InterlockedIncrement64(&str8_stats[2]);
+            return; /* the dispatch loop makes the call */
+        }
+        if (c->eip != NATIVE_STR8_RESUME) {
+            _InterlockedIncrement64(&str8_stats[3]);
+            return; /* the dispatch loop goes on at c->eip */
+        }
+        _InterlockedIncrement64(&str8_stats[1]);
+    }
+}
+
+/* ---- 0x100ef330: counted wide string from range, with allocator call (wstring_alloc.h) ----------------------
+ * Reserved index 22 at Stage 4 integration (19 here). Decision-B stand-in: calls 0x100fcc80 via live_link_call. */
+static volatile __int64 wstr_stats[5];
+
+void live_native_wstr_alloc_stats(uint64_t out[5]) {
+    unsigned k;
+    for (k = 0u; k < 5u; ++k) {
+        out[k] = (uint64_t)wstr_stats[k];
+    }
+}
+
+static void cap_100ef330(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[19]) - 1u;
+    const uint32_t eip = c->eip, esp = c->r[LM_ESP];
+    cap_case k;
+    if (!cap_wanted(19u, call)) {
+        return;
+    }
+    cap_init(&k);
+    cap_range(&k, c->pt, NATIVE_WSTR_TERM, 2u, NATIVE_RANGE_FIXED);
+    if (eip == NATIVE_WSTR_ENTRY) {
+        cap_range(&k, c->pt, (uint32_t)(esp - 0x1cu), 0x28u, 0u);
+        cap_range(&k, c->pt, c->r[LM_ECX], 12u, 0u);
+        if (!k.bad) {
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ECX);
+        }
+    } else {
+        uint32_t obj = c->r[LM_EDI], cap, begin, end, esi, nw = 0u;
+        uint64_t nbytes = 0u, cap_bytes_w;
+        cap_range(&k, c->pt, esp, 0x24u, 0u);
+        cap_range(&k, c->pt, obj, 12u, 0u);
+        if (!k.bad) {
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EDI);
+            cap = native_rd32(obj);
+            begin = native_rd32(esp + 0x1cu);
+            end = native_rd32(esp + 0x20u);
+            esi = (c->r[LM_EAX] + 8u) & 0xfffffffcu;
+            if (begin <= end) {
+                nw = (uint32_t)(end - begin + 1u) >> 1;
+                nbytes = (uint64_t)nw * 2u;
+                if (nbytes > CAP_STR_CASE_BYTES) {
+                    k.bad = 1;
+                } else if (nw > 0u) {
+                    cap_range(&k, c->pt, begin, nbytes, 0u);
+                    cap_ptr(&k, NATIVE_PTR_MEM, esp + 0x1cu);
+                    cap_ptr(&k, NATIVE_PTR_MEM, esp + 0x20u);
+                }
+            }
+            cap_bytes_w = (uint64_t)cap * 2u + 2u;
+            if (cap_bytes_w > CAP_STR_CASE_BYTES || (uint64_t)esi + cap_bytes_w > 0x100000000ull) {
+                k.bad = 1;
+            } else {
+                cap_range(&k, c->pt, (uint32_t)(esi - 4u), 4ull + cap_bytes_w, 0u);
+                if (nbytes > cap_bytes_w) {
+                    cap_range(&k, c->pt, esi, nbytes, 0u);
+                }
+                cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+            }
+        }
+    }
+    cap_write(c, 19u, call, &k);
+}
+
+static void native_wstr_flags(lift_ctx *c, const native_wstr_out *o) {
+    switch (o->fl_kind) {
+    case NATIVE_WSTR_FL_KEEP:
+        break;
+    case NATIVE_WSTR_FL_LOGIC32:
+        (void)lift_logic32(c, o->fl_a);
+        break;
+    case NATIVE_WSTR_FL_ADD32:
+        (void)lift_add32(c, o->fl_a, o->fl_b);
+        break;
+    case NATIVE_WSTR_FL_INC32:
+        c->cf = (uint8_t)o->fl_b;
+        (void)lift_inc32(c, o->fl_a);
+        break;
+    default:
+        (void)lift_sub32(c, o->fl_a, o->fl_b);
+        break;
+    }
+}
+
+void live_native_100ef330(lift_ctx *c) {
+    static volatile uint32_t alloc_site;
+    native_wstr_out o;
+    const int start = c->eip == NATIVE_WSTR_ENTRY || c->eip == NATIVE_WSTR_RESUME;
+    if (!start || !native_on_k(19u)) {
+        if (cap_file != INVALID_HANDLE_VALUE && start) {
+            cap_100ef330(c);
+        }
+        atomic_100ef330(c);
+        return;
+    }
+    for (;;) {
+        if (cap_file != INVALID_HANDLE_VALUE) {
+            cap_100ef330(c);
+        }
+        if (!native_wstr_run(c->pt, c->eip, c->r, &o)) {
+            native_count(39u);
+            atomic_100ef330(c);
+            return;
+        }
+        native_count(38u);
+        memcpy(c->r, o.r, sizeof o.r);
+        native_wstr_flags(c, &o);
+        c->eip = o.eip;
+        if (o.end == NATIVE_WSTR_END_RET) {
+            _InterlockedIncrement64(&wstr_stats[0]);
+            return;
+        }
+        if (o.end == NATIVE_WSTR_END_HAND) {
+            _InterlockedIncrement64(&wstr_stats[4]);
+            atomic_100ef330(c);
+            return;
+        }
+        if (!live_link_call(c, &alloc_site, o.eip)) {
+            _InterlockedIncrement64(&wstr_stats[2]);
+            return; /* the dispatch loop makes the call */
+        }
+        if (c->eip != NATIVE_WSTR_RESUME) {
+            _InterlockedIncrement64(&wstr_stats[3]);
+            return; /* the dispatch loop goes on at c->eip */
+        }
+        _InterlockedIncrement64(&wstr_stats[1]);
     }
 }
