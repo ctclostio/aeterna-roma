@@ -273,7 +273,9 @@ def identity(**over) -> dict:
                                "10340da0": {"ran": 19 if name == "on" else 0, "handed_back": 0},
                                "112c1130": {"ran": 20 if name == "on" else 0, "handed_back": 0},
                                "112da500": {"ran": 21 if name == "on" else 0, "handed_back": 0},
-                               "112ddee0": {"ran": 22 if name == "on" else 0, "handed_back": 0}},
+                               "112ddee0": {"ran": 22 if name == "on" else 0, "handed_back": 0},
+                               "100ef2c0": {"ran": 23 if name == "on" else 0, "handed_back": 0},
+                               "100ef330": {"ran": 24 if name == "on" else 0, "handed_back": 0}},
                     "capture": {"1156a650": {"calls": 5, "recorded": 5, "not_recorded": 0},
                                 "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0},
                                 "1156d710": {"calls": 3, "recorded": 3, "not_recorded": 0},
@@ -294,7 +296,9 @@ def identity(**over) -> dict:
                                 "10340da0": {"calls": 19, "recorded": 19, "not_recorded": 0},
                                 "112c1130": {"calls": 20, "recorded": 20, "not_recorded": 0},
                                 "112da500": {"calls": 21, "recorded": 21, "not_recorded": 0},
-                                "112ddee0": {"calls": 22, "recorded": 22, "not_recorded": 0}} if name == "off" else None}
+                                "112ddee0": {"calls": 22, "recorded": 22, "not_recorded": 0},
+                                "100ef2c0": {"calls": 23, "recorded": 23, "not_recorded": 0},
+                                "100ef330": {"calls": 24, "recorded": 24, "not_recorded": 0}} if name == "off" else None}
              for name in ("off", "on")}
     r = {"ticks": {"a": vn.TICKS, "b": vn.TICKS, "both": vn.TICKS, "identical": vn.TICKS, "one_side_only": [], "differing": 0},
          "conditions": {"same": True, "different": [], "not_recorded": []}, "sides": sides}
