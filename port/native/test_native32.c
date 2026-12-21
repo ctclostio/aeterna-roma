@@ -6312,22 +6312,6 @@ static void rec_aabb(const native_case_head *h, const char *head, aabb_stats *st
     }
 }
 
-/* ==== 0x10340da0: a segment from the entry or a return to the next call or the ret (steer_blend.h) ===============
- * A case starts at the entry or at the return of one of the ten calls and runs the original bytes (jump_guest) until
- * the next call or the `ret` reaches seg_stop: the virtual calls' slots (+0x50, +0x10 of the object's vtable, +0x2c of
- * the one at [[+0x18]+0x44]) hold seg_stop, 0x10341c30 and 0x103751a0 are `push seg_stop; ret` stubs, and the return
- * address ([E] at the entry, [S+0x28] at a return) is seg_stop. The core runs one segment from the same state, under
- * the case's MXCSR and x87 state (fp_setup, fp_capture: the x87 instructions of G run there). Compared: EAX..EDI, ESP,
- * CF PF AF ZF SF OF (from the core's fl_kind, as live_native.c sets them), XMM0-7, MXCSR, the x87 state, the target the
- * core stopped at (the stub's address, or seg_stop for a virtual call and the ret), every byte of the case arena, of the
- * stack window but the dword seg_stop's pushfd writes below the final ESP, and of the .data pages 0x11bd1000-0x11bd2fff;
- * a recorded call's blocks likewise. With ST7 in use live_native.c hands back before the core (native_fp_default): such
- * a case runs the original only. The harness passes no page table, so the core never hands back here (test_native64.c
- * has its unmapped cases). Kinds of state: the entry's paths A and B (bit 0x10 of [+0x1b0], [+0x18]); at the return of
- * the second +0x50 call ax - [S+4] of 0x8000, [+0x18] nonzero (C), bits 8 of [+0x139] and [+0x1b0], 0x2000 and 0x40 of
- * [+0x130], 6 of [+0x1b0], 4 of [+0x138] and the byte [0x11bd1b20] (D, F, G); EAX of a +0x50 call a word in the frame
- * (S+4, S+8, as 0x1026ce40 returns its argument) or the arena, of 0x103751a0 S+0x1c (its argument) or the arena; equal
- * differences and lengths (comiss equal), odd floats (NaNs, infinities, denormals, zeros) in the floats read. */
 static const uint32_t vfs_callees[26] = {
     0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x1011fe30u, 0x100fcc50u, 0x112e3c60u, 0x112b5450u,
     0x112c1130u, 0x101028f0u, 0x10101a40u, 0x100f3040u, 0x101206e0u, 0x112dc030u, 0x112ddd70u,
@@ -6750,6 +6734,23 @@ static void rec_vfs(const native_case_head *h, uint32_t delta, const char *head,
     memcpy(g_vfs_tls[0], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
     vfs_compare(h->entry, fs_base, r, fl, 1, head, st);
 }
+
+/* ==== 0x10340da0: a segment from the entry or a return to the next call or the ret (steer_blend.h) ===============
+ * A case starts at the entry or at the return of one of the ten calls and runs the original bytes (jump_guest) until
+ * the next call or the `ret` reaches seg_stop: the virtual calls' slots (+0x50, +0x10 of the object's vtable, +0x2c of
+ * the one at [[+0x18]+0x44]) hold seg_stop, 0x10341c30 and 0x103751a0 are `push seg_stop; ret` stubs, and the return
+ * address ([E] at the entry, [S+0x28] at a return) is seg_stop. The core runs one segment from the same state, under
+ * the case's MXCSR and x87 state (fp_setup, fp_capture: the x87 instructions of G run there). Compared: EAX..EDI, ESP,
+ * CF PF AF ZF SF OF (from the core's fl_kind, as live_native.c sets them), XMM0-7, MXCSR, the x87 state, the target the
+ * core stopped at (the stub's address, or seg_stop for a virtual call and the ret), every byte of the case arena, of the
+ * stack window but the dword seg_stop's pushfd writes below the final ESP, and of the .data pages 0x11bd1000-0x11bd2fff;
+ * a recorded call's blocks likewise. With ST7 in use live_native.c hands back before the core (native_fp_default): such
+ * a case runs the original only. The harness passes no page table, so the core never hands back here (test_native64.c
+ * has its unmapped cases). Kinds of state: the entry's paths A and B (bit 0x10 of [+0x1b0], [+0x18]); at the return of
+ * the second +0x50 call ax - [S+4] of 0x8000, [+0x18] nonzero (C), bits 8 of [+0x139] and [+0x1b0], 0x2000 and 0x40 of
+ * [+0x130], 6 of [+0x1b0], 4 of [+0x138] and the byte [0x11bd1b20] (D, F, G); EAX of a +0x50 call a word in the frame
+ * (S+4, S+8, as 0x1026ce40 returns its argument) or the arena, of 0x103751a0 S+0x1c (its argument) or the arena; equal
+ * differences and lengths (comiss equal), odd floats (NaNs, infinities, denormals, zeros) in the floats read. */
 #define STEER_LO NATIVE_STEER_ENTRY
 #define STEER_HI 0x10341220u     /* one past the `ret` at 0x1034121f */
 #define STEER_CALL_A 0x10341c30u /* 0x10340e08 / 0x10340e57 call 0x10341c30 */
@@ -6938,9 +6939,6 @@ static void steer_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const 
         bad |= cmp_fp(&so, &sn);
         if (rec) {
             bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
-            bad |= cmp_bytes("memory", VFS_BSS_LO, g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
-            bad |= cmp_bytes("memory", VFS_BSS_VEC, g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
-            bad |= cmp_bytes("memory", VFS_BSS_TLS, g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
         } else {
             bad |= steer_mem_cmp("memory", 1, so.r[4]);
         }

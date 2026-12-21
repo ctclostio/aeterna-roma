@@ -336,13 +336,15 @@ static int cap_order(const void *a, const void *b) {
     return x->addr < y->addr ? -1 : x->addr > y->addr ? 1 : 0;
 }
 
-/* Sorts the ranges and joins those that overlap or touch and have the same flags. */
+/* Sorts the ranges and joins those that overlap or touch and have the same flags; of slots called through, only those that
+ * overlap: each stays the one dword a harness puts its stub in (NATIVE_RANGE_VCALL). */
 static void cap_merge(cap_case *k) {
     uint32_t i, n = 0u;
     qsort(k->rg, k->n, sizeof k->rg[0], cap_order);
     for (i = 0u; i < k->n; ++i) {
         native_case_range *last = n != 0u ? &k->rg[n - 1u] : NULL;
-        if (last != NULL && last->flags == k->rg[i].flags && (uint64_t)k->rg[i].addr <= (uint64_t)last->addr + last->len) {
+        if (last != NULL && last->flags == k->rg[i].flags &&
+            (uint64_t)k->rg[i].addr < (uint64_t)last->addr + last->len + ((last->flags & NATIVE_RANGE_VCALL) == 0u)) {
             uint64_t end = (uint64_t)k->rg[i].addr + k->rg[i].len;
             if (end > (uint64_t)last->addr + last->len) {
                 last->len = (uint32_t)(end - last->addr);

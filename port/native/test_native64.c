@@ -3253,7 +3253,7 @@ static int vfs_differential(int iterations, int *handed, uint64_t sr[2][5], uint
         live_native_counts(n1);
         live_native_vfs_stats(s1);
         for (k = 0; k < 5; ++k) sr[0][k] += s1[k] - s0[k];
-        *handed += n1[37] != n0[37] || s1[4] != s0[4];
+        *handed += n1[39] != n0[39] || s1[4] != s0[4];
         d = compare("0x112da500", i, &a, &b);
         memcpy(bss_run, GP(VFS_BSS_VEC), 0x1000u);
         memcpy(bss_run + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
