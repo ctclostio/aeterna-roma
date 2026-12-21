@@ -8,8 +8,8 @@
  *
  *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> trace <seed> <epoch> 1 0 <address> 1
  *
- * trace: one run of calls again (the numbers of its DIFF line), both ways instruction by instruction, up to the first
- * one they start from different registers.
+ * trace: one run of calls again (the numbers of its DIFF line; of nest with X64_NEST in the environment), both ways
+ * instruction by instruction, up to the first one they start from different registers.
  *
  *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> bench <part> <parts> <rounds> <seed> <address> <exact>
  *
@@ -22,6 +22,11 @@
  * cases: calls the game made, which live.exe --native-capture recorded (port/native/native_cases.h): each of the first
  * <most> of every entry point (0: all) is run both ways from its recorded registers and bytes, compared as calls does,
  * and timed as bench does, a third way with the native stand-ins on. Memory the record does not hold is zero.
+ *
+ * nest (the same arguments): calls, with imports that do what the runner's do besides returning. They call the guest back
+ * (guest_call), up to NEST_CALLS times; go on in a frame above, in the same call or outside of it, as an exception does
+ * whose handler is there, by returning elsewhere, by lift_leave or by the C runtime's own jump behind a catch block
+ * (0x116bf003); and end the thread. A run that stops inside a nested call stops the ones around it.
  *
  * stop (the same arguments): with the page of the poll word taken away, as guest_interrupt of live_main.c does to stop the
  * guest's threads, every function must leave at its entry with the state it was entered with.
@@ -45,15 +50,16 @@
  * them after a return.
  *
  * The lifted hot code runs four two- to five-instruction functions in place of calls to them (live_ops.py INLINE_LEAFS)
- * and does not write their return addresses on the stack. step makes those calls itself; calls lets a dword differ that
- * holds such a return address in the x64 run, and leaves out a run that faults in one of them or reads that very slot
- * through a made-up pointer (leaf). It also compiles ADDPS and
- * MULPS to C that may swap the operands, so of two NaNs it may return the other one: such lanes, and dwords of memory
- * that are NaNs in both runs, are counted (nan), and a run that stored one is listed (NAN).
+ * and does not write their return addresses on the stack. step makes those calls itself. calls lets a dword differ that
+ * holds such a return address in the x64 run; a run that differs otherwise is made again an instruction at a time with
+ * those calls made, and counts as leaf when that is what the x64 code did. The hot code also compiles ADDPS and
+ * MULPS to C that may swap the operands, so of two NaNs it may return the other one: such lanes, x87 registers and
+ * dwords of memory that are NaNs in both runs are counted (nan), and a run that stored one is listed (NAN).
  *
  * calls also leaves out, and counts:
  *   landed   control goes to an address no code calls or returns to, which made-up pointers and return addresses do. The
- *            code there may read flags the translation has dropped after a return, for no caller of its functions does.
+ *            code there may read flags the translation has dropped after a return, for no caller of its functions does. Or
+ *            (nest) it returns to the runner from a call it has unwound past.
  *   host     the lifted code faults on a page of the low 4 GiB that Windows keeps in every process (0x7ffe0000).
  *   env      fnsave or fnstenv ran, and memory or registers differ: the lifted code keeps the address of the last x87
  *            instruction itself, so the image it stores has another one after x64 code.
@@ -91,14 +97,18 @@
 #define BENCH_STEPS 500u
 #define BENCH_RUNS 3
 #define LINK_ROOM (4u << 20)
+#define NEST_CALLS 40u /* in one run */
+#define JUMP_TO_CONTINUATION 0x116bf003u
 #define MAX_IMPORTS 4096u
 #define SHOWN 40u
-#define HANG_MS 20000u
+#define HANG_MS 10000u
 
 /* ---- what x64_rt.h uses of live_main.c ---- */
 typedef struct run_level {
     struct run_level *outer;
     uint32_t ceil;
+    uint32_t slot; /* where the sentinel is that the call returns to */
+    jmp_buf outer_jb;
 } run_level;
 static __declspec(thread) lift_ctx *g_c;
 static __declspec(thread) run_level *g_level;
@@ -340,6 +350,7 @@ static void start(const state *s) {
     c->tkind = 0u;
     g_imports = g_import_hash = 0u;
     _mm256_zeroupper();
+    _mm_setcsr(0x1f80u); /* a run that stopped left the guest's by its longjmp */
     live_fp_enter(c);
     memcpy(c->xmm, s->xmm, sizeof c->xmm);
     if (s->fx != NULL) {
@@ -414,10 +425,22 @@ static void random_state(state *s, uint32_t seed, int string) {
     s->imports = (x >> 6) % 7u;
 }
 
-/* Lanes that are NaNs in both states are made alike and counted. */
+static int is_nan80(const uint8_t *st) {
+    uint64_t m;
+    memcpy(&m, st, 8u);
+    return (lm_get16(st + 8) & 0x7fffu) == 0x7fffu && m << 1 != 0u;
+}
+
+/* Lanes and x87 registers that are NaNs in both states are made alike and counted. */
 static uint64_t same_nans(const state *a, state *b) {
     uint32_t k, x, y;
     uint64_t n = 0u;
+    for (k = 32u; k < 160u; k += 16u) {
+        if (memcmp(a->x87 + k, b->x87 + k, 10u) != 0 && is_nan80(a->x87 + k) && is_nan80(b->x87 + k)) {
+            memcpy(b->x87 + k, a->x87 + k, 10u);
+            ++n;
+        }
+    }
     for (k = 0u; k < 32u; ++k) {
         memcpy(&x, &a->xmm[k / 4u][4u * (k & 3u)], 4u);
         memcpy(&y, &b->xmm[k / 4u][4u * (k & 3u)], 4u);
@@ -520,7 +543,71 @@ static void cov_done(int keep) {
     g_n_ran = 0u;
 }
 
-/* An import: a made-up result, its arguments popped. 1: the stack pointer is no address it can read. */
+static int g_nest, g_way; /* mode nest; whether the run is the x64 one */
+static int g_stop_code;   /* what call_run returned in the nested call that ended the run */
+static uint32_t g_n_nested;
+static uint64_t g_nested, g_unwound[3], g_ended, g_crossed[2]; /* crossed: nested calls left from outside, each way */
+static int call_run(lift_ctx *c, int x64, uint32_t ceil);
+static int after_call(uint32_t a);
+static int landing(uint32_t a);
+
+/* As guest_call of live_main.c: 0 when the guest returned or the thread ends. */
+static int guest_call(lift_ctx *c, uint32_t entry, uint32_t nargs, uint32_t seed) {
+    const uint32_t esp = c->r[LM_ESP];
+    uint32_t i;
+    int code;
+    for (i = 0u; i <= nargs; ++i) {
+        const uint32_t v = i == nargs ? RET_SENTINEL : value(mix(seed + i));
+        c->r[LM_ESP] -= 4u;
+        memcpy(GP(c->r[LM_ESP]), &v, 4u);
+    }
+    c->eip = entry;
+    ++g_n_nested;
+    ++g_nested;
+    code = call_run(c, g_way, esp);
+    if (code == 0) {
+        c->r[LM_ESP] = esp;
+    }
+    return code;
+}
+
+/* Goes on behind the first call whose return address is at from or above it, in the call the import was made in or
+ * outside of it. What an import does depends on nothing the guest cannot see: translated code leaves a nested call the
+ * guest has unwound past later than the lifted functions do, at its next import or return. 0: there is none near. */
+static int unwind(lift_ctx *c, uint32_t from, uint32_t how) {
+    uint32_t at, v = 0u, w;
+    for (at = (from + 3u) & ~3u; at < from + 0x800u && at < 0xfffe0000u; at += 4u) {
+        memcpy(&v, GP(at), 4u);
+        if (v - LM_IMAGE_BASE - 8u < g_image_size - 16u && after_call(v) && !leaf_call(v)) {
+            break;
+        }
+        v = 0u;
+    }
+    if (v == 0u) {
+        return 0;
+    }
+    ++g_unwound[how];
+    at += 4u;
+    if (how < 2u) {
+        c->eip = v;
+        c->r[LM_ESP] = at;
+        if (how == 1u) {
+            lift_leave(c);
+        }
+        return 1;
+    }
+    w = (c->r[LM_ESP] - 0x100u) & ~3u;  /* the registration node: esp to go on with below it, ebp above */
+    memcpy(GP(w - 4u), &at, 4u);
+    memcpy(GP(TEB_LO), &w, 4u);         /* fs:[0]: a registration to take off */
+    memcpy(GP(w - 0x40u + 4u), &v, 4u); /* _JumpToContinuation(target, node) */
+    memcpy(GP(w - 0x40u + 8u), &w, 4u);
+    c->r[LM_ESP] = w - 0x40u;
+    c->eip = JUMP_TO_CONTINUATION;
+    return 1;
+}
+
+/* An import: a made-up result, its arguments popped. 1: the stack pointer is no address it can read, or the run stopped
+ * in a nested call; 2: the thread ends. */
 static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
     const uint32_t esp = c->r[LM_ESP];
     uint32_t i, args[5];
@@ -537,6 +624,31 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
     c->r[LM_EAX] = value(mix(g_import_hash));
     c->r[LM_ECX] = value(mix(g_import_hash + 1u));
     c->r[LM_EDX] = value(mix(g_import_hash + 2u));
+    if (g_nest) {
+        const uint32_t h = mix(g_import_hash + 3u);
+        if ((h & 7u) < 4u && g_n_nested < NEST_CALLS) {
+            uint32_t entry = g_core->fns[(h >> 5) % g_core->n_fns].entry;
+            int code;
+            if (!landing(entry) || entry == 0x116a0c88u || entry == 0x116a0d98u || entry == 0x116b8348u) {
+                entry = g_core->fns[0].entry; /* not one that reads flags, as nothing outside of the guest calls */
+            }
+            code = guest_call(c, entry, h >> 3 & 3u, h);
+            if (g_thread_exiting) {
+                return 2;
+            }
+            if (code != 0) {
+                g_stop_code = g_stopping != 0 ? g_stop_code : code;
+                g_stopping = 1;
+                return 1;
+            }
+        } else if ((h & 7u) < 6u && g_n_nested != 0u && unwind(c, esp + 32u + (h >> 8 & 0x3fcu), (h >> 3) % 3u)) {
+            return 0;
+        } else if ((h & 0xffu) == 0xffu) {
+            ++g_ended;
+            g_thread_exiting = 1;
+            return 2;
+        }
+    }
     c->eip = args[0];
     c->r[LM_ESP] = esp + 4u + g_import_pop[k];
     return 0;
@@ -621,6 +733,8 @@ static uint64_t g_same, g_faults, g_formless, g_budget_out, g_wild, g_leaf, g_na
 static int g_env_ran;
 static volatile LONG64 g_since;
 static volatile uint32_t g_now, g_now_seed;
+static lift_ctx *g_hang_c;
+static HANDLE g_main;
 
 static DWORD WINAPI watch(LPVOID unused) {
     (void)unused;
@@ -628,7 +742,17 @@ static DWORD WINAPI watch(LPVOID unused) {
         const LONG64 since = g_since;
         Sleep(250u);
         if (since != 0 && since == g_since && GetTickCount64() - (ULONGLONG)since > HANG_MS) {
-            printf("HANG at %08x seed %u: the x64 code did not end in %u s\n", g_now, g_now_seed, HANG_MS / 1000u);
+            CONTEXT hc;
+            HMODULE in = NULL;
+            hc.ContextFlags = CONTEXT_CONTROL;
+            SuspendThread(g_main);
+            if (GetThreadContext(g_main, &hc)
+                && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                      (const char *)(uintptr_t)hc.Rip, &in)) {
+                printf("HANG in the module at %p, %llx from its start\n", (void *)in, hc.Rip - (uint64_t)(uintptr_t)in);
+            }
+            printf("HANG at %08x seed %u epoch %u: the %s code did not end in %u s; at %08x, %u nested calls\n", g_now, g_now_seed,
+                   g_epoch, g_way ? "x64" : "lifted", HANG_MS / 1000u, g_hang_c != NULL ? g_hang_c->eip : 0u, g_n_nested);
             fflush(stdout);
             ExitProcess(3);
         }
@@ -782,16 +906,20 @@ static void test_step(uint32_t k, uint32_t seed) {
     memory_done();
 }
 
-/* Whether a call ends at a, an address inside the image. */
+/* Whether a, an address inside the image, is where a call instruction ends. */
 static int after_call(uint32_t a) {
-    const uint8_t *b = g_pristine + (a - LM_IMAGE_BASE);
-    uint32_t k;
-    for (k = 2u; k < 8u; ++k) { /* call r/m32: ff /2, two to seven bytes */
-        if (b[-(int)k] == 0xffu && (b[1 - (int)k] >> 3 & 7u) == 2u) {
-            return 1;
-        }
+    uint32_t lo = 0u, hi = g_x64_n;
+    const uint8_t *b;
+    while (hi - lo > 1u) { /* the last instruction before a */
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (g_x64_guest[mid] < a) lo = mid; else hi = mid;
     }
-    return b[-5] == 0xe8u;
+    if (hi == g_x64_n || g_x64_guest[hi] != a) {
+        return 0;
+    }
+    for (b = g_pristine + (g_x64_guest[lo] - LM_IMAGE_BASE); *b == 0xf2u || *b == 0x2eu || *b == 0x3eu || *b == 0x64u; ++b) {
+    }
+    return b < g_pristine + (a - LM_IMAGE_BASE) && (*b == 0xe8u || (*b == 0xffu && (b[1] >> 3 & 7u) == 2u)) && a - g_x64_guest[lo] < 9u;
 }
 
 /* Whether a call can go to a, or return to it. */
@@ -837,14 +965,20 @@ static uint32_t case_slot(uint32_t esp, uint32_t len) {
 }
 
 /* 0: returned to the sentinel; 1: a fault or an instruction no lifted code runs; 2: control left for no code; 3: the
- * run was given up; 4: it landed where no call goes. x64: as run() of live_main.c does it with --x64 1. */
-static int call_run(lift_ctx *c, int x64) {
-    run_level level = {NULL, 0u};
+ * run was given up; 4: it landed where no call goes; 5: the thread ends. x64: as run() of live_main.c does it with
+ * --x64 1. ceil: of a nested call, the stack pointer above which the guest has left it (0: none). */
+static int call_run(lift_ctx *c, int x64, uint32_t ceil) {
+    run_level level;
     volatile uint32_t n = 0u;
     volatile int lifted_next = 0;
-    const int j = setjmp(c->jb);
-    ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
+    int j, code;
+    level.outer = g_level;
+    level.ceil = ceil;
+    level.slot = c->r[LM_ESP];
+    memcpy(level.outer_jb, c->jb, sizeof level.outer_jb);
     g_level = &level;
+    j = setjmp(c->jb);
+    ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
     if (j == LIVE_JMP_STOP && g_tracing && !x64 && c->tkind == LM_T_STEP && g_trace_n[0] < TRACE_CAP) {
         const uint8_t *fx = c->fx; /* the next instruction: live_fp_enter's work, with the state the step left */
         c->host_mxcsr = _mm_getcsr();
@@ -856,23 +990,42 @@ static int call_run(lift_ctx *c, int x64) {
         _xrstor64(fx, 1u);
         _mm_setcsr(lm_get32(fx + LM_FX_MXCSR));
     } else if (j == LIVE_JMP_STOP) {
-        return c->tkind == LM_T_STEP || g_overflow ? 3 : 1;
+        code = c->tkind == LM_T_STEP || g_overflow ? 3 : 1;
+        goto done;
     }
     for (;;) {
         const uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;
         int fn;
-        if (eip == RET_SENTINEL) {
-            return 0;
+        if (g_stopping != 0) {
+            code = g_stop_code;
+            goto done;
+        }
+        if (g_thread_exiting) {
+            code = 5;
+            goto done;
+        }
+        if (level.outer != NULL && c->r[LM_ESP] > level.ceil) {
+            ++g_crossed[x64];
+            g_level = level.outer;
+            memcpy(c->jb, level.outer_jb, sizeof level.outer_jb);
+            lift_leave(c);
+        }
+        if (eip == RET_SENTINEL) { /* 4: by one a call has left behind that the guest unwound past */
+            code = g_nest && c->r[LM_ESP] - level.slot - 4u > 0xffu ? 4 : 0;
+            goto done;
         }
         if (g_case != NULL && c->r[LM_ESP] > g_case_slot && eip == g_case_ret) {
-            return 0;
+            code = 0;
+            goto done;
         }
         if (++n > g_transfers || g_overflow) {
-            return 3;
+            code = 3;
+            goto done;
         }
         if (eip >= IMPORT_BASE && k < g_nimp && eip % IMPORT_STEP == 0u) {
-            if (import_call(c, &level, k) != 0) {
-                return 2;
+            if (import_call(c, &level, k) == 1 && g_stopping == 0) {
+                code = 2;
+                goto done;
             }
             continue;
         }
@@ -894,17 +1047,44 @@ static int call_run(lift_ctx *c, int x64) {
         }
         lifted_next = 0;
         if ((fn = find_fn(eip)) < 0) {
-            return 2;
+            code = 2;
+            goto done;
         }
         if (!x64 && n > 1u && !g_tracing && g_case == NULL && !landing(eip)) {
-            return 4;
+            code = 4;
+            goto done;
         }
         if (g_tracing && !x64) {
             trace_add(0, eip, c->r);
+            if (eip - LM_IMAGE_BASE < g_image_size - 8u && g_pristine[eip - LM_IMAGE_BASE] == 0xe8u && leaf_call(eip + 5u)
+                && c->r[LM_ESP] - 0x10004u < 0xfffe0000u) { /* a call the hot code runs in place, made */
+                const uint32_t ret = eip + 5u;
+                c->r[LM_ESP] -= 4u;
+                memcpy(GP(c->r[LM_ESP]), &ret, 4u);
+                c->eip = ret + img32(eip + 1u - LM_IMAGE_BASE);
+                ++c->steps;
+                continue;
+            }
             c->budget = c->limit = c->steps + 1u;
         }
         lifted(c, (uint32_t)fn);
     }
+done:
+    g_level = level.outer;
+    memcpy(c->jb, level.outer_jb, sizeof level.outer_jb);
+    return code;
+}
+
+/* A whole run, from the state start() has put in c. */
+static int whole_run(lift_ctx *c, int x64) {
+    int code;
+    g_level = NULL;
+    g_way = x64;
+    g_n_nested = 0u;
+    code = call_run(c, x64, 0u);
+    g_stopping = 0;
+    g_thread_exiting = 0;
+    return code;
 }
 
 static int g_bench;
@@ -989,7 +1169,7 @@ static void bench(const state *s, uint64_t steps, uint32_t end_at) {
         start(s);
         g_c->budget = g_c->limit = ~0ull;
         t = __rdtsc();
-        how = call_run(g_c, way == 1);
+        how = whole_run(g_c, way == 1);
         t = __rdtsc() - t;
         best[way] = t < best[way] ? t : best[way];
         finish(&end, g_c->in_trial == 0u);
@@ -1011,8 +1191,6 @@ static void bench(const state *s, uint64_t steps, uint32_t end_at) {
     ++row->runs;
 }
 
-static int leaf_alias(const state *s, uint32_t at, uint32_t seed);
-
 /* Whether the run touched a page its record does not hold, the stack below the call's apart. pages: the record's. */
 static int strayed(uint32_t pages) {
     uint32_t i;
@@ -1025,6 +1203,8 @@ static int strayed(uint32_t pages) {
 }
 
 static void run_both(const state *s, uint32_t at, uint32_t seed);
+static void trace_run(const state *s, uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1);
+static void print_trace(uint32_t i, uint32_t j);
 
 static void test_call(uint32_t at, uint32_t seed) {
     static state s;
@@ -1045,7 +1225,12 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     pages = g_n_extra;
     start(s);
     g_c->budget = g_c->limit = g_budget;
-    end = call_run(g_c, 0);
+    g_hang_c = g_c;
+    g_now = at;
+    g_now_seed = seed;
+    g_since = g_case == NULL ? (LONG64)GetTickCount64() : 0;
+    end = whole_run(g_c, 0);
+    g_since = 0;
     steps = g_c->steps;
     finish(&a, g_c->in_trial == 0u);
     memory_after(0);
@@ -1059,21 +1244,13 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     put_memory(s);
     start(s);
     g_c->budget = g_c->limit = ~0ull;
-    g_now = at;
-    g_now_seed = seed;
     g_env_ran = 0;
     g_since = (LONG64)GetTickCount64();
-    end2 = call_run(g_c, 1);
+    end2 = whole_run(g_c, 1);
     g_since = 0;
     finish(&b, g_c->in_trial == 0u);
     memory_after(1);
     cov_done(0);
-    if (end == 1 && end2 == 1 && a.eip != b.eip && g_pristine[a.eip - LM_IMAGE_BASE] == 0xe8u && leaf_call(a.eip + 5u)
-        && b.eip - (a.eip + 5u + img32(a.eip - LM_IMAGE_BASE + 1u)) < 16u) {
-        ++g_leaf;
-        memory_done();
-        return;
-    }
     g_nan += same_nans(&a, &b);
     if (end != end2) {
         sprintf(detail, "%d %d at %08x %08x", end, end2, a.eip, b.eip);
@@ -1081,15 +1258,42 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     } else {
         what = differs(&a, &b, end == 0 && (at == 0x116b3215u || at == 0x116b3258u), detail);
     }
+    if (end2 == 4) {
+        ++g_landed;
+        memory_done();
+        return;
+    }
+    if (what != NULL && !g_tracing && !g_env_ran) {
+        /* the lifted run again, an instruction at a time, with the calls made that its hot code runs in place */
+        memset(g_written[1] + BASE_PAGES + g_n_extra, 0, PAGE_CAP - g_n_extra); /* pages only this run may touch */
+        put_memory(s);
+        start(s);
+        g_trace_n[0] = 0u;
+        g_tracing = 1;
+        end = whole_run(g_c, 0);
+        g_tracing = 0;
+        finish(&a, g_c->in_trial == 0u);
+        memory_after(0);
+        cov_done(0);
+        (void)same_nans(&a, &b);
+        if (end != end2) {
+            sprintf(detail, "%d %d at %08x %08x", end, end2, a.eip, b.eip);
+        } else if (differs(&a, &b, end == 0 && (at == 0x116b3215u || at == 0x116b3258u), detail) == NULL) {
+            ++g_leaf;
+            memory_done();
+            return;
+        }
+    }
     if (what != NULL && g_tracing) {
     } else if (what != NULL && g_env_ran) {
         ++g_env;
     } else if (what != NULL) {
-        memory_done();
-        if (leaf_alias(s, at, seed)) {
-            ++g_leaf;
-        } else {
-            report(at, seed, what, detail);
+        report(at, seed, what, detail);
+        if (g_show) {
+            uint32_t i, j;
+            memory_done();
+            trace_run(s, at, seed, &i, &j);
+            print_trace(i, j);
         }
     } else {
         if (g_case != NULL) {
@@ -1104,7 +1308,7 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
             g_nan += g_nan_stored;
             printf("NAN %08x seed %u epoch %u: %u dwords\n", at, seed, g_epoch, g_nan_stored);
         }
-        ++*(end == 0 ? &g_same : end == 1 ? &g_faults : &g_wild);
+        ++*(end == 0 || end == 5 ? &g_same : end == 1 ? &g_faults : &g_wild);
         if (g_bench && end == 0 && (g_case != NULL || steps >= BENCH_STEPS)) {
             bench(s, steps, a.eip);
         }
@@ -1137,21 +1341,12 @@ static void test_stop(uint32_t at, uint32_t seed) {
 
 /* Traces the run both ways. *at0, *at1: the rows they first differ in, or where one of them ends. */
 static void trace_run(const state *s, uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) {
-    static const uint32_t leaf[4] = {0x1011fe30u, 0x101206e0u, 0x10101a40u, 0x101028f0u};
-    uint32_t i, j, k;
-    if (g_trace[0] == NULL && ((g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0])) == NULL
-                               || (g_trace[1] = malloc(TRACE_CAP * sizeof *g_trace[1])) == NULL)) {
-        die("out of memory");
-    }
+    uint32_t i, j;
     g_trace_n[0] = g_trace_n[1] = 0u;
     g_tracing = 1;
     run_both(s, at, seed);
     g_tracing = 0;
     for (i = j = 0u; i < g_trace_n[0] && j < g_trace_n[1]; ++i, ++j) {
-        for (k = 0u; k < 4u && g_trace[0][i].eip != g_trace[1][j].eip; ++k) { /* a leaf the lifted code ran in place */
-            for (; j + 1u < g_trace_n[1] && g_trace[1][j].eip - leaf[k] < 16u; ++j) {
-            }
-        }
         if (memcmp(&g_trace[0][i], &g_trace[1][j], sizeof g_trace[0][i]) != 0) {
             break;
         }
@@ -1172,18 +1367,6 @@ static void print_trace(uint32_t i, uint32_t j) {
                    b->r[5], b->r[6], b->r[7]);
         }
     }
-}
-
-/* Whether a run differs from the return of a call on that the lifted code ran in place: the function read the slot of
- * its return address, which only the x64 code wrote. */
-static int leaf_alias(const state *s, uint32_t at, uint32_t seed) {
-    uint32_t i, j;
-    trace_run(s, at, seed, &i, &j);
-    if (g_show) {
-        print_trace(i, j);
-    }
-    return i > 0u && i < g_trace_n[0] && j < g_trace_n[1] && g_trace[0][i].eip == g_trace[1][j].eip && leaf_call(g_trace[0][i].eip)
-           && g_trace[0][i - 1u].eip == g_trace[0][i].eip - 5u;
 }
 
 static void test_trace(uint32_t at, uint32_t seed) {
@@ -1362,6 +1545,7 @@ int main(int argc, char **argv) {
     seed = strtoul(argv[8], NULL, 0);
     only = strtoul(argv[9], NULL, 16);
     g_exact = strcmp(argv[10], "1") == 0;
+    g_nest = strcmp(argv[4], "nest") == 0 || getenv("X64_NEST") != NULL;
     g_show = getenv("X64_SHOW") != NULL;
     g_x64 = 1;
     snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[2]);
@@ -1412,6 +1596,12 @@ int main(int argc, char **argv) {
     }
     n_probes = live_probe_set(NULL, &probes, &hits);
     x64_init(probes, n_probes);
+    g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0]);
+    g_trace[1] = malloc(TRACE_CAP * sizeof *g_trace[1]);
+    if (g_trace[0] == NULL || g_trace[1] == NULL) {
+        die("out of memory");
+    }
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main, 0u, FALSE, DUPLICATE_SAME_ACCESS);
     g_step_code = VirtualAlloc(NULL, 2u * LM_PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     if (g_step_code == NULL || AddVectoredExceptionHandler(1u, faults) == NULL || CreateThread(NULL, 0u, watch, NULL, 0u, NULL) == NULL) {
         die("cannot start");
@@ -1482,6 +1672,10 @@ int main(int argc, char **argv) {
     printf("%s part %u of %u: tested %u same %llu faulted %llu formless %llu wild %llu left-out %llu leaf %llu nan %llu "
            "landed %llu host %llu env %llu differences %llu covered %llu of %llu\n", argv[4], part, parts, tested, g_same, g_faults, g_formless, g_wild, g_budget_out,
            g_leaf, g_nan, g_landed, g_host, g_env, g_diffs, covered, total);
+    if (g_nest) {
+        printf("nest: calls %llu elsewhere %llu lift_leave %llu jump %llu threads-ended %llu left-lifted %llu left-x64 %llu\n", g_nested,
+               g_unwound[0], g_unwound[1], g_unwound[2], g_ended, g_crossed[0], g_crossed[1]);
+    }
     for (i = 0u; g_bench && i < g_n_rows; ++i) {
         const bench_row *w = &g_rows[i];
         printf("ROW %08x %u %llu %llu %llu %llu %u %u %u %u\n", w->entry, w->runs, w->steps, w->cycles[0], w->cycles[1],
