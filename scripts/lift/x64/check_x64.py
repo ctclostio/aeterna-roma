@@ -1,6 +1,6 @@
 """Checks generated/lifted/x64/game_x64.bin (translate.py) against the game's image, without starting the game.
 
-    python scripts/lift/x64/check_x64.py [code|entries|step|calls|stop|bench|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
+    python scripts/lift/x64/check_x64.py [code|entries|step|calls|stop|bench|cases|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
                                          [--cores efficiency|performance] [--address A]
 
 code      every translated instruction: its x64 code is disassembled again (capstone, 64-bit) and must be the text this
@@ -13,8 +13,10 @@ entries   what reads_flags of translate.py takes for granted. The functions that
 step      port/lifted_live/test_x64.c: each translated instruction run alone from random states beside the lifted code.
 stop      the same program: a request to stop the guest's threads is seen at every function's entry.
 mutants   translations with one deliberate mistake each (MUTANTS): code, and step or calls, must find every one.
-bench     calls, and the time per instruction both ways of the runs of 500 instructions or more.
 calls     the same program: each function run from random states through both, with everything it calls.
+bench     calls, and the time per instruction both ways of the runs of 500 instructions or more.
+cases     the same program: calls the game made, recorded by live.exe --native-capture, run again both ways, compared and
+          timed, and timed with the native stand-ins on. --rounds N: the first N of each entry point (0: all).
           Both run below normal priority on the efficiency cores of a hybrid processor, out of the way of what the user
           runs. The flags an instruction leaves undefined differ between the core types, so they are compared only with
           --cores performance, whose behaviour the lifted code has.
@@ -39,7 +41,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import translate  # noqa: E402
-from image import IMAGE_BASE, load_image  # noqa: E402
+from image import GENERATED, IMAGE_BASE, load_image  # noqa: E402
 
 WIDE = {"eax": "rax", "ecx": "rcx", "edx": "rdx", "ebx": "rbx", "ebp": "rbp", "esi": "rsi", "edi": "rdi", "esp": "r15"}
 REG = re.compile(r"\b(e?[abcd]x|e?[sb]p|e?[sd]i)\b")
@@ -369,7 +371,7 @@ def core_mask(performance: bool) -> int:
 
 
 def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: int, performance: bool = False, address: int = 0,
-             build: bool = True) -> int:
+             build: bool = True, cases: Path | None = None) -> int:
     """Runs test_x64.exe in jobs processes below normal priority, each on its part of the image."""
     import ctypes  # noqa: PLC0415
     import os  # noqa: PLC0415
@@ -381,24 +383,29 @@ def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: in
     env = {**os.environ, "PATH": f"{live};{os.environ['PATH']}"}
     parts, cov = jobs * max(limit, 1), [file.parent / f"cov_{what}_{k}.bin" for k in range(jobs)]
     runs = [subprocess.Popen([str(exe), str(live / "image.bin"), str(file), str(build_live.stack_bytes_table()), what, str(k),
-                              str(parts), str(rounds), str(seed), f"{address:x}", str(int(performance)), str(cov[k])], env=env, stdout=subprocess.PIPE,
+                              str(parts), str(rounds), str(seed), f"{address:x}", str(int(performance)), str(cov[k]), *([str(cases)] if cases else [])],
+                             env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
             for k in range(jobs)]
     for run in runs:
         if not ctypes.windll.kernel32.SetProcessAffinityMask(int(run._handle), ctypes.c_size_t(core_mask(performance))):
             raise SystemExit("SetProcessAffinityMask failed")
-    total, lines, failed = Counter(), [], 0
+    total, lines, failed, rows = Counter(), [], 0, {}
     for run in runs:
         out, err = run.communicate()
         failed |= run.returncode not in (0, 1)
-        lines += [line for line in out.splitlines() if line.startswith(("DIFF", "HANG", "NAN", "bench:"))]
+        lines += [line for line in out.splitlines() if line.startswith(("DIFF", "HANG", "NAN", "cases:"))]
+        for line in out.splitlines():
+            if line.startswith("ROW"):
+                _, entry, *numbers = line.split()
+                rows[entry] = np.array(numbers, np.int64) + rows.get(entry, 0)
         hit = re.search(r"tested .*", out)
         words = hit.group(0).replace(" of ", " all ").split() if hit else []
         total.update({k: int(v) for k, v in zip(words[::2], words[1::2])})
         if run.returncode not in (0, 1):
             print(f"  part ended with {run.returncode & 0xFFFFFFFF:#x}: {(out + err).strip()[-600:]}")
     covered = ""
-    if what in ("calls", "bench") and not failed:
+    if what in ("calls", "bench", "cases") and not failed:
         ran = np.bitwise_or.reduce([np.fromfile(p, np.uint8) for p in cov])
         covered = f", {int(ran.sum())} of {len(ran)} lifted instructions ran"
     print(f"{what}: " + ", ".join(f"{k} {total[k]}" for k in ("tested", "same", "faulted", "formless", "wild", "left-out", "leaf", "nan",
@@ -406,6 +413,15 @@ def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: in
           + f"{covered} ({time.perf_counter() - t0:.1f} s, {jobs} processes, {rounds} rounds, seed {seed})")
     for line in sorted(lines)[:60]:
         print("  " + line)
+    if what == "bench":
+        runs, steps, lifted, x64 = rows["00000000"][:4]
+        print(f"  {runs} runs of {steps} instructions: lifted {lifted / steps:.2f}, x64 {x64 / steps:.2f} time-stamp cycles per instruction")
+    if what == "cases":
+        print("  entry     calls  instructions   cycles per call: lifted       x64  stand-in   lifted/x64  returned faulted left strayed")
+        for entry, w in sorted(rows.items(), key=lambda r: -r[1][2]):
+            n = max(int(w[0]), 1)
+            print(f"  {entry} {w[0]:6d} {w[1] / n:13.0f} {w[2] / n:25.0f} {w[3] / n:9.0f} {w[4] / n:9.0f} {w[2] / max(w[3], 1):12.2f}"
+                  f" {w[5]:9d} {w[6]:7d} {w[7]:4d} {w[8]:7d}")
     if what == "step":  # nothing but the instructions without an x64 form may be handed back where the lifted code goes on
         forms = sum(n for _, n in json.loads(file.with_suffix(".json").read_text(encoding="utf-8"))["fallback"])
         if total["formless"] > forms * rounds:
@@ -477,12 +493,14 @@ def mutants(jobs: int, only: str) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "stop", "bench", "mutants"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "stop", "bench", "cases", "mutants"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--cores", choices=("efficiency", "performance"), default="efficiency", help="step, calls")
+    ap.add_argument("--cases", type=Path, default=GENERATED / "native_check" / "cases.bin",
+                    help="cases: the calls live.exe --native-capture recorded (scripts/lift/verify_native.py capture)")
     ap.add_argument("--only", default="", help="mutants: those with this in their name")
     ap.add_argument("--no-build", action="store_true", help="step, calls: use the test program as it was built last")
     ap.add_argument("--address", type=lambda v: int(v, 16), default=0, help="step, calls: only this instruction or function")
@@ -490,9 +508,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.what == "mutants":
         return mutants(args.jobs, args.only)
-    if args.what in ("step", "calls", "stop", "bench"):
+    if args.what in ("step", "calls", "stop", "bench", "cases"):
         return run_test(args.what, args.file, args.jobs, args.rounds, args.seed, args.limit, args.cores == "performance", args.address,
-                        not args.no_build)
+                        not args.no_build, args.cases if args.what == "cases" else None)
     t0 = time.perf_counter()
     entries = sorted(f.addr for f in translate.all_functions())
     probes = {a: i for i, a in enumerate(translate.live_probes.load_defaults())}

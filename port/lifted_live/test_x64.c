@@ -13,8 +13,15 @@
  *
  *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> bench <part> <parts> <rounds> <seed> <address> <exact>
  *
- * bench: calls, and each run that both ended alike after BENCH_STEPS instructions or more is made twice more each way,
- * timed, with its pages in place.
+ * bench: calls, and each run that both ended alike after BENCH_STEPS instructions or more is made BENCH_RUNS times more
+ * each way, timed, with its pages in place. The lifted functions run with their linked calls, as in live.exe.
+ *
+ *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> cases <part> <parts> <most> <seed> <address> <exact>
+ *                  <coverage> <cases.bin>
+ *
+ * cases: calls the game made, which live.exe --native-capture recorded (port/native/native_cases.h): each of the first
+ * <most> of every entry point (0: all) is run both ways from its recorded registers and bytes, compared as calls does,
+ * and timed as bench does, a third way with the native stand-ins on. Memory the record does not hold is zero.
  *
  * stop (the same arguments): with the page of the poll word taken away, as guest_interrupt of live_main.c does to stop the
  * guest's threads, every function must leave at its entry with the state it was entered with.
@@ -63,6 +70,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../native/native_cases.h"
 #include "live.h"
 
 #define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
@@ -76,10 +84,13 @@
 #define STACK_PAGES 4u
 #define TEB_LO 0x22000000u
 #define BASE_PAGES (POOL_PAGES + STACK_PAGES + 1u)
-#define PAGE_CAP 1024u /* other pages a run may touch */
+#define PAGE_CAP 8192u /* other pages a run may touch: a recorded call */
+#define PAGES_MADE_UP 1024u /* and a made-up one */
 #define BUDGET 50000ull
 #define TRANSFERS 200000u
 #define BENCH_STEPS 500u
+#define BENCH_RUNS 3
+#define LINK_ROOM (4u << 20)
 #define MAX_IMPORTS 4096u
 #define SHOWN 40u
 #define HANG_MS 20000u
@@ -112,6 +123,10 @@ static uint32_t g_image_size, g_epoch, g_import_pop[MAX_IMPORTS];
 static uint8_t *g_pristine;
 static uint8_t *g_cov, *g_cov_run; /* a byte per lifted instruction: ran in a compared run; ran in this run */
 static uint32_t *g_cov_off;
+static const native_case_head *g_case; /* the recorded call being run, or NULL */
+static uint32_t g_case_slot, g_case_ret; /* where its return address is on the stack; that address */
+static uint32_t g_page_cap = PAGES_MADE_UP, g_transfers = TRANSFERS;
+static uint64_t g_budget = BUDGET;
 
 /* ---- made-up values ---- */
 static uint32_t mix(uint32_t x) {
@@ -141,6 +156,10 @@ static uint32_t value(uint32_t x) {
 static void made_page(uint32_t pn, uint32_t *out) {
     const uint32_t base = g_epoch + pn * 0x9e3779b1u;
     uint32_t i;
+    if (g_case != NULL) {
+        memset(out, 0, LM_PAGE);
+        return;
+    }
     for (i = 0u; i < LM_PAGE / 4u; ++i) {
         out[i] = value(mix(base + i * 0x85ebca6bu));
     }
@@ -166,7 +185,7 @@ static int page_in(uint64_t where, int write) {
         return 0;
     }
     if (g_page[pn] == P_FREE) {
-        if (g_n_extra == PAGE_CAP) {
+        if (g_n_extra >= g_page_cap) {
             g_overflow = 1;
             return 0;
         }
@@ -175,7 +194,7 @@ static int page_in(uint64_t where, int write) {
         }
         made_page(pn, (uint32_t *)GP(pn << 12));
         g_page[pn] = P_EXTRA;
-    } else if (g_page[pn] == P_IMAGE && write && g_n_extra < PAGE_CAP) {
+    } else if (g_page[pn] == P_IMAGE && write && g_n_extra < g_page_cap) {
         VirtualProtect(GP(pn << 12), LM_PAGE, PAGE_READWRITE, &old);
         g_page[pn] = P_DIRTY;
     } else {
@@ -302,6 +321,7 @@ typedef struct state {
     uint32_t mxcsr;
     uint8_t x87[160]; /* fxsave: control, status and tag words, then ST0-7 */
     uint32_t imports, import_hash;
+    const uint8_t *fx; /* of a recorded call: its fxsave image */
 } state;
 static uint32_t g_imports, g_import_hash;
 
@@ -322,10 +342,19 @@ static void start(const state *s) {
     _mm256_zeroupper();
     live_fp_enter(c);
     memcpy(c->xmm, s->xmm, sizeof c->xmm);
-    for (k = 0u; k < s->imports; ++k) { /* of a starting state: how many values are on the x87 stack */
-        LIFT_TX(t_fld)((void *)&s->r[k & 7u]);
+    if (s->fx != NULL) {
+        __declspec(align(64)) uint8_t fx[512];
+        _fxsave64(fx);
+        memcpy(fx, s->fx, 6u); /* control, status and tag words, ST0-7 */
+        memset(fx + 6, 0, 18u);
+        memcpy(fx + 32, s->fx + 32, 128u);
+        _fxrstor64(fx);
+    } else {
+        for (k = 0u; k < s->imports; ++k) { /* of a starting state: how many values are on the x87 stack */
+            LIFT_TX(t_fld)((void *)&s->r[k & 7u]);
+        }
+        LIFT_TX(t_fldcw)((void *)s->x87);
     }
-    LIFT_TX(t_fldcw)((void *)s->x87);
     _mm_setcsr(s->mxcsr);
 }
 
@@ -449,7 +478,12 @@ static const char *differs(const state *a, const state *b, int flags, char *deta
 
 /* ---- lifted code ---- */
 static int find_fn(uint32_t eip) {
+    static uint64_t cache[1u << 18]; /* live_main.c's: address << 32 | function index */
+    const uint32_t slot = (eip ^ (eip >> 14)) & 0x3ffffu;
     uint32_t lo = 0u, hi = g_core->n_ranges;
+    if (eip != 0u && (uint32_t)(cache[slot] >> 32) == eip) {
+        return (int)(uint32_t)cache[slot];
+    }
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2u;
         const live_range *r = &g_core->ranges[mid];
@@ -458,6 +492,7 @@ static int find_fn(uint32_t eip) {
         } else if (eip >= r->hi) {
             lo = mid + 1u;
         } else {
+            cache[slot] = (uint64_t)eip << 32 | r->fn;
             return (int)r->fn;
         }
     }
@@ -747,11 +782,22 @@ static void test_step(uint32_t k, uint32_t seed) {
     memory_done();
 }
 
+/* Whether a call ends at a, an address inside the image. */
+static int after_call(uint32_t a) {
+    const uint8_t *b = g_pristine + (a - LM_IMAGE_BASE);
+    uint32_t k;
+    for (k = 2u; k < 8u; ++k) { /* call r/m32: ff /2, two to seven bytes */
+        if (b[-(int)k] == 0xffu && (b[1 - (int)k] >> 3 & 7u) == 2u) {
+            return 1;
+        }
+    }
+    return b[-5] == 0xe8u;
+}
+
 /* Whether a call can go to a, or return to it. */
 static int landing(uint32_t a) {
     static const uint32_t tail[3] = {0x103e703bu, 0x1093c35eu, 0x10b74e8eu}; /* check_x64.py entries: they read flags */
-    const uint8_t *b = g_pristine + (a - LM_IMAGE_BASE);
-    uint32_t lo = 0u, hi = g_core->n_fns, k;
+    uint32_t lo = 0u, hi = g_core->n_fns;
     if (a - LM_IMAGE_BASE - 8u >= g_image_size - 16u) {
         return 1; /* no code there: the run ends */
     }
@@ -762,12 +808,32 @@ static int landing(uint32_t a) {
     if (lo < g_core->n_fns && g_core->fns[lo].entry == a) {
         return a != tail[0] && a != tail[1] && a != tail[2];
     }
-    for (k = 2u; k < 8u; ++k) { /* call r/m32: ff /2, two to seven bytes */
-        if (b[-(int)k] == 0xffu && (b[1 - (int)k] >> 3 & 7u) == 2u) {
-            return 1;
+    return after_call(a);
+}
+
+/* The recorded call's return address, once its memory is in place: at the stack pointer when it was recorded at its
+ * function's entry; when it was recorded inside the function, the first address above that follows a call of it, or an
+ * indirect call when there is none. 0: not found. */
+static uint32_t case_slot(uint32_t esp, uint32_t len) {
+    const uint32_t entry = g_core->fns[find_fn(g_case->entry)].entry;
+    uint32_t at, v, to, other = 0u;
+    if (entry == g_case->entry) {
+        return esp;
+    }
+    for (at = esp; at + 4u <= esp + len; at += 4u) {
+        v = *(const uint32_t *)GP(at);
+        if (v - LM_IMAGE_BASE - 8u >= g_image_size - 16u || find_fn(v) < 0 || !after_call(v)) {
+            continue;
+        }
+        memcpy(&to, g_pristine + (v - LM_IMAGE_BASE) - 4u, 4u);
+        if (g_pristine[v - LM_IMAGE_BASE - 5u] == 0xe8u && to + v == entry) {
+            return at;
+        }
+        if (other == 0u && g_pristine[v - LM_IMAGE_BASE - 5u] != 0xe8u) {
+            other = at;
         }
     }
-    return b[-5] == 0xe8u;
+    return other;
 }
 
 /* 0: returned to the sentinel; 1: a fault or an instruction no lifted code runs; 2: control left for no code; 3: the
@@ -798,7 +864,10 @@ static int call_run(lift_ctx *c, int x64) {
         if (eip == RET_SENTINEL) {
             return 0;
         }
-        if (++n > TRANSFERS || g_overflow) {
+        if (g_case != NULL && c->r[LM_ESP] > g_case_slot && eip == g_case_ret) {
+            return 0;
+        }
+        if (++n > g_transfers || g_overflow) {
             return 3;
         }
         if (eip >= IMPORT_BASE && k < g_nimp && eip % IMPORT_STEP == 0u) {
@@ -827,7 +896,7 @@ static int call_run(lift_ctx *c, int x64) {
         if ((fn = find_fn(eip)) < 0) {
             return 2;
         }
-        if (!x64 && n > 1u && !g_tracing && !landing(eip)) {
+        if (!x64 && n > 1u && !g_tracing && g_case == NULL && !landing(eip)) {
             return 4;
         }
         if (g_tracing && !x64) {
@@ -839,45 +908,143 @@ static int call_run(lift_ctx *c, int x64) {
 }
 
 static int g_bench;
-static uint64_t g_bench_steps, g_bench_cycles[2], g_bench_runs;
+static int g_show; /* X64_SHOW in the environment: print where runs that differ start to, and where recorded calls fault */
 
-static void bench(const state *s, uint64_t steps) {
-    uint64_t best[2] = {~0ull, ~0ull};
-    static state end;
-    int k;
-    for (k = 0; k < 4; ++k) {
-        uint64_t t;
+typedef struct bench_row { /* of an entry point's recorded calls; of all made-up ones */
+    uint32_t entry, runs, ended[4]; /* ended: returned, faulted, left for no code, given up */
+    uint32_t strayed;               /* touched pages the record does not hold, the stack below it apart */
+    uint64_t steps, cycles[3];      /* lifted, x64, lifted with the native stand-ins on */
+} bench_row;
+static bench_row g_rows[64];
+static uint32_t g_n_rows = 1u;
+
+static bench_row *row_of(uint32_t entry) {
+    uint32_t i;
+    for (i = 0u; i < g_n_rows && g_rows[i].entry != entry; ++i) {
+    }
+    if (i == sizeof g_rows / sizeof g_rows[0]) {
+        die("too many entry points");
+    }
+    g_rows[i].entry = entry;
+    g_n_rows = i == g_n_rows ? i + 1u : g_n_rows;
+    return &g_rows[i];
+}
+
+/* What a run finds in memory besides the pages' own values. */
+static void put_memory(const state *s) {
+    const uint8_t *p = (const uint8_t *)(g_case + 1);
+    uint32_t i, frame = 0u;
+    if (g_case == NULL) {
         *(uint32_t *)GP(s->r[LM_ESP]) = RET_SENTINEL;
+        return;
+    }
+    for (p += g_case->n_ptrs * sizeof(native_case_ptr), i = 0u; i < g_case->n_ranges; ++i) {
+        const native_case_range *r = (const native_case_range *)p;
+        p += sizeof *r;
+        if ((r->flags & NATIVE_RANGE_IMAGE) == 0u || memcmp(GP(r->addr), p, r->len) != 0) {
+            memcpy(GP(r->addr), p, r->len);
+        }
+        if (s->r[LM_ESP] - r->addr < r->len) {
+            frame = r->addr + r->len - s->r[LM_ESP];
+        }
+        p += (r->len + 3u) & ~3u;
+    }
+    g_case_slot = case_slot(s->r[LM_ESP], frame);
+    g_case_ret = g_case_slot != 0u ? *(const uint32_t *)GP(g_case_slot) : 0u;
+}
+
+static void bench(const state *s, uint64_t steps, uint32_t end_at) {
+    static live_link_rec *recs;
+    static uint8_t *cov;
+    static uint32_t entered;
+    uint8_t *const cov_run = g_cov_run;
+    uint64_t best[3] = {~0ull, ~0ull, ~0ull};
+    static state end;
+    bench_row *row = row_of(g_case != NULL ? g_case->entry : 0u);
+    const int ways = g_case != NULL ? 3 : 2;
+    uint32_t i;
+    int k;
+    if (recs == NULL) {
+        cov = calloc((size_t)g_cov_off[g_core->n_fns] + 1u, 1u);
+        recs = calloc((size_t)g_core->n_fns + 1u, sizeof *recs);
+        if (cov == NULL || recs == NULL) {
+            die("out of memory");
+        }
+        for (i = 0u; i < g_core->n_fns; ++i) {
+            recs[i].fn = g_core->fns[i].fn;
+            recs[i].cov = cov + g_cov_off[i];
+            recs[i].entered = &entered;
+        }
+        recs[g_core->n_fns].cov = cov;
+        recs[g_core->n_fns].entered = &entered;
+    }
+    g_cov_run = cov;
+    for (k = 0; k < ways * BENCH_RUNS; ++k) {
+        const int way = k % ways;
+        uint64_t t;
+        int how;
+        put_memory(s);
+        live_native_set(way == 2);
+        live_link_set(recs, g_core->n_fns, find_fn, &g_stopping, &g_exit_tid, LINK_ROOM, way != 1);
         start(s);
         g_c->budget = g_c->limit = ~0ull;
         t = __rdtsc();
-        (void)call_run(g_c, k & 1);
+        how = call_run(g_c, way == 1);
         t = __rdtsc() - t;
-        best[k & 1] = t < best[k & 1] ? t : best[k & 1];
+        best[way] = t < best[way] ? t : best[way];
         finish(&end, g_c->in_trial == 0u);
-        memory_after(k & 1);
-        cov_done(0);
+        memory_after(way & 1);
+        if (how != 0 || end.eip != end_at) {
+            ++g_diffs;
+            printf("DIFF %08x: timed run %d ended with %d at %08x, not %08x\n", s->eip, k, how, end.eip, end_at);
+            break;
+        }
     }
-    g_bench_steps += steps;
-    g_bench_cycles[0] += best[0];
-    g_bench_cycles[1] += best[1];
-    ++g_bench_runs;
+    live_native_set(0);
+    live_link_set(NULL, 0u, NULL, NULL, NULL, 0u, 0);
+    g_n_ran = 0u;
+    g_cov_run = cov_run;
+    row->steps += steps;
+    for (k = 0; k < ways; ++k) {
+        row->cycles[k] += best[k];
+    }
+    ++row->runs;
 }
 
-static int leaf_alias(uint32_t at, uint32_t seed);
+static int leaf_alias(const state *s, uint32_t at, uint32_t seed);
+
+/* Whether the run touched a page its record does not hold, the stack below the call's apart. pages: the record's. */
+static int strayed(uint32_t pages) {
+    uint32_t i;
+    for (i = pages; i < g_n_extra; ++i) {
+        if ((g_extra[i] << 12) - ((g_case->r[LM_ESP] & ~(LM_PAGE - 1u)) - 0x40000u) > 0x40000u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void run_both(const state *s, uint32_t at, uint32_t seed);
 
 static void test_call(uint32_t at, uint32_t seed) {
-    static state s, a, b;
+    static state s;
+    random_state(&s, seed, 0);
+    s.eip = at;
+    s.flags[6] = 0u;
+    run_both(&s, at, seed);
+}
+
+static void run_both(const state *s, uint32_t at, uint32_t seed) {
+    static state a, b;
     char detail[96] = "";
     const char *what;
     int end, end2;
     uint64_t steps;
-    random_state(&s, seed, 0);
-    s.eip = at;
-    s.flags[6] = 0u;
-    *(uint32_t *)GP(s.r[LM_ESP]) = RET_SENTINEL;
-    start(&s);
-    g_c->budget = g_c->limit = BUDGET;
+    uint32_t pages;
+    put_memory(s);
+    pages = g_n_extra;
+    start(s);
+    g_c->budget = g_c->limit = g_budget;
     end = call_run(g_c, 0);
     steps = g_c->steps;
     finish(&a, g_c->in_trial == 0u);
@@ -889,8 +1056,8 @@ static void test_call(uint32_t at, uint32_t seed) {
         return;
     }
     cov_done(1);
-    *(uint32_t *)GP(s.r[LM_ESP]) = RET_SENTINEL;
-    start(&s);
+    put_memory(s);
+    start(s);
     g_c->budget = g_c->limit = ~0ull;
     g_now = at;
     g_now_seed = seed;
@@ -919,19 +1086,27 @@ static void test_call(uint32_t at, uint32_t seed) {
         ++g_env;
     } else if (what != NULL) {
         memory_done();
-        if (leaf_alias(at, seed)) {
+        if (leaf_alias(s, at, seed)) {
             ++g_leaf;
         } else {
             report(at, seed, what, detail);
         }
     } else {
+        if (g_case != NULL) {
+            bench_row *row = row_of(g_case->entry);
+            ++row->ended[end];
+            if (end == 1 && g_show) {
+                printf("FAULT %08x: at %08x, address %08x, after %llu instructions\n", at, a.eip, g_c->tb, steps);
+            }
+            row->strayed += (uint32_t)strayed(pages);
+        }
         if (g_nan_stored != 0u) {
             g_nan += g_nan_stored;
             printf("NAN %08x seed %u epoch %u: %u dwords\n", at, seed, g_epoch, g_nan_stored);
         }
         ++*(end == 0 ? &g_same : end == 1 ? &g_faults : &g_wild);
-        if (g_bench && end == 0 && steps >= BENCH_STEPS) {
-            bench(&s, steps);
+        if (g_bench && end == 0 && (g_case != NULL || steps >= BENCH_STEPS)) {
+            bench(s, steps, a.eip);
         }
     }
     memory_done();
@@ -961,7 +1136,7 @@ static void test_stop(uint32_t at, uint32_t seed) {
 }
 
 /* Traces the run both ways. *at0, *at1: the rows they first differ in, or where one of them ends. */
-static void trace_run(uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) {
+static void trace_run(const state *s, uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) {
     static const uint32_t leaf[4] = {0x1011fe30u, 0x101206e0u, 0x10101a40u, 0x101028f0u};
     uint32_t i, j, k;
     if (g_trace[0] == NULL && ((g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0])) == NULL
@@ -970,7 +1145,7 @@ static void trace_run(uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) 
     }
     g_trace_n[0] = g_trace_n[1] = 0u;
     g_tracing = 1;
-    test_call(at, seed);
+    run_both(s, at, seed);
     g_tracing = 0;
     for (i = j = 0u; i < g_trace_n[0] && j < g_trace_n[1]; ++i, ++j) {
         for (k = 0u; k < 4u && g_trace[0][i].eip != g_trace[1][j].eip; ++k) { /* a leaf the lifted code ran in place */
@@ -985,18 +1160,8 @@ static void trace_run(uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) 
     *at1 = j;
 }
 
-/* Whether a run differs from the return of a call on that the lifted code ran in place: the function read the slot of
- * its return address, which only the x64 code wrote. */
-static int leaf_alias(uint32_t at, uint32_t seed) {
-    uint32_t i, j;
-    trace_run(at, seed, &i, &j);
-    return i > 0u && i < g_trace_n[0] && j < g_trace_n[1] && g_trace[0][i].eip == g_trace[1][j].eip && leaf_call(g_trace[0][i].eip)
-           && g_trace[0][i - 1u].eip == g_trace[0][i].eip - 5u;
-}
-
-static void test_trace(uint32_t at, uint32_t seed) {
-    uint32_t i, j, k, from;
-    trace_run(at, seed, &i, &j);
+static void print_trace(uint32_t i, uint32_t j) {
+    uint32_t k, from;
     printf("traced %u lifted, %u x64 instructions; the same up to %u\n", g_trace_n[0], g_trace_n[1], i);
     for (from = i > 12u ? i - 12u : 0u, k = j - (i - from); from < i + 3u && from < g_trace_n[0]; ++from, ++k) {
         const trace_row *a = &g_trace[0][from], *b = k < g_trace_n[1] ? &g_trace[1][k] : a;
@@ -1007,6 +1172,99 @@ static void test_trace(uint32_t at, uint32_t seed) {
                    b->r[5], b->r[6], b->r[7]);
         }
     }
+}
+
+/* Whether a run differs from the return of a call on that the lifted code ran in place: the function read the slot of
+ * its return address, which only the x64 code wrote. */
+static int leaf_alias(const state *s, uint32_t at, uint32_t seed) {
+    uint32_t i, j;
+    trace_run(s, at, seed, &i, &j);
+    if (g_show) {
+        print_trace(i, j);
+    }
+    return i > 0u && i < g_trace_n[0] && j < g_trace_n[1] && g_trace[0][i].eip == g_trace[1][j].eip && leaf_call(g_trace[0][i].eip)
+           && g_trace[0][i - 1u].eip == g_trace[0][i].eip - 5u;
+}
+
+static void test_trace(uint32_t at, uint32_t seed) {
+    static state s;
+    uint32_t i, j;
+    random_state(&s, seed, 0);
+    s.eip = at;
+    s.flags[6] = 0u;
+    trace_run(&s, at, seed, &i, &j);
+    print_trace(i, j);
+}
+
+/* ---- recorded calls ---- */
+static void test_case(const native_case_head *h) {
+    static state s;
+    memset(&s, 0, sizeof s);
+    memcpy(s.r, h->r, sizeof s.r);
+    s.eip = h->entry;
+    memcpy(s.flags, h->flags, 7u);
+    memcpy(s.xmm, h->xmm, sizeof s.xmm);
+    s.mxcsr = h->mxcsr;
+    s.fx = h->fx;
+    g_case = h;
+    if (find_fn(h->entry) < 0) {
+        die("a recorded call of no lifted function");
+    }
+    run_both(&s, h->entry, h->call);
+    g_case = NULL;
+}
+
+/* 1: every range of the record is where this process can put it. */
+static int case_fits(const native_case_head *h, const uint8_t *end) {
+    const uint8_t *p = (const uint8_t *)(h + 1) + h->n_ptrs * sizeof(native_case_ptr);
+    uint32_t i;
+    uint64_t pn;
+    for (i = 0u; i < h->n_ranges; ++i) {
+        const native_case_range *r = (const native_case_range *)p;
+        for (pn = r->addr >> 12; pn <= ((uint64_t)r->addr + r->len - (r->len != 0u)) >> 12; ++pn) {
+            if (pn < 0x10u || pn >= 0xffff0u || g_page[pn] == P_HOST) {
+                return 0;
+            }
+        }
+        p += sizeof *r + ((r->len + 3u) & ~3u);
+    }
+    if (p != end) {
+        die("a record is not laid out as native_cases.h says");
+    }
+    return 1;
+}
+
+/* The file's records, each at a multiple of parts by its number; returns how many were run. */
+static uint32_t test_cases(const char *path, uint32_t part, uint32_t parts, uint32_t most, uint32_t only) {
+    const HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+    const HANDLE m = f != INVALID_HANDLE_VALUE ? CreateFileMappingA(f, NULL, PAGE_READONLY, 0u, 0u, NULL) : NULL;
+    const uint8_t *view = m != NULL ? MapViewOfFile(m, FILE_MAP_READ, 0u, 0u, 0u) : NULL;
+    const native_cases_file *head = (const native_cases_file *)view;
+    LARGE_INTEGER size;
+    uint64_t at;
+    uint32_t n = 0u, ran = 0u, unfit = 0u, seen[64] = {0};
+    if (view == NULL || !GetFileSizeEx(f, &size) || head->magic != NATIVE_CASES_MAGIC || head->version != NATIVE_CASES_VERSION
+        || head->head_size != sizeof(native_case_head)) {
+        die("cannot read the recorded calls");
+    }
+    for (at = sizeof *head; at + sizeof(native_case_head) <= (uint64_t)size.QuadPart; ++n) {
+        const native_case_head *h = (const native_case_head *)(view + at);
+        if (h->magic != NATIVE_CASE_MAGIC || h->size < sizeof *h || at + h->size > (uint64_t)size.QuadPart) {
+            break;
+        }
+        at += h->size;
+        if ((only != 0u && h->entry != only) || (seen[row_of(h->entry) - g_rows]++ >= most && most != 0u) || n % parts != part) {
+            continue;
+        }
+        if (!case_fits(h, view + at)) {
+            ++unfit;
+            continue;
+        }
+        test_case(h);
+        ++ran;
+    }
+    printf("cases: %u of the part's records need addresses this process does not have\n", unfit);
+    return ran;
 }
 
 /* ---- start ---- */
@@ -1097,13 +1355,14 @@ int main(int argc, char **argv) {
         return 2;
     }
     steps = strcmp(argv[4], "step") == 0;
-    g_bench = strcmp(argv[4], "bench") == 0;
+    g_bench = strcmp(argv[4], "bench") == 0 || strcmp(argv[4], "cases") == 0;
     part = strtoul(argv[5], NULL, 0);
     parts = strtoul(argv[6], NULL, 0);
     rounds = strtoul(argv[7], NULL, 0);
     seed = strtoul(argv[8], NULL, 0);
     only = strtoul(argv[9], NULL, 16);
     g_exact = strcmp(argv[10], "1") == 0;
+    g_show = getenv("X64_SHOW") != NULL;
     g_x64 = 1;
     snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[2]);
     reserve_guest();
@@ -1167,6 +1426,17 @@ int main(int argc, char **argv) {
     if (strcmp(argv[4], "stop") == 0) {
         VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);
     }
+    if (strcmp(argv[4], "cases") == 0) {
+        if (argc < 13) {
+            die("cases: no file");
+        }
+        g_page_cap = PAGE_CAP;
+        g_budget = 1ull << 40;
+        g_transfers = 0xffffffffu;
+        new_epoch(1u);
+        tested = test_cases(argv[12], part, parts, rounds, only);
+        rounds = 0u;
+    }
     for (r = 0u; r < rounds; ++r) {
         uint32_t n = steps ? g_x64_n : g_core->n_fns, first = 0u;
         if (only != 0u) { /* its block of values, as in a run of all */
@@ -1212,9 +1482,10 @@ int main(int argc, char **argv) {
     printf("%s part %u of %u: tested %u same %llu faulted %llu formless %llu wild %llu left-out %llu leaf %llu nan %llu "
            "landed %llu host %llu env %llu differences %llu covered %llu of %llu\n", argv[4], part, parts, tested, g_same, g_faults, g_formless, g_wild, g_budget_out,
            g_leaf, g_nan, g_landed, g_host, g_env, g_diffs, covered, total);
-    if (g_bench) {
-        printf("bench: %llu runs of %llu instructions: lifted %.2f, x64 %.2f time-stamp cycles per instruction\n", g_bench_runs,
-               g_bench_steps, (double)g_bench_cycles[0] / (double)g_bench_steps, (double)g_bench_cycles[1] / (double)g_bench_steps);
+    for (i = 0u; g_bench && i < g_n_rows; ++i) {
+        const bench_row *w = &g_rows[i];
+        printf("ROW %08x %u %llu %llu %llu %llu %u %u %u %u\n", w->entry, w->runs, w->steps, w->cycles[0], w->cycles[1],
+               w->cycles[2], w->ended[0], w->ended[1], w->ended[2], w->strayed);
     }
     if (!steps && argc > 11) { /* the coverage, for the union of the parts */
         FILE *f = fopen(argv[11], "wb");
