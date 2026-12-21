@@ -2774,11 +2774,7 @@ void live_native_10340da0(lift_ctx *c) {
     }
 }
 
-        _InterlockedIncrement64(&vfs_stats[1]);
-    }
-}
-
-/* ---- 0x112ddee0: VFS name-table insert-or-assign (name_insert.h) -------------------------------------------------
+/* ---- 0x112c1130: VFS name-table lookup (vfs_name_find.h) ---------------------------------------------------------
  * Capture at the entry: the frame [esp0 - 44, esp0 + 8), [this, this + 12), [arg1, arg1 + 4), [key + 8, key + 12),
  * the C-string up to and including its NUL byte, and each probed slot [slot, slot + 4) up to key or empty_name.
  * Pointers: ESP, ECX, [esp0 + 4] (arg1), arg1 (key), key + 8 (str), this (items), matched slot, and this + 8
@@ -3084,8 +3080,7 @@ static void cap_112da500(lift_ctx *c) {
                 cap_ptr(&k, NATIVE_PTR_MEM, esi);
             }
         }
-        cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(S + 0x1cu));
-        break;
+        /* fall through: 0x112da8d8 and l_8e7 jump to 0x112da74c (r_25), which reads [S+0x18] and [S+0x24] */
     case 0x112da74cu:
     case 0x112da947u:
     case 0x112da76au:

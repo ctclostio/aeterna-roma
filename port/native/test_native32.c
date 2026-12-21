@@ -6463,6 +6463,15 @@ static __declspec(noinline) int run_native_vfs(uint32_t fs_base, uint32_t eip, c
     return st;
 }
 
+static __declspec(noinline) int vfs_try_rd32(uint32_t addr, uint32_t *out) {
+    __try {
+        *out = native_rd32(addr);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
 static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uint32_t fl, int rec, const char *head,
                         vfs_stats *st) {
     native_vfs_out o;
@@ -6471,7 +6480,10 @@ static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uin
     int ok, nat, bad = 0;
     ++st->from[vfs_start_index(eip)];
     vfs_stubs(1);
-    if (fs_base != 0u) *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu) = native_rd32(fs_base + 0x2cu);
+    if (fs_base != 0u) {
+        uint32_t tls_ptr = 0u;
+        *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu) = vfs_try_rd32(fs_base + 0x2cu, &tls_ptr) ? tls_ptr : 0u;
+    }
     ok = run_seg(eip, r, fl);
     *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu) = saved_tls;
     vfs_stubs(0);
@@ -6479,6 +6491,12 @@ static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uin
     if (rec) {
         runs_copy(1);
         runs_copy(2);
+        memcpy(g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+        memcpy(g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+        memcpy(g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
+        memcpy(NATIVE_GP(VFS_BSS_LO), g_vfs_bss[0], 0x2000u);
+        memcpy(NATIVE_GP(VFS_BSS_VEC), g_vfs_vec[0], 0x1000u);
+        memcpy(NATIVE_GP(VFS_BSS_TLS), g_vfs_tls[0], 0x1000u);
     } else {
         vfs_mem(1);
         vfs_mem(2);
@@ -6523,6 +6541,9 @@ static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uin
         bad |= cmp_u32("EFLAGS", so.fl & mask, sn.fl & mask);
         if (rec) {
             bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+            bad |= cmp_bytes("memory", VFS_BSS_LO, g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+            bad |= cmp_bytes("memory", VFS_BSS_VEC, g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+            bad |= cmp_bytes("memory", VFS_BSS_TLS, g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
         } else {
             bad |= vfs_mem_cmp("memory", so.r[4]);
         }
@@ -6724,6 +6745,9 @@ static void rec_vfs(const native_case_head *h, uint32_t delta, const char *head,
     native_wr32(S + 0x8cu, (uint32_t)(uintptr_t)&seg_stop);
     if (h->fs_base != 0u) fs_base = h->fs_base + delta;
     runs_copy(0);
+    memcpy(g_vfs_bss[0], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+    memcpy(g_vfs_vec[0], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+    memcpy(g_vfs_tls[0], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
     vfs_compare(h->entry, fs_base, r, fl, 1, head, st);
 }
 #define STEER_LO NATIVE_STEER_ENTRY
@@ -6914,6 +6938,9 @@ static void steer_compare(uint32_t eip, const uint32_t r[8], uint32_t fl, const 
         bad |= cmp_fp(&so, &sn);
         if (rec) {
             bad |= rec_cmp("memory", 1, so.r[4] - 4u, so.r[4], 0);
+            bad |= cmp_bytes("memory", VFS_BSS_LO, g_vfs_bss[1], NATIVE_GP(VFS_BSS_LO), 0x2000u);
+            bad |= cmp_bytes("memory", VFS_BSS_VEC, g_vfs_vec[1], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
+            bad |= cmp_bytes("memory", VFS_BSS_TLS, g_vfs_tls[1], NATIVE_GP(VFS_BSS_TLS), 0x1000u);
         } else {
             bad |= steer_mem_cmp("memory", 1, so.r[4]);
         }
@@ -9226,7 +9253,6 @@ int main(int argc, char **argv) {
     memset(&wsst, 0, sizeof wsst);
     for (it = 0; it < iters; ++it) {
         wstr_case(it, &wsst);
-    }
     }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
