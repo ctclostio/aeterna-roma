@@ -1,0 +1,39 @@
+"""scripts/lift/play.py: what it would start, without starting it."""
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import play  # noqa: E402
+
+
+class Play(unittest.TestCase):
+    def test_no_limit_and_no_script(self):
+        cmd = play.command(Path("C:/x/live.exe"), Path("C:/p"), False, [])
+        for limit in ("--max-insns", "--max-frames", "--max-seconds"):
+            self.assertEqual(cmd[cmd.index(limit) + 1], "0")
+        for scripted in ("--input", "--stop-after", "--x64"):
+            self.assertNotIn(scripted, cmd)
+        self.assertEqual(play.command(Path("C:/x/live.exe"), Path("C:/p"), True, ["--front", "0"])[-4:], ["--x64", "1", "--front", "0"])
+
+    def test_saves_outlast_the_checkout(self):
+        self.assertNotIn(ROOT, play.HOME.parents)
+        self.assertNotIn("The Creative Assembly", play.HOME.parts)
+
+    def test_dry_run_and_missing_build_start_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(play, "LIVE", Path(folder) / "live"), \
+                mock.patch.object(play.run_log, "run", side_effect=AssertionError("started")), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(play.main(["--dry-run", "--profile", folder]), 0)
+            self.assertIn("--max-seconds 0", out.getvalue())
+            self.assertEqual(play.main(["--profile", folder]), 2)
+            self.assertIn("not built", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4257,7 +4257,18 @@ SHIM(GetCursorPos) {
         (void)c; LAST_ERROR(); return (uint32_t)ok;
     }
 }
-SHIM(SetCursorPos) { (void)c; (void)a; return 1u; /* do not hijack host pointer */ }
+/* The camera's mouse-look moves the pointer: while its button is held 0x10c8ab00 puts the pointer back where the button
+ * went down each time it comes within 0.2% of the client area's edge (0x117db0d0, 0x117db0d4), and 0x10c89330 does when
+ * the button is let go; without that the camera stops turning at the screen's edge. 0x1103c6d0 is the third caller.
+ * While a script runs the game's pointer is the script's and stays where it is. Unlike the original's, the pointer is
+ * not moved while another program's window is in front. */
+SHIM(SetCursorPos) {
+    BOOL ok;
+    (void)c;
+    if (inp_active(&g_inp) || g_main_hwnd == NULL || GetForegroundWindow() != g_main_hwnd) return 1u;
+    ok = SetCursorPos((int)(int32_t)a[0], (int)(int32_t)a[1]);
+    LAST_ERROR(); return (uint32_t)ok;
+}
 SHIM(GetAsyncKeyState) {
     uint32_t r = (uint32_t)(uint16_t)GetAsyncKeyState((int)(int32_t)a[0]);
     (void)c;
