@@ -310,7 +310,7 @@ class StepsTest(GateTest):
         printed = io.StringIO()
         quiet = {name: mock.patch.object(gate, name, lambda *a, t=(said or {}).get(name, "fine"): (True, t)) for name in
                  ("step_ledger", "step_bridge", "step_input", "step_fast_rt", "step_live_rt", "step_native", "step_native_admit", "step_sync",
-                  "step_atomic", "step_heap", "step_audio", "step_openssl")}
+                  "step_atomic", "step_heap", "step_audio", "step_openssl", "step_x64")}
         with mock.patch.object(gate, "IMAGE_PATH", image_path), mock.patch.object(gate, "command", command), \
                 mock.patch.object(gate, "selftest", lambda name, *a: (self.events.append(f"selftest {name}"),
                                                                       EH_PASSED if name == "eh" else REENTERED)[1]), \
@@ -354,7 +354,7 @@ class StepsTest(GateTest):
         for name in ("build", *gate.NEEDS_BUILD):
             self.assertIn(f"FAILED   {name} (", printed)
         self.assertEqual(printed.count("not run: the build step failed"), len(gate.NEEDS_BUILD))
-        self.assertIn("gate: FAILED: build, start-up, entry, first-thread, eh, re-entry, run", printed)
+        self.assertIn("gate: FAILED: build, x64, start-up, entry, first-thread, eh, re-entry, run", printed)
 
     def test_quick_and_no_built_tier_skip_them(self):
         for argv, image, why in ((("--quick",), True, "--quick"), ((), False, "no game image or no built tier in this checkout")):

@@ -22,6 +22,7 @@ cases     the same program: calls the game made, recorded by live.exe --native-c
           runs. The flags an instruction leaves undefined differ between the core types, so they are compared only with
           --cores performance, whose behaviour the lifted code has.
 
+  all     code, entries, stop, step, calls, nest and live side by side, about a minute: gate.py's x64 step.
   live    live.exe's own dispatch loop, imports, fault handlers, exceptions, threads and stops (port/lifted_live/
           test_x64_live.c includes live_main.c): the C runtime started and used by both, no code of the game's start-up.
 
@@ -562,9 +563,35 @@ def live(build: bool) -> int:
     return bad != 0
 
 
+# all: what each check runs with, side by side; about a minute on 16 efficiency cores.
+ALL = (["code", "--jobs", "10"], ["entries"], ["stop", "--jobs", "2"], ["step", "--jobs", "4"], ["calls", "--jobs", "4", "--rounds", "2"],
+       ["nest", "--jobs", "4", "--rounds", "2"], ["live"])
+
+
+def everything(seed: int, build: bool) -> int:
+    """Every check but the slow or special ones (bench, cases, mutants), one line for each."""
+    import subprocess
+    if build:
+        build_test()
+        build_live_test()
+    t0, bad = time.perf_counter(), []
+    runs = [(args[0], subprocess.Popen([sys.executable, __file__, *args, "--no-build", "--seed", str(seed)], stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, errors="replace")) for args in ALL]
+    for name, proc in runs:
+        text = proc.communicate()[0].strip()
+        lines = text.splitlines() or ["(no output)"]
+        if proc.returncode != 0:
+            bad.append(name)
+            print(f"{name} FAILED (exit code {proc.returncode}):\n" + "\n".join(lines[-20:]))
+        else:
+            print(next((line for line in lines if line.startswith(f"{name}: ")), lines[-1])[:300])
+    print(f"x64: {', '.join(bad) + ' failed' if bad else 'all passed'} ({time.perf_counter() - t0:.0f} s)")
+    return bool(bad)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "all"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -577,6 +604,8 @@ def main(argv=None) -> int:
     ap.add_argument("--address", type=lambda v: int(v, 16), default=0, help="step, calls: only this instruction or function")
     ap.add_argument("--file", type=Path, default=translate.OUT)
     args = ap.parse_args(argv)
+    if args.what == "all":
+        return everything(args.seed, not args.no_build)
     if args.what == "live":
         return live(not args.no_build)
     if args.what == "mutants":
