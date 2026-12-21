@@ -265,7 +265,8 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("stop_after_arm(", self.between(text, "static void input_log(", "SHIM(OutputDebugStringA)"))
         thread = self.between(text, "static DWORD WINAPI stop_after_thread(", "static void stop_after_arm(")
         self.assertIn("_InterlockedExchange(&g_event_stop_hit, 1);", thread)
-        self.assertIn("_InterlockedExchange(&g_stopping, 1);", thread)
+        self.assertIn("guest_interrupt(&g_stopping, 1);", thread)
+        self.assertIn("_InterlockedExchange(flag, value);", self.between(text, "static void guest_interrupt(", "\n}\n"))
         self.assertIn('printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\\n"', text)
         main = text[text.index("\nint main(int argc, char **argv) {"):]
         self.assertIn("g_event_stop_hit != 0", main[main.rindex("return (stopped"):])

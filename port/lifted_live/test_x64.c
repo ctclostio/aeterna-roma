@@ -1,0 +1,1227 @@
+/*
+ * test_x64.c - the game's code translated to x64 (x64_rt.h, x64_stubs.asm) against its lifted functions, in a console
+ * process linked against lifted.dll. It starts no game and opens no window: it maps the game's image and runs single
+ * functions of it on made-up states. scripts/lift/x64/check_x64.py run builds it and reads its output.
+ *
+ *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> step|calls <part> <parts> <rounds> <seed> <address>
+ *                  <exact> [coverage]
+ *
+ *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> trace <seed> <epoch> 1 0 <address> 1
+ *
+ * trace: one run of calls again (the numbers of its DIFF line), both ways instruction by instruction, up to the first
+ * one they start from different registers.
+ *
+ *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> bench <part> <parts> <rounds> <seed> <address> <exact>
+ *
+ * bench: calls, and each run that both ended alike after BENCH_STEPS instructions or more is made twice more each way,
+ * timed, with its pages in place.
+ *
+ * stop (the same arguments): with the page of the poll word taken away, as guest_interrupt of live_main.c does to stop the
+ * guest's threads, every function must leave at its entry with the state it was entered with.
+ *
+ * address: only that instruction or function (hexadecimal; 0: all). exact: 1 on a performance core, whose undefined flags
+ * the lifted code has (docs/lifted_tier.md); 0 elsewhere, where step does not compare them.
+ *
+ * step: every translated instruction alone, from a random state: the lifted function for one step, then the
+ * instruction's x64 code under the processor's trap flag until it reaches the start of another guest instruction or
+ * leaves. Both must end at the same guest address with the same state. Where the lifted instruction faults, the x64 code
+ * must be handed back with the state it started from; so must an instruction without an x64 form.
+ *
+ * calls: every function called, and entered at a random instruction, from a random state: once through the lifted
+ * functions, once as run() does it with --x64 1. Calls go wherever the code goes; an import returns a made-up value and
+ * pops what its stdcall name says. A run the lifted code does not finish in BUDGET instructions or PAGE_CAP pages is
+ * left out and counted.
+ *
+ * Compared: the eight registers, EIP, the status flags and DF, XMM0-7, MXCSR, the x87 state without its last-instruction
+ * fields, the imports called with their arguments, and every byte of guest memory. Of whole functions, only the two whose
+ * callers read the flags they return (translate.py FLAG_RESULTS) are held to the flags: elsewhere the translation drops
+ * them after a return.
+ *
+ * The lifted hot code runs four two- to five-instruction functions in place of calls to them (live_ops.py INLINE_LEAFS)
+ * and does not write their return addresses on the stack. step makes those calls itself; calls lets a dword differ that
+ * holds such a return address in the x64 run, and leaves out a run that faults in one of them or reads that very slot
+ * through a made-up pointer (leaf). It also compiles ADDPS and
+ * MULPS to C that may swap the operands, so of two NaNs it may return the other one: such lanes, and dwords of memory
+ * that are NaNs in both runs, are counted (nan), and a run that stored one is listed (NAN).
+ *
+ * calls also leaves out, and counts:
+ *   landed   control goes to an address no code calls or returns to, which made-up pointers and return addresses do. The
+ *            code there may read flags the translation has dropped after a return, for no caller of its functions does.
+ *   host     the lifted code faults on a page of the low 4 GiB that Windows keeps in every process (0x7ffe0000).
+ *   env      fnsave or fnstenv ran, and memory or registers differ: the lifted code keeps the address of the last x87
+ *            instruction itself, so the image it stores has another one after x64 code.
+ *
+ * Guest memory: the image at its address, a pool, a stack and a thread block, all of pointer-rich values; any other
+ * address outside the first and last 64 KiB gets a page of such values when it is first touched.
+ */
+#include <windows.h>
+#include <immintrin.h>
+#include <intrin.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "live.h"
+
+#define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
+#define IMPORT_BASE 0xfffe0000u
+#define IMPORT_STEP 8u
+#define RET_SENTINEL 0xfffffff0u
+#define RING 16u
+#define POOL_LO 0x30000000u
+#define POOL_PAGES 16u
+#define STACK_LO 0x21000000u
+#define STACK_PAGES 4u
+#define TEB_LO 0x22000000u
+#define BASE_PAGES (POOL_PAGES + STACK_PAGES + 1u)
+#define PAGE_CAP 1024u /* other pages a run may touch */
+#define BUDGET 50000ull
+#define TRANSFERS 200000u
+#define BENCH_STEPS 500u
+#define MAX_IMPORTS 4096u
+#define SHOWN 40u
+#define HANG_MS 20000u
+
+/* ---- what x64_rt.h uses of live_main.c ---- */
+typedef struct run_level {
+    struct run_level *outer;
+    uint32_t ceil;
+} run_level;
+static __declspec(thread) lift_ctx *g_c;
+static __declspec(thread) run_level *g_level;
+static __declspec(thread) uint32_t g_ring[RING];
+static __declspec(thread) uint64_t g_thread_transfers;
+static __declspec(thread) int g_thread_exiting;
+static volatile long g_stopping, g_exit_tid;
+static void *g_x64_poll;
+static uint32_t g_nimp;
+static uint16_t *g_pprot;
+static DWORD host_prot(uint32_t p) {
+    return p;
+}
+static void die(const char *what) {
+    fprintf(stderr, "test_x64: %s (error %lu)\n", what, GetLastError());
+    exit(2);
+}
+#include "x64_rt.h"
+
+static const live_core *g_core;
+static uint32_t g_image_size, g_epoch, g_import_pop[MAX_IMPORTS];
+static uint8_t *g_pristine;
+static uint8_t *g_cov, *g_cov_run; /* a byte per lifted instruction: ran in a compared run; ran in this run */
+static uint32_t *g_cov_off;
+
+/* ---- made-up values ---- */
+static uint32_t mix(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+
+static uint32_t value(uint32_t x) {
+    const uint32_t v = x >> 4;
+    float f;
+    switch (x & 15u) {
+    case 7u: case 8u: return v & 0xffu;
+    case 9u: return 0u;
+    case 10u: f = (float)((int)(v % 4000u) - 2000) / 16.0f; memcpy(&x, &f, 4u); return x;
+    case 11u: return g_core->fns[v % g_core->n_fns].entry;
+    case 12u: return v & 3u;
+    case 13u: return mix(x);
+    case 14u: return 0xffffffffu - (v & 15u);
+    case 15u: return LM_IMAGE_BASE + (v % g_image_size & ~3u);
+    default: return POOL_LO + (v % (POOL_PAGES * LM_PAGE - 256u) & ~3u);
+    }
+}
+
+static void made_page(uint32_t pn, uint32_t *out) {
+    const uint32_t base = g_epoch + pn * 0x9e3779b1u;
+    uint32_t i;
+    for (i = 0u; i < LM_PAGE / 4u; ++i) {
+        out[i] = value(mix(base + i * 0x85ebca6bu));
+    }
+    if (pn == TEB_LO >> 12) {
+        out[6] = TEB_LO;
+    }
+}
+
+/* ---- guest memory ---- */
+enum { P_FREE, P_HOST, P_IMAGE, P_BASE, P_EXTRA, P_DIRTY };
+static uint8_t g_page[1u << 20];
+static uint32_t g_base[BASE_PAGES];
+static uint8_t *g_base_init;
+static uint32_t g_extra[PAGE_CAP], g_n_extra; /* pages beyond the base ones: made-up, or of the image and written to */
+static uint8_t *g_after[2];                   /* BASE_PAGES + PAGE_CAP pages: each written page as the run left it */
+static uint8_t g_written[2][BASE_PAGES + PAGE_CAP];
+static volatile int g_overflow;
+
+static int page_in(uint64_t where, int write) {
+    const uint32_t pn = (uint32_t)(where >> 12);
+    DWORD old;
+    if (where < 0x10000u || where >= 0xffff0000u) {
+        return 0;
+    }
+    if (g_page[pn] == P_FREE) {
+        if (g_n_extra == PAGE_CAP) {
+            g_overflow = 1;
+            return 0;
+        }
+        if (VirtualAlloc(GP(pn << 12), LM_PAGE, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+            die("cannot commit a guest page");
+        }
+        made_page(pn, (uint32_t *)GP(pn << 12));
+        g_page[pn] = P_EXTRA;
+    } else if (g_page[pn] == P_IMAGE && write && g_n_extra < PAGE_CAP) {
+        VirtualProtect(GP(pn << 12), LM_PAGE, PAGE_READWRITE, &old);
+        g_page[pn] = P_DIRTY;
+    } else {
+        g_overflow |= g_page[pn] == P_IMAGE && write;
+        return 0;
+    }
+    g_extra[g_n_extra++] = pn;
+    return 1;
+}
+
+/* Page i of the run as it was before it. */
+static const uint8_t *page_before(uint32_t i) {
+    static uint32_t made[LM_PAGE / 4u];
+    const uint32_t pn = i < BASE_PAGES ? g_base[i] : g_extra[i - BASE_PAGES];
+    if (i < BASE_PAGES) {
+        return g_base_init + i * LM_PAGE;
+    }
+    if (g_page[pn] == P_DIRTY) {
+        return g_pristine + ((pn << 12) - LM_IMAGE_BASE);
+    }
+    made_page(pn, made);
+    return (const uint8_t *)made;
+}
+
+/* Keeps what run w wrote and puts every page back. */
+static void memory_after(int w) {
+    uint32_t i;
+    for (i = 0u; i < BASE_PAGES + g_n_extra; ++i) {
+        const uint32_t pn = i < BASE_PAGES ? g_base[i] : g_extra[i - BASE_PAGES];
+        const uint8_t *init = page_before(i);
+        g_written[w][i] = memcmp(GP(pn << 12), init, LM_PAGE) != 0;
+        if (g_written[w][i]) {
+            memcpy(g_after[w] + (size_t)i * LM_PAGE, GP(pn << 12), LM_PAGE);
+            memcpy(GP(pn << 12), init, LM_PAGE);
+        }
+    }
+    for (; i < BASE_PAGES + PAGE_CAP && w == 0; ++i) {
+        g_written[0][i] = 0u; /* pages only the second run may touch */
+    }
+}
+
+static void memory_done(void) {
+    uint32_t i;
+    DWORD old;
+    for (i = 0u; i < g_n_extra; ++i) {
+        const uint32_t pn = g_extra[i];
+        if (g_page[pn] == P_DIRTY) {
+            VirtualProtect(GP(pn << 12), LM_PAGE, PAGE_READONLY, &old);
+            g_page[pn] = P_IMAGE;
+        } else {
+            VirtualFree(GP(pn << 12), LM_PAGE, MEM_DECOMMIT);
+            g_page[pn] = P_FREE;
+        }
+    }
+    g_n_extra = 0u;
+    g_overflow = 0;
+}
+
+static uint32_t img32(uint32_t rva) {
+    uint32_t v;
+    memcpy(&v, g_pristine + rva, 4u);
+    return v;
+}
+
+/* Whether a is a call the lifted hot code may run in place, by its return address. */
+static int leaf_call(uint32_t ret) {
+    const uint32_t at = ret - 5u;
+    uint32_t to;
+    if (at - LM_IMAGE_BASE >= g_image_size - 8u || g_pristine[at - LM_IMAGE_BASE] != 0xe8u) {
+        return 0;
+    }
+    memcpy(&to, g_pristine + (at - LM_IMAGE_BASE) + 1u, 4u);
+    to += ret;
+    return to == 0x1011fe30u || to == 0x101206e0u || to == 0x10101a40u || to == 0x101028f0u;
+}
+
+static uint32_t g_nan_stored; /* by the run compared last */
+
+static int is_nan(uint32_t v) {
+    return (v & 0x7fffffffu) > 0x7f800000u;
+}
+
+static int memory_same(uint32_t *where) {
+    uint32_t i, k, o, x, y;
+    for (i = 0u; i < BASE_PAGES + g_n_extra; ++i) {
+        const uint8_t *a, *b;
+        if (!g_written[0][i] && !g_written[1][i]) {
+            continue;
+        }
+        a = g_written[0][i] ? g_after[0] + (size_t)i * LM_PAGE : page_before(i);
+        b = g_written[1][i] ? g_after[1] + (size_t)i * LM_PAGE : page_before(i);
+        for (k = memcmp(a, b, LM_PAGE) == 0 ? LM_PAGE : 0u; k < LM_PAGE; ++k) {
+            if (a[k] != b[k]) {
+                for (o = 0u; o < 4u; ++o) { /* the dword that starts o bytes back, wherever it is aligned */
+                    if (k < o || k - o + 4u > LM_PAGE) {
+                        continue;
+                    }
+                    memcpy(&x, a + k - o, 4u);
+                    memcpy(&y, b + k - o, 4u);
+                    if (is_nan(x) && is_nan(y)) {
+                        ++g_nan_stored;
+                        break;
+                    }
+                    if (leaf_call(y)) {
+                        break;
+                    }
+                }
+                if (o == 4u) {
+                    *where = ((i < BASE_PAGES ? g_base[i] : g_extra[i - BASE_PAGES]) << 12) + k;
+                    return 0;
+                }
+                k += 3u - o;
+            }
+        }
+    }
+    return 1;
+}
+
+/* ---- states ---- */
+typedef struct state {
+    uint32_t r[8], eip;
+    uint8_t flags[7]; /* cf pf af zf sf of df */
+    uint8_t xmm[8][16];
+    uint32_t mxcsr;
+    uint8_t x87[160]; /* fxsave: control, status and tag words, then ST0-7 */
+    uint32_t imports, import_hash;
+} state;
+static uint32_t g_imports, g_import_hash;
+
+LIFT_THUNK(t_fld) = {0xd9, 0x01, 0xc3};   /* fld dword ptr [rcx]; ret */
+LIFT_THUNK(t_fldcw) = {0xd9, 0x29, 0xc3}; /* fldcw word ptr [rcx]; ret */
+
+static void start(const state *s) {
+    lift_ctx *c = g_c;
+    uint32_t k;
+    memcpy(c->r, s->r, sizeof c->r);
+    c->eip = s->eip;
+    memcpy(&c->cf, s->flags, 7u);
+    memset(c->ymm_hi, 0, sizeof c->ymm_hi);
+    c->steps = 0u;
+    c->status = LM_S_OK;
+    c->tkind = 0u;
+    g_imports = g_import_hash = 0u;
+    _mm256_zeroupper();
+    live_fp_enter(c);
+    memcpy(c->xmm, s->xmm, sizeof c->xmm);
+    for (k = 0u; k < s->imports; ++k) { /* of a starting state: how many values are on the x87 stack */
+        LIFT_TX(t_fld)((void *)&s->r[k & 7u]);
+    }
+    LIFT_TX(t_fldcw)((void *)s->x87);
+    _mm_setcsr(s->mxcsr);
+}
+
+/* stopped: the lifted runtime ended the run and has put the host's floating-point state back. */
+static void finish(state *s, int stopped) {
+    __declspec(align(64)) uint8_t fx[512];
+    lift_ctx *c = g_c;
+    const uint8_t *from = c->fx;
+    if (!stopped) {
+        _fxsave64(fx);
+        _mm_setcsr(c->host_mxcsr);
+        _xrstor64(c->host_fx, 1u);
+        c->in_trial = 0u;
+        from = fx;
+    }
+    memcpy(s->r, c->r, sizeof s->r);
+    s->eip = c->eip;
+    memcpy(s->flags, &c->cf, 7u);
+    memcpy(s->xmm, c->xmm, sizeof s->xmm);
+    s->mxcsr = lm_get32(from + LM_FX_MXCSR);
+    memcpy(s->x87, from, sizeof s->x87);
+    memset(s->x87 + 6, 0, 26u);
+    s->imports = g_imports;
+    s->import_hash = g_import_hash;
+}
+
+static void random_state(state *s, uint32_t seed, int string) {
+    static const uint32_t csr[8] = {0x1f80u, 0x1f80u, 0x1f80u, 0x1f80u, 0x1f80u, 0x9fc0u, 0x3f80u, 0x1fa1u};
+    static const uint16_t fcw[8] = {0x027fu, 0x027fu, 0x027fu, 0x027fu, 0x027fu, 0x007fu, 0x037fu, 0x0e7fu};
+    uint32_t k, x = mix(seed);
+    memset(s, 0, sizeof *s);
+    for (k = 0u; k < 8u; ++k) {
+        s->r[k] = value(x = mix(x + k + 1u));
+    }
+    s->r[LM_ESP] = STACK_LO + 0x2000u + (x >> 7 & 0x1ffu) * 4u;
+    if ((x & 3u) != 0u) {
+        s->r[LM_EBP] = s->r[LM_ESP] + (x >> 16 & 0x7fu) * 4u;
+    }
+    x = mix(x);
+    if ((x & 3u) == 0u) {
+        s->r[LM_EDX] = 0u; /* a division that does not overflow */
+    }
+    if (string) {
+        s->r[LM_ECX] = x >> 2 & 31u;
+    }
+    for (k = 0u; k < 6u; ++k) {
+        s->flags[k] = (uint8_t)(x >> (8u + k) & 1u);
+    }
+    s->flags[6] = (uint8_t)(string ? x >> 14 & 1u : (x >> 14 & 31u) == 0u);
+    for (k = 0u; k < 32u; ++k) {
+        const uint32_t v = value(x = mix(x + k));
+        memcpy(&s->xmm[k / 4u][4u * (k & 3u)], &v, 4u);
+    }
+    x = mix(x);
+    s->mxcsr = csr[x & 7u];
+    memcpy(s->x87, &fcw[x >> 3 & 7u], 2u);
+    s->imports = (x >> 6) % 7u;
+}
+
+/* Lanes that are NaNs in both states are made alike and counted. */
+static uint64_t same_nans(const state *a, state *b) {
+    uint32_t k, x, y;
+    uint64_t n = 0u;
+    for (k = 0u; k < 32u; ++k) {
+        memcpy(&x, &a->xmm[k / 4u][4u * (k & 3u)], 4u);
+        memcpy(&y, &b->xmm[k / 4u][4u * (k & 3u)], 4u);
+        if (x != y && is_nan(x) && is_nan(y)) {
+            memcpy(&b->xmm[k / 4u][4u * (k & 3u)], &x, 4u);
+            ++n;
+        }
+    }
+    return n;
+}
+
+/* What differs between two ends, or NULL. */
+static const char *differs(const state *a, const state *b, int flags, char *detail) {
+    static const char *const reg[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+    uint32_t k, where;
+    g_nan_stored = 0u;
+    if (a->eip != b->eip) {
+        sprintf(detail, "%08x %08x", a->eip, b->eip);
+        return "eip";
+    }
+    for (k = 0u; k < 8u; ++k) {
+        if (a->r[k] != b->r[k] && is_nan(a->r[k]) && is_nan(b->r[k])) {
+            ++g_nan_stored;
+        } else if (a->r[k] != b->r[k]) {
+            sprintf(detail, "%s %08x %08x", reg[k], a->r[k], b->r[k]);
+            return "registers";
+        }
+    }
+    if (a->imports != b->imports || a->import_hash != b->import_hash) {
+        sprintf(detail, "%u %u", a->imports, b->imports);
+        return "imports";
+    }
+    if (!memory_same(&where)) {
+        sprintf(detail, "at %08x", where);
+        return "memory";
+    }
+    if (memcmp(a->xmm, b->xmm, sizeof a->xmm) != 0) {
+        for (k = 0u; memcmp(a->xmm[k], b->xmm[k], 16u) == 0; ++k) {
+        }
+        sprintf(detail, "xmm%u", k);
+        return "xmm";
+    }
+    if (a->mxcsr != b->mxcsr) {
+        sprintf(detail, "%04x %04x", a->mxcsr, b->mxcsr);
+        return "mxcsr";
+    }
+    if (memcmp(a->x87, b->x87, sizeof a->x87) != 0) {
+        sprintf(detail, "status %04x %04x", lm_get16(a->x87 + 2), lm_get16(b->x87 + 2));
+        return "x87";
+    }
+    if (flags && memcmp(a->flags, b->flags, 7u) != 0) {
+        sprintf(detail, "cpazsod %u%u%u%u%u%u%u %u%u%u%u%u%u%u", a->flags[0], a->flags[1], a->flags[2], a->flags[3], a->flags[4],
+                a->flags[5], a->flags[6], b->flags[0], b->flags[1], b->flags[2], b->flags[3], b->flags[4], b->flags[5], b->flags[6]);
+        return "flags";
+    }
+    return NULL;
+}
+
+/* ---- lifted code ---- */
+static int find_fn(uint32_t eip) {
+    uint32_t lo = 0u, hi = g_core->n_ranges;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        const live_range *r = &g_core->ranges[mid];
+        if (eip < r->lo) {
+            hi = mid;
+        } else if (eip >= r->hi) {
+            lo = mid + 1u;
+        } else {
+            return (int)r->fn;
+        }
+    }
+    return -1;
+}
+
+static uint32_t g_ran[4096], g_n_ran; /* functions entered in this run, for the coverage */
+
+static void lifted(lift_ctx *c, uint32_t fn) {
+    c->cov = g_cov_run + g_cov_off[fn];
+    if (g_n_ran < sizeof g_ran / sizeof g_ran[0]) {
+        g_ran[g_n_ran++] = fn;
+    }
+    g_core->fns[fn].fn(c);
+}
+
+static void cov_done(int keep) {
+    uint32_t i, k;
+    for (i = 0u; i < g_n_ran; ++i) {
+        for (k = g_cov_off[g_ran[i]]; k < g_cov_off[g_ran[i] + 1u]; ++k) {
+            g_cov[k] |= (uint8_t)(keep && g_cov_run[k]);
+            g_cov_run[k] = 0u;
+        }
+    }
+    g_n_ran = 0u;
+}
+
+/* An import: a made-up result, its arguments popped. 1: the stack pointer is no address it can read. */
+static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
+    const uint32_t esp = c->r[LM_ESP];
+    uint32_t i, args[5];
+    (void)level;
+    if (esp < 0x10000u || esp >= 0xfffeff00u) {
+        return 1;
+    }
+    memcpy(args, GP(esp), sizeof args);
+    ++g_imports;
+    for (i = 0u; i < 5u; ++i) {
+        g_import_hash = mix(g_import_hash + args[i] + i);
+    }
+    g_import_hash = mix(g_import_hash + k * 31u + esp);
+    c->r[LM_EAX] = value(mix(g_import_hash));
+    c->r[LM_ECX] = value(mix(g_import_hash + 1u));
+    c->r[LM_EDX] = value(mix(g_import_hash + 2u));
+    c->eip = args[0];
+    c->r[LM_ESP] = esp + 4u + g_import_pop[k];
+    return 0;
+}
+
+/* ---- faults, and the trap flag ---- */
+static volatile int g_stepping, g_tracing;
+static uint32_t g_step_k, g_step_n, g_step_string;
+static const uint64_t *g_step_to; /* where t_step jumps */
+static uint8_t *g_step_code;
+
+typedef struct trace_row {
+    uint32_t eip, r[8];
+} trace_row;
+#define TRACE_CAP 100000u
+static trace_row *g_trace[2];
+static uint32_t g_trace_n[2];
+
+static void trace_add(int w, uint32_t eip, const uint32_t *r) {
+    if (g_trace_n[w] < TRACE_CAP) {
+        g_trace[w][g_trace_n[w]].eip = eip;
+        memcpy(g_trace[w][g_trace_n[w]++].r, r, 32u);
+    }
+}
+
+static LONG CALLBACK faults(EXCEPTION_POINTERS *ep) {
+    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    CONTEXT *hc = ep->ContextRecord;
+    if (er->ExceptionCode == EXCEPTION_SINGLE_STEP && g_tracing) {
+        const uint64_t at = hc->Rip - (uint64_t)(uintptr_t)g_x64_code;
+        if (at < g_x64_size) {
+            const uint32_t a = x64_guest_of((uint32_t)at);
+            if (g_x64_map[a] == hc->Rip) {
+                const uint32_t r[8] = {(uint32_t)hc->Rax, (uint32_t)hc->Rcx, (uint32_t)hc->Rdx, (uint32_t)hc->Rbx,
+                                       (uint32_t)hc->R15, (uint32_t)hc->Rbp, (uint32_t)hc->Rsi, (uint32_t)hc->Rdi};
+                trace_add(1, a, r);
+            }
+        }
+        hc->EFlags |= 0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (er->ExceptionCode == EXCEPTION_SINGLE_STEP && g_stepping) {
+        const uint64_t at = hc->Rip - (uint64_t)(uintptr_t)g_x64_code;
+        hc->EFlags |= 0x100u;
+        if (at < g_x64_size) {
+            const uint32_t from = g_x64_host[g_step_k], to = g_step_k + 1u < g_x64_n ? g_x64_host[g_step_k + 1u] : g_x64_size;
+            if (g_step_n++ == 0u || (at > from && at < to) || (at == from && g_step_string)) {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            {
+                const uint32_t a = x64_guest_of((uint32_t)at);
+                if (g_x64_map[a] != hc->Rip) {
+                    return EXCEPTION_CONTINUE_EXECUTION; /* padding, or an exit behind the last instruction */
+                }
+                hc->R8 = a;
+                hc->Rip = (uint64_t)(uintptr_t)x64_exit;
+            }
+        } else if (hc->Rip == (uint64_t)(uintptr_t)x64_probe) {
+            hc->Rip = *(const uint64_t *)(uintptr_t)hc->Rsp;
+            hc->Rsp += 8u;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        } else if (hc->Rip == (uint64_t)(uintptr_t)x64_import) {
+            hc->Rip = (uint64_t)(uintptr_t)x64_exit;
+        }
+        hc->EFlags &= ~0x100u;
+        g_stepping = 0;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (er->ExceptionCode == EXCEPTION_SINGLE_STEP) { /* a trace that ended in the runner's own code */
+        hc->EFlags &= ~0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2u
+        && page_in(er->ExceptionInformation[1], er->ExceptionInformation[0] == 1u)) {
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* ---- the tests ---- */
+static uint64_t g_same, g_faults, g_formless, g_budget_out, g_wild, g_leaf, g_nan, g_landed, g_host, g_env, g_diffs;
+static int g_env_ran;
+static volatile LONG64 g_since;
+static volatile uint32_t g_now, g_now_seed;
+
+static DWORD WINAPI watch(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        const LONG64 since = g_since;
+        Sleep(250u);
+        if (since != 0 && since == g_since && GetTickCount64() - (ULONGLONG)since > HANG_MS) {
+            printf("HANG at %08x seed %u: the x64 code did not end in %u s\n", g_now, g_now_seed, HANG_MS / 1000u);
+            fflush(stdout);
+            ExitProcess(3);
+        }
+    }
+}
+
+static void report(uint32_t a, uint32_t seed, const char *what, const char *detail) {
+    if (g_diffs++ < SHOWN) {
+        printf("DIFF %08x seed %u epoch %u: %s: lifted, x64: %s\n", a, seed, g_epoch, what, detail);
+    }
+}
+
+/* The flags the instruction at raw (n bytes) leaves undefined, bit k for state.flags[k]. */
+static uint32_t undefined_flags(const uint8_t *raw, uint32_t n, uint32_t ecx) {
+    enum { CF = 1, PF = 2, AF = 4, ZF = 8, SF = 16, OF = 32 };
+    uint32_t p = 0u, ext, count = raw[n - 1u] & 31u;
+    while (p + 1u < n && strchr("\x66\xf2\xf3\xf0\x26\x2e\x36\x3e\x64\x65", raw[p]) != NULL && raw[p] != 0u) {
+        ++p;
+    }
+    ext = p + 1u < n ? raw[p + 1u] >> 3 & 7u : 0u;
+    switch (raw[p]) {
+    case 0xd2u: case 0xd3u: count = ecx & 31u; /* fall through */
+    case 0xc0u: case 0xc1u: return (count != 1u ? OF : 0u) | (ext >= 4u ? AF : 0u) | (count > 8u && ext >= 4u ? CF : 0u);
+    case 0xd0u: case 0xd1u: return ext >= 4u ? AF : 0u;
+    case 0xf6u: case 0xf7u: return ext >= 6u ? 63u : ext >= 4u ? PF | AF | ZF | SF : ext < 2u ? AF : 0u;
+    case 0x69u: case 0x6bu: return PF | AF | ZF | SF;
+    case 0x80u: case 0x81u: case 0x83u: return ext == 1u || ext == 4u || ext == 6u ? AF : 0u;
+    case 0x84u: case 0x85u: case 0xa8u: case 0xa9u: return AF;
+    case 0x0fu: break;
+    default: return raw[p] < 0x38u && (raw[p] >> 3 == 1u || raw[p] >> 3 == 4u || raw[p] >> 3 == 6u) ? AF : 0u;
+    }
+    switch (raw[p + 1u]) {
+    case 0xafu: return PF | AF | ZF | SF;
+    case 0xa5u: case 0xadu: count = ecx & 31u; /* fall through */
+    case 0xa4u: case 0xacu: return count > 15u && p != 0u ? 63u : AF | (count != 1u ? OF : 0u);
+    case 0xbcu: case 0xbdu: return 63u & ~(uint32_t)ZF;
+    case 0xa3u: case 0xabu: case 0xb3u: case 0xbbu: case 0xbau: return OF | SF | AF | PF;
+    default: return 0u;
+    }
+}
+
+static int g_exact;
+
+static int step_lifted(lift_ctx *c, int fn) {
+    const int j = setjmp(c->jb);
+    ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
+    if (j == 0) {
+        c->budget = c->limit = 1u;
+        lifted(c, (uint32_t)fn);
+        return 0;
+    }
+    return j != LIVE_JMP_STOP ? 0 : c->tkind == LM_T_STEP ? 1 : 2;
+}
+
+static void test_step(uint32_t k, uint32_t seed) {
+    static state s, a, b;
+    char detail[96] = "";
+    const char *what;
+    const uint32_t at = g_x64_guest[k], n = (k + 1u < g_x64_n ? g_x64_guest[k + 1u] : at + 1u) - at;
+    const uint8_t *raw = GP(at);
+    const int fn = find_fn(at);
+    int end, handed;
+    uint32_t p = 0u;
+    int rep = 0, string;
+    while (p + 1u < n && (raw[p] == 0x66u || raw[p] == 0xf2u || raw[p] == 0xf3u)) {
+        rep |= raw[p++] != 0x66u;
+    }
+    string = raw[p] >= 0xa4u && raw[p] <= 0xafu && raw[p] != 0xa8u && raw[p] != 0xa9u;
+    g_step_string = rep && string; /* the trap flag stops it after each repetition */
+    random_state(&s, seed, string);
+    s.eip = at;
+    if (fn < 0) {
+        report(at, seed, "no lifted function", "");
+        return;
+    }
+    start(&s);
+    if (raw[0] == 0xe8u && leaf_call(at + n)) {
+        g_c->r[LM_ESP] -= 4u;
+        *(uint32_t *)GP(g_c->r[LM_ESP]) = at + n;
+        memcpy(&g_c->eip, raw + 1, 4u);
+        g_c->eip += at + n;
+        end = 0;
+    } else {
+        end = step_lifted(g_c, fn);
+    }
+    finish(&a, end != 0);
+    for (; g_step_string && end == 1 && a.eip == at; finish(&a, end != 0)) { /* a repetition is a step */
+        memcpy(&b, &a, sizeof b);
+        b.imports = 0u; /* nothing on the x87 stack to load: a string instruction leaves it alone */
+        start(&b);
+        end = step_lifted(g_c, fn);
+    }
+    if (g_step_string) { /* the x87 values were loaded for the first repetition only */
+        memcpy(a.x87 + 2, "\0\0\0\0", 4u);
+        memset(a.x87 + 32, 0, sizeof a.x87 - 32u);
+    }
+    cov_done(0);
+    memory_after(0);
+    if (end == 2 && g_overflow) {
+        ++g_budget_out;
+        memory_done();
+        return;
+    }
+    start(&s);
+    g_step_k = k;
+    g_step_n = 0u;
+    *(uint64_t *)g_step_to = g_x64_map[at];
+    g_stepping = 1;
+    handed = x64_run(g_c, (uint64_t)(uintptr_t)g_step_code);
+    g_stepping = 0;
+    finish(&b, 0);
+    memory_after(1);
+    if (end == 2 || handed) { /* the x64 code must have been handed back, with the state as it was */
+        state was;
+        start(&s);
+        finish(&was, 0);
+        if (end == 2 && !handed) {
+            what = "the lifted instruction faults, the x64 code went on";
+        } else {
+            memcpy(g_written[0], g_written[1], sizeof g_written[0]);
+            for (p = 0u; p < BASE_PAGES + g_n_extra && !g_written[1][p]; ++p) {
+            }
+            what = p < BASE_PAGES + g_n_extra ? "memory written by an instruction handed back" : differs(&was, &b, 1, detail);
+        }
+        if (what == NULL) { /* wild: an indirect call or jump to where no code is, which run() reports */
+            ++*(end == 2 ? &g_faults : a.eip - g_x64_lo >= g_x64_span && a.eip < IMPORT_BASE ? &g_wild : &g_formless);
+        }
+    } else {
+        const uint32_t skip = g_exact ? 0u : undefined_flags(raw, n, s.r[LM_ECX]);
+        for (p = 0u; p < 6u; ++p) {
+            if ((skip >> p & 1u) != 0u) {
+                b.flags[p] = a.flags[p];
+            }
+        }
+        if (g_step_string) {
+            memcpy(b.x87 + 2, "\0\0\0\0", 4u);
+            memset(b.x87 + 32, 0, sizeof b.x87 - 32u);
+        }
+        if (n == 3u && raw[0] == 0x0fu && (raw[1] == 0x58u || raw[1] == 0x59u)) {
+            g_nan += same_nans(&a, &b);
+        }
+        what = differs(&a, &b, 1, detail);
+        if (what == NULL && g_nan_stored != 0u) {
+            what = "a NaN stored";
+        }
+        g_same += what == NULL;
+    }
+    if (what != NULL) {
+        report(at, seed, what, detail);
+    }
+    memory_done();
+}
+
+/* Whether a call can go to a, or return to it. */
+static int landing(uint32_t a) {
+    static const uint32_t tail[3] = {0x103e703bu, 0x1093c35eu, 0x10b74e8eu}; /* check_x64.py entries: they read flags */
+    const uint8_t *b = g_pristine + (a - LM_IMAGE_BASE);
+    uint32_t lo = 0u, hi = g_core->n_fns, k;
+    if (a - LM_IMAGE_BASE - 8u >= g_image_size - 16u) {
+        return 1; /* no code there: the run ends */
+    }
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (g_core->fns[mid].entry < a) lo = mid + 1u; else hi = mid;
+    }
+    if (lo < g_core->n_fns && g_core->fns[lo].entry == a) {
+        return a != tail[0] && a != tail[1] && a != tail[2];
+    }
+    for (k = 2u; k < 8u; ++k) { /* call r/m32: ff /2, two to seven bytes */
+        if (b[-(int)k] == 0xffu && (b[1 - (int)k] >> 3 & 7u) == 2u) {
+            return 1;
+        }
+    }
+    return b[-5] == 0xe8u;
+}
+
+/* 0: returned to the sentinel; 1: a fault or an instruction no lifted code runs; 2: control left for no code; 3: the
+ * run was given up; 4: it landed where no call goes. x64: as run() of live_main.c does it with --x64 1. */
+static int call_run(lift_ctx *c, int x64) {
+    run_level level = {NULL, 0u};
+    volatile uint32_t n = 0u;
+    volatile int lifted_next = 0;
+    const int j = setjmp(c->jb);
+    ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
+    g_level = &level;
+    if (j == LIVE_JMP_STOP && g_tracing && !x64 && c->tkind == LM_T_STEP && g_trace_n[0] < TRACE_CAP) {
+        const uint8_t *fx = c->fx; /* the next instruction: live_fp_enter's work, with the state the step left */
+        c->host_mxcsr = _mm_getcsr();
+        _fxsave64(c->host_fx);
+        c->fx_valid = 0u;
+        c->in_trial = 1u;
+        c->tkind = 0u;
+        c->status = LM_S_OK;
+        _xrstor64(fx, 1u);
+        _mm_setcsr(lm_get32(fx + LM_FX_MXCSR));
+    } else if (j == LIVE_JMP_STOP) {
+        return c->tkind == LM_T_STEP || g_overflow ? 3 : 1;
+    }
+    for (;;) {
+        const uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;
+        int fn;
+        if (eip == RET_SENTINEL) {
+            return 0;
+        }
+        if (++n > TRANSFERS || g_overflow) {
+            return 3;
+        }
+        if (eip >= IMPORT_BASE && k < g_nimp && eip % IMPORT_STEP == 0u) {
+            if (import_call(c, &level, k) != 0) {
+                return 2;
+            }
+            continue;
+        }
+        if (x64 && !lifted_next) {
+            uint64_t host = x64_host(eip);
+            if (host != 0u && g_tracing) {
+                *(uint64_t *)g_step_to = host;
+                host = (uint64_t)(uintptr_t)g_step_code;
+            }
+            if (host != 0u) {
+                lifted_next = x64_run(c, host);
+                continue;
+            }
+        }
+        if (lifted_next) {
+            const uint8_t *raw = g_pristine + (eip - LM_IMAGE_BASE);
+            raw += raw[0] == 0x9bu;
+            g_env_ran |= (raw[0] == 0xd9u || raw[0] == 0xddu) && raw[1] < 0xc0u && (raw[1] >> 3 & 7u) == 6u;
+        }
+        lifted_next = 0;
+        if ((fn = find_fn(eip)) < 0) {
+            return 2;
+        }
+        if (!x64 && n > 1u && !g_tracing && !landing(eip)) {
+            return 4;
+        }
+        if (g_tracing && !x64) {
+            trace_add(0, eip, c->r);
+            c->budget = c->limit = c->steps + 1u;
+        }
+        lifted(c, (uint32_t)fn);
+    }
+}
+
+static int g_bench;
+static uint64_t g_bench_steps, g_bench_cycles[2], g_bench_runs;
+
+static void bench(const state *s, uint64_t steps) {
+    uint64_t best[2] = {~0ull, ~0ull};
+    static state end;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        uint64_t t;
+        *(uint32_t *)GP(s->r[LM_ESP]) = RET_SENTINEL;
+        start(s);
+        g_c->budget = g_c->limit = ~0ull;
+        t = __rdtsc();
+        (void)call_run(g_c, k & 1);
+        t = __rdtsc() - t;
+        best[k & 1] = t < best[k & 1] ? t : best[k & 1];
+        finish(&end, g_c->in_trial == 0u);
+        memory_after(k & 1);
+        cov_done(0);
+    }
+    g_bench_steps += steps;
+    g_bench_cycles[0] += best[0];
+    g_bench_cycles[1] += best[1];
+    ++g_bench_runs;
+}
+
+static int leaf_alias(uint32_t at, uint32_t seed);
+
+static void test_call(uint32_t at, uint32_t seed) {
+    static state s, a, b;
+    char detail[96] = "";
+    const char *what;
+    int end, end2;
+    uint64_t steps;
+    random_state(&s, seed, 0);
+    s.eip = at;
+    s.flags[6] = 0u;
+    *(uint32_t *)GP(s.r[LM_ESP]) = RET_SENTINEL;
+    start(&s);
+    g_c->budget = g_c->limit = BUDGET;
+    end = call_run(g_c, 0);
+    steps = g_c->steps;
+    finish(&a, g_c->in_trial == 0u);
+    memory_after(0);
+    if (end == 3 || end == 4 || (end == 1 && g_c->tkind == LM_T_FAULT && g_page[g_c->tb >> 12] == P_HOST)) {
+        ++*(end == 3 ? &g_budget_out : end == 4 ? &g_landed : &g_host);
+        cov_done(0);
+        memory_done();
+        return;
+    }
+    cov_done(1);
+    *(uint32_t *)GP(s.r[LM_ESP]) = RET_SENTINEL;
+    start(&s);
+    g_c->budget = g_c->limit = ~0ull;
+    g_now = at;
+    g_now_seed = seed;
+    g_env_ran = 0;
+    g_since = (LONG64)GetTickCount64();
+    end2 = call_run(g_c, 1);
+    g_since = 0;
+    finish(&b, g_c->in_trial == 0u);
+    memory_after(1);
+    cov_done(0);
+    if (end == 1 && end2 == 1 && a.eip != b.eip && g_pristine[a.eip - LM_IMAGE_BASE] == 0xe8u && leaf_call(a.eip + 5u)
+        && b.eip - (a.eip + 5u + img32(a.eip - LM_IMAGE_BASE + 1u)) < 16u) {
+        ++g_leaf;
+        memory_done();
+        return;
+    }
+    g_nan += same_nans(&a, &b);
+    if (end != end2) {
+        sprintf(detail, "%d %d at %08x %08x", end, end2, a.eip, b.eip);
+        what = "how the run ended";
+    } else {
+        what = differs(&a, &b, end == 0 && (at == 0x116b3215u || at == 0x116b3258u), detail);
+    }
+    if (what != NULL && g_tracing) {
+    } else if (what != NULL && g_env_ran) {
+        ++g_env;
+    } else if (what != NULL) {
+        memory_done();
+        if (leaf_alias(at, seed)) {
+            ++g_leaf;
+        } else {
+            report(at, seed, what, detail);
+        }
+    } else {
+        if (g_nan_stored != 0u) {
+            g_nan += g_nan_stored;
+            printf("NAN %08x seed %u epoch %u: %u dwords\n", at, seed, g_epoch, g_nan_stored);
+        }
+        ++*(end == 0 ? &g_same : end == 1 ? &g_faults : &g_wild);
+        if (g_bench && end == 0 && steps >= BENCH_STEPS) {
+            bench(&s, steps);
+        }
+    }
+    memory_done();
+}
+
+static void test_stop(uint32_t at, uint32_t seed) {
+    static state s, a, b;
+    char detail[96] = "";
+    const char *what;
+    random_state(&s, seed, 0);
+    s.eip = at;
+    start(&s);
+    finish(&a, 0);
+    memory_after(0);
+    start(&s);
+    what = x64_run(g_c, g_x64_map[at]) ? "handed back" : NULL;
+    finish(&b, 0);
+    memory_after(1);
+    if (what == NULL) {
+        what = differs(&a, &b, 1, detail);
+    }
+    g_same += what == NULL;
+    if (what != NULL) {
+        report(at, seed, what, detail);
+    }
+    memory_done();
+}
+
+/* Traces the run both ways. *at0, *at1: the rows they first differ in, or where one of them ends. */
+static void trace_run(uint32_t at, uint32_t seed, uint32_t *at0, uint32_t *at1) {
+    static const uint32_t leaf[4] = {0x1011fe30u, 0x101206e0u, 0x10101a40u, 0x101028f0u};
+    uint32_t i, j, k;
+    if (g_trace[0] == NULL && ((g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0])) == NULL
+                               || (g_trace[1] = malloc(TRACE_CAP * sizeof *g_trace[1])) == NULL)) {
+        die("out of memory");
+    }
+    g_trace_n[0] = g_trace_n[1] = 0u;
+    g_tracing = 1;
+    test_call(at, seed);
+    g_tracing = 0;
+    for (i = j = 0u; i < g_trace_n[0] && j < g_trace_n[1]; ++i, ++j) {
+        for (k = 0u; k < 4u && g_trace[0][i].eip != g_trace[1][j].eip; ++k) { /* a leaf the lifted code ran in place */
+            for (; j + 1u < g_trace_n[1] && g_trace[1][j].eip - leaf[k] < 16u; ++j) {
+            }
+        }
+        if (memcmp(&g_trace[0][i], &g_trace[1][j], sizeof g_trace[0][i]) != 0) {
+            break;
+        }
+    }
+    *at0 = i;
+    *at1 = j;
+}
+
+/* Whether a run differs from the return of a call on that the lifted code ran in place: the function read the slot of
+ * its return address, which only the x64 code wrote. */
+static int leaf_alias(uint32_t at, uint32_t seed) {
+    uint32_t i, j;
+    trace_run(at, seed, &i, &j);
+    return i > 0u && i < g_trace_n[0] && j < g_trace_n[1] && g_trace[0][i].eip == g_trace[1][j].eip && leaf_call(g_trace[0][i].eip)
+           && g_trace[0][i - 1u].eip == g_trace[0][i].eip - 5u;
+}
+
+static void test_trace(uint32_t at, uint32_t seed) {
+    uint32_t i, j, k, from;
+    trace_run(at, seed, &i, &j);
+    printf("traced %u lifted, %u x64 instructions; the same up to %u\n", g_trace_n[0], g_trace_n[1], i);
+    for (from = i > 12u ? i - 12u : 0u, k = j - (i - from); from < i + 3u && from < g_trace_n[0]; ++from, ++k) {
+        const trace_row *a = &g_trace[0][from], *b = k < g_trace_n[1] ? &g_trace[1][k] : a;
+        printf("TRACE %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", a->eip, a->r[0], a->r[1], a->r[2], a->r[3], a->r[4],
+               a->r[5], a->r[6], a->r[7]);
+        if (memcmp(a, b, sizeof *a) != 0) {
+            printf("  x64 %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", b->eip, b->r[0], b->r[1], b->r[2], b->r[3], b->r[4],
+                   b->r[5], b->r[6], b->r[7]);
+        }
+    }
+}
+
+/* ---- start ---- */
+static void load_image(const char *path) {
+    FILE *f = fopen(path, "rb");
+    long size;
+    if (f == NULL || fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        die("cannot read the image");
+    }
+    g_image_size = ((uint32_t)size + LM_PAGE - 1u) & ~(LM_PAGE - 1u);
+    g_pristine = VirtualAlloc(NULL, g_image_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (g_pristine == NULL || fread(g_pristine, 1u, (size_t)size, f) != (size_t)size) {
+        die("cannot read the image");
+    }
+    fclose(f);
+}
+
+static void reserve_guest(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint64_t a = 0x10000u, end = 1ull << 32;
+    x64_reserve();
+    while (a < end && VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
+        uint64_t lo = (uint64_t)(uintptr_t)mbi.BaseAddress, hi = lo + mbi.RegionSize, pn;
+        a = hi;
+        hi = hi > end ? end : hi;
+        if (mbi.State == MEM_FREE) {
+            const uint64_t from = (lo + 0xffffu) & ~0xffffull;
+            if (from < hi && VirtualAlloc((void *)(uintptr_t)from, (SIZE_T)(hi - from), MEM_RESERVE, PAGE_NOACCESS) == NULL) {
+                die("cannot reserve the guest's addresses");
+            }
+            hi = from < hi ? from : hi;
+        }
+        for (pn = lo >> 12; pn < hi >> 12; ++pn) {
+            g_page[pn] = P_HOST;
+        }
+    }
+}
+
+/* The import table's slots get the runner's import addresses; what a call pops comes from the file of stdcall names. */
+static void bind_imports(const char *pops) {
+    FILE *f = fopen(pops, "r");
+    static char names[8192][64];
+    static uint32_t bytes[8192];
+    uint32_t n = 0u, d, i, k;
+    while (f != NULL && n < 8192u && fscanf(f, "%63s %u", names[n], &bytes[n]) == 2) {
+        ++n;
+    }
+    if (f == NULL || n == 0u) {
+        die("cannot read the stdcall names");
+    }
+    fclose(f);
+    for (d = img32(img32(0x3cu) + 24u + 96u + 8u); img32(d + 12u) != 0u; d += 20u) {
+        const uint32_t look = img32(d) != 0u ? img32(d) : img32(d + 16u);
+        for (i = 0u; img32(look + 4u * i) != 0u && g_nimp < MAX_IMPORTS; ++i) {
+            const uint32_t hint = img32(look + 4u * i), slot = IMPORT_BASE + IMPORT_STEP * g_nimp;
+            if ((hint & 0x80000000u) == 0u) {
+                for (k = 0u; k < n && strcmp(names[k], (const char *)g_pristine + hint + 2u) != 0; ++k) {
+                }
+                g_import_pop[g_nimp] = k < n ? bytes[k] : 0u;
+            }
+            ++g_nimp;
+            memcpy(g_pristine + img32(d + 16u) + 4u * i, &slot, 4u);
+        }
+    }
+}
+
+static void new_epoch(uint32_t epoch) {
+    uint32_t i;
+    g_epoch = epoch;
+    for (i = 0u; i < BASE_PAGES; ++i) {
+        made_page(g_base[i], (uint32_t *)(g_base_init + i * LM_PAGE));
+        memcpy(GP(g_base[i] << 12), g_base_init + i * LM_PAGE, LM_PAGE);
+    }
+}
+
+int main(int argc, char **argv) {
+    static const uint8_t step[] = {0x9c, 0x81, 0x0c, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9d, /* pushfq; or [rsp], 100h; popfq */
+                                   0xff, 0x25, 0xf1, 0x0f, 0x00, 0x00};                  /* jmp [rip+0ff1h]: the next page */
+    uint32_t part, parts, rounds, seed, only = 0u, i, r, tested = 0u, steps;
+    uint64_t covered = 0u, total;
+    const uint32_t *probes;
+    const volatile int64_t *hits;
+    uint32_t n_probes;
+    DWORD old;
+    if (argc < 11) {
+        fprintf(stderr, "usage: test_x64 image.bin game_x64.bin stack_bytes.tsv step|calls part parts rounds seed address exact "
+                        "[coverage]\n");
+        return 2;
+    }
+    steps = strcmp(argv[4], "step") == 0;
+    g_bench = strcmp(argv[4], "bench") == 0;
+    part = strtoul(argv[5], NULL, 0);
+    parts = strtoul(argv[6], NULL, 0);
+    rounds = strtoul(argv[7], NULL, 0);
+    seed = strtoul(argv[8], NULL, 0);
+    only = strtoul(argv[9], NULL, 16);
+    g_exact = strcmp(argv[10], "1") == 0;
+    g_x64 = 1;
+    snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[2]);
+    reserve_guest();
+    g_core = live_core_get();
+    live_native_set(0);
+    g_c = lift_ctx_create();
+    load_image(argv[1]);
+    bind_imports(argv[3]);
+    lift_set_image(g_c, GP(LM_IMAGE_BASE), g_image_size);
+    lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
+    lift_set_env(g_c, TEB_LO, NULL, NULL, 0u);
+    g_c->mode = 0u;
+    g_pprot = calloc(1u << 20, sizeof *g_pprot);
+    g_cov_off = calloc((size_t)g_core->n_fns + 1u, sizeof *g_cov_off);
+    for (i = 0u; i < g_core->n_fns; ++i) {
+        g_cov_off[i + 1u] = g_cov_off[i] + g_core->fns[i].n_insn;
+    }
+    total = g_cov_off[g_core->n_fns];
+    g_cov = calloc((size_t)total + 1u, 1u);
+    g_cov_run = calloc((size_t)total + 1u, 1u);
+    g_base_init = malloc(BASE_PAGES * LM_PAGE);
+    g_after[0] = malloc((size_t)(BASE_PAGES + PAGE_CAP) * LM_PAGE);
+    g_after[1] = malloc((size_t)(BASE_PAGES + PAGE_CAP) * LM_PAGE);
+    if (g_pprot == NULL || g_cov == NULL || g_cov_run == NULL || g_base_init == NULL || g_after[0] == NULL || g_after[1] == NULL) {
+        die("out of memory");
+    }
+    for (i = 0u; i < BASE_PAGES; ++i) {
+        g_base[i] = i < POOL_PAGES ? (POOL_LO >> 12) + i : i < POOL_PAGES + STACK_PAGES ? (STACK_LO >> 12) + i - POOL_PAGES : TEB_LO >> 12;
+        if (g_page[g_base[i]] != P_FREE || VirtualAlloc(GP(g_base[i] << 12), LM_PAGE, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+            die("cannot map the test's own pages");
+        }
+        g_page[g_base[i]] = P_BASE;
+    }
+    for (i = 0u; i < g_image_size >> 12; ++i) {
+        if (g_page[(LM_IMAGE_BASE >> 12) + i] != P_FREE) {
+            die("the image's addresses are taken");
+        }
+        g_page[(LM_IMAGE_BASE >> 12) + i] = P_IMAGE;
+    }
+    if (VirtualAlloc(GP(LM_IMAGE_BASE), g_image_size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+        die("cannot map the image");
+    }
+    memcpy(GP(LM_IMAGE_BASE), g_pristine, g_image_size);
+    VirtualProtect(GP(LM_IMAGE_BASE), g_image_size, PAGE_READONLY, &old);
+    for (i = 0x10u; i < 0xffff0u; ++i) {
+        g_c->pt[i] = g_page[i] == P_HOST ? NULL : GP(i << 12);
+    }
+    n_probes = live_probe_set(NULL, &probes, &hits);
+    x64_init(probes, n_probes);
+    g_step_code = VirtualAlloc(NULL, 2u * LM_PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (g_step_code == NULL || AddVectoredExceptionHandler(1u, faults) == NULL || CreateThread(NULL, 0u, watch, NULL, 0u, NULL) == NULL) {
+        die("cannot start");
+    }
+    memcpy(g_step_code, step, sizeof step);
+    g_step_to = (const uint64_t *)(g_step_code + LM_PAGE);
+    if (strcmp(argv[4], "trace") == 0) {
+        new_epoch(parts);
+        test_trace(only, part);
+        return 0;
+    }
+    if (strcmp(argv[4], "stop") == 0) {
+        VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);
+    }
+    for (r = 0u; r < rounds; ++r) {
+        uint32_t n = steps ? g_x64_n : g_core->n_fns, first = 0u;
+        if (only != 0u) { /* its block of values, as in a run of all */
+            for (i = 0u; i < n && only != (steps ? g_x64_guest[i] : g_core->fns[i].entry); ++i) {
+            }
+            first = i - i % (steps ? 4096u : 64u);
+            n = i < n ? i + 1u : n;
+        }
+        for (i = first; i < n; ++i) {
+            const uint32_t block = i / (steps ? 4096u : 64u), s = mix(seed * 1000003u + r) + i;
+            if (block % parts != part) {
+                continue;
+            }
+            if (g_epoch == 0u || i % (steps ? 4096u : 64u) == 0u) {
+                new_epoch(mix(s) | 1u);
+            }
+            if (only != 0u && only != (steps ? g_x64_guest[i] : g_core->fns[i].entry)) {
+                continue;
+            }
+            ++tested;
+            if (strcmp(argv[4], "stop") == 0) {
+                test_stop(g_core->fns[i].entry, s);
+            } else if (steps) {
+                test_step(i, s);
+            } else {
+                test_call(g_core->fns[i].entry, s);
+                { /* and from an instruction in it */
+                    const uint32_t entry = g_core->fns[i].entry;
+                    uint32_t lo = 0u, hi = g_x64_n;
+                    while (hi - lo > 1u) {
+                        const uint32_t mid = lo + (hi - lo) / 2u;
+                        if (g_x64_guest[mid] <= entry) lo = mid; else hi = mid;
+                    }
+                    lo += mix(s ^ 0x5bd1e995u) % (g_core->fns[i].n_insn + 1u);
+                    test_call(g_x64_guest[lo < g_x64_n ? lo : g_x64_n - 1u], s ^ 0x80000000u);
+                }
+            }
+        }
+    }
+    for (i = 0u; i < total; ++i) {
+        covered += g_cov[i];
+    }
+    printf("%s part %u of %u: tested %u same %llu faulted %llu formless %llu wild %llu left-out %llu leaf %llu nan %llu "
+           "landed %llu host %llu env %llu differences %llu covered %llu of %llu\n", argv[4], part, parts, tested, g_same, g_faults, g_formless, g_wild, g_budget_out,
+           g_leaf, g_nan, g_landed, g_host, g_env, g_diffs, covered, total);
+    if (g_bench) {
+        printf("bench: %llu runs of %llu instructions: lifted %.2f, x64 %.2f time-stamp cycles per instruction\n", g_bench_runs,
+               g_bench_steps, (double)g_bench_cycles[0] / (double)g_bench_steps, (double)g_bench_cycles[1] / (double)g_bench_steps);
+    }
+    if (!steps && argc > 11) { /* the coverage, for the union of the parts */
+        FILE *f = fopen(argv[11], "wb");
+        if (f == NULL || fwrite(g_cov, 1u, (size_t)total, f) != (size_t)total) {
+            die("cannot write the coverage");
+        }
+        fclose(f);
+    }
+    return g_diffs != 0u;
+}

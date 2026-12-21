@@ -260,6 +260,17 @@ static __declspec(thread) uint64_t g_thread_transfers;
 static __declspec(thread) int g_thread_exiting;
 static __declspec(thread) uint32_t g_thread_exit_code;
 static volatile LONG64 g_other_steps, g_other_transfers;
+static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
+
+/* Sets g_stopping or g_exit_tid. A thread in lifted code sees it at its next transfer; one in translated code at the
+ * next function it enters, because the page it reads there is gone. */
+static void guest_interrupt(volatile long *flag, long value) {
+    DWORD old;
+    _InterlockedExchange(flag, value);
+    if (g_x64_poll != NULL) {
+        VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);
+    }
+}
 
 static void stop(const char *fmt, ...) {
     va_list ap;
@@ -277,7 +288,7 @@ static void stop(const char *fmt, ...) {
         for (i = 0u; i < RING; ++i) {
             g_stop_ring[i] = g_ring[i];
         }
-        _InterlockedExchange(&g_stopping, 1);
+        guest_interrupt(&g_stopping, 1);
         if (g_stop_event != NULL) {
             SetEvent(g_stop_event);
         }
@@ -713,7 +724,7 @@ static DWORD WINAPI stop_after_thread(LPVOID unused) {
     if (WaitForSingleObject(g_stop_event, g_stop_after.seconds * 1000u) == WAIT_TIMEOUT) {
         last_frame_first();
         _InterlockedExchange(&g_event_stop_hit, 1);
-        _InterlockedExchange(&g_stopping, 1);
+        guest_interrupt(&g_stopping, 1);
         SetEvent(g_stop_event);
     }
     return 0u;
@@ -2405,7 +2416,7 @@ static int process_exit(const char *why) {
     DWORD t0 = GetTickCount();
     LONG others;
     int stopped = 0, locked = 0;
-    _InterlockedExchange(&g_exit_tid, (LONG)GetCurrentThreadId());
+    guest_interrupt(&g_exit_tid, (LONG)GetCurrentThreadId());
     AcquireSRWLockShared(&g_workers_lock);
     others = (LONG)g_nworkers; /* the workers and the main thread, less this one */
     ReleaseSRWLockShared(&g_workers_lock);
@@ -5417,6 +5428,187 @@ static void fps_line(uint64_t b) {
            (unsigned long long)(ms % 1000u));
 }
 
+#include "x64_rt.h"
+
+/* Runs the import k that c->eip is at and returns to its caller: 0, the guest goes on at c->eip; 1, the run stops; 2,
+ * the thread ends. level: the calling thread's innermost loop. */
+static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
+    const uint32_t eip = c->eip;
+    import *im = &g_imp[k];
+    uint32_t esp = c->r[LM_ESP], rec_at; /* rec_at: this call's index in <record>.trace when its result is recorded */
+    if (g_reenter_test && level->outer == NULL) {
+        /* 0x100e81a0 returns ecx + 4 (docs/guest32_slice.md). An API call may change eax, ecx and edx. */
+        c->r[LM_ECX] = 0x00001000u + (uint32_t)(g_thread_transfers & 0xfffu);
+        if (guest_call(0x100e81a0u, 0u, NULL) || c->r[LM_EAX] != c->r[LM_ECX] + 4u || c->r[LM_ESP] != esp) {
+            stop("re-entry self-test failed before %s (eax %08x, ecx %08x)", im->name, c->r[LM_EAX], c->r[LM_ECX]);
+            return 1;
+        }
+        c->eip = eip;
+    }
+    if (g_eh_test_at != NULL) {
+        if (g_eh_nest && strcmp(im->name, "#19") == 0 && _stricmp(im->dll, "WS2_32.dll") == 0) {
+            g_eh_nest = 0;
+            if (eh_send(c, (esp - 0x400u) & ~15u)) {
+                return 1;
+            }
+            c->eip = eip;
+        } else if (strcmp(im->name, g_eh_test_at) == 0 && _InterlockedExchange(&g_eh_test_ran, 1) == 0) {
+            if (eh_selftest(c)) {
+                return 1;
+            }
+            c->eip = eip;
+        }
+    }
+    if (im->sh == NULL) {
+        int bytes = g_sig != NULL ? sig_bytes(im) : -1;
+        if (bytes < 0 || g_nsurvey == 256u) {
+            stop("import without a shim: %s!%s (called from %08x)", im->dll, im->name, rd32(esp));
+            return 1;
+        }
+        EnterCriticalSection(&g_lock);
+        if (_InterlockedIncrement64(&im->calls) == 1 && g_nsurvey < 256u) {
+            g_survey_hits[g_nsurvey++] = k;
+        }
+        ++g_survey_calls;
+        LeaveCriticalSection(&g_lock);
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_CALL_NOT_IMPLEMENTED);
+        c->r[LM_EAX] = 0u;
+        c->eip = rd32(esp);
+        c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
+        return 0;
+    }
+    _InterlockedIncrement64(&im->calls);
+    rec_at = 0xffffffffu;
+    if (g_rec != NULL && im->iat != 0u) {
+        uint32_t rec[2] = {im->iat, rd32(esp)};
+        fwrite(rec, sizeof rec, 1u, g_rec);
+        rec_at = im->rec_result && c == g_main_ctx ? g_rec_n : 0xffffffffu;
+        ++g_rec_n;
+    }
+    if (im->is_present) {
+        uint64_t next_frame = (uint64_t)g_present_count + 1ull;
+        if (g_screenshot_path[0] != '\0') {
+            uint64_t target_frame = g_screenshot_frame != 0ull ? g_screenshot_frame : (g_max_frames != 0ull ? g_max_frames : 30ull);
+            if (next_frame == target_frame) {
+                capture_swapchain_bmp(rd32(esp + 4u), g_screenshot_path, next_frame);
+            }
+        }
+        for (uint32_t si = 0u; si < g_shot_n; ++si) {
+            const uint32_t k = g_shots[si].group;
+            if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
+                                       : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
+                g_shots[si].taken = 1;
+                capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
+            }
+        }
+        if (g_last_frame_due == 1 && _InterlockedCompareExchange(&g_last_frame_due, 2, 1) == 1) {
+            capture_swapchain_bmp(rd32(esp + 4u), g_last_frame_path, next_frame);
+            SetEvent(g_last_frame_done);
+        }
+        if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
+            printf("[frame] %llu\n", (unsigned long long)next_frame);
+        }
+    }
+    {
+        LARGE_INTEGER q0 = {0}, q1;
+        ULONG64 y0 = 0u, y1 = 0u;
+        const LONG timed = g_window_on; /* --import-times */
+        const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
+        const uint32_t site = sited ? rd32(esp) : 0u;
+        d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
+        if (timed) {
+            QueryPerformanceCounter(&q0);
+        }
+        if (sited) {
+            QueryThreadCycleTime(GetCurrentThread(), &y0);
+        }
+        if ((im->sh->flags & SH_FREE) != 0u) {
+            c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+        } else {
+            EnterCriticalSection(&g_lock);
+            c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+            LeaveCriticalSection(&g_lock);
+        }
+        if (sited) {
+            QueryThreadCycleTime(GetCurrentThread(), &y1);
+        }
+        if (timed) {
+            QueryPerformanceCounter(&q1);
+            _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
+        }
+        if (sited) {
+            isite_add(k, site, q1.QuadPart - q0.QuadPart, y1 - y0);
+        }
+    }
+    if (rec_at != 0xffffffffu && g_rec_res != NULL) {
+        uint32_t res[2] = {rec_at, c->r[LM_EAX]};
+        fwrite(res, sizeof res, 1u, g_rec_res);
+    }
+    if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
+        uint32_t hr = c->r[LM_EAX];
+        if (hr != 0x887a0002u && hr != 0x80004002u
+            && strcmp(im->name, "ID3D11ShaderReflection_42#6") != 0
+            && strcmp(im->name, "ID3D11ShaderReflectionConstantBuffer_42#0") != 0) {
+            if (_InterlockedIncrement(&g_d3d_fail_logged) <= 64) {
+                const uint32_t *args = (const uint32_t *)GP(esp + 4u);
+                uint32_t na = im->sh->nargs;
+                printf("[d3d-fail] %s!%s -> 0x%08x caller=%08x a0=%08x a1=%08x a2=%08x a3=%08x\n",
+                       im->dll, im->name, hr, rd32(esp),
+                       na > 0u ? args[0] : 0u, na > 1u ? args[1] : 0u,
+                       na > 2u ? args[2] : 0u, na > 3u ? args[3] : 0u);
+                if (strcmp(im->name, "ID3D11Device#5") == 0 && na > 1u && args[1] != 0u) {
+                    const D3D11_TEXTURE2D_DESC *d = (const D3D11_TEXTURE2D_DESC *)GP(args[1]);
+                    printf("  [tex2d-desc] %ux%u mips=%u arr=%u fmt=%u sample=%u/%u usage=%u bind=0x%x cpu=0x%x misc=0x%x\n",
+                           d->Width, d->Height, d->MipLevels, d->ArraySize, (unsigned)d->Format,
+                           d->SampleDesc.Count, d->SampleDesc.Quality, (unsigned)d->Usage,
+                           d->BindFlags, d->CPUAccessFlags, d->MiscFlags);
+                }
+            }
+        }
+    }
+    if (im->is_present) {
+        LONGLONG n = _InterlockedIncrement64(&g_present_count);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if ((uint64_t)n <= FRAME_STAMPS) {
+            g_frame_qpc[n - 1] = now.QuadPart;
+            if (n == 1 && g_main_hwnd != NULL) {
+                GetClientRect(g_main_hwnd, &g_client_first);
+            }
+            if (n % 50 == 0) {
+                fps_line((uint64_t)n);
+            }
+        }
+        if (g_window_from != 0u && (uint64_t)n == g_window_from) {
+            window_start();
+        }
+        if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
+            _InterlockedIncrement64(&g_present_occluded);
+            if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 1u;
+        }
+        if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
+            _InterlockedIncrement64(&g_present_background);
+            if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 2u;
+        }
+        if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
+            _InterlockedExchange(&g_frame_limit_hit, 1);
+            guest_interrupt(&g_stopping, 1);
+            if (g_stop_event != NULL) {
+                SetEvent(g_stop_event);
+            }
+        }
+    }
+    if (g_stopping != 0) {
+        return 1;
+    }
+    if (g_thread_exiting) {
+        return 2;
+    }
+    c->eip = rd32(esp);
+    c->r[LM_ESP] = esp + 4u + 4u * im->sh->nargs;
+    return 0;
+}
+
 /* Runs lifted code from c->eip until it returns to RET_SENTINEL (0) or something stops it (1). */
 static int run(uint32_t ceil) {
     lift_ctx *c = g_c;
@@ -5425,6 +5617,7 @@ static int run(uint32_t ceil) {
     volatile uint32_t last_eip = 0u;
     volatile uint64_t last_steps = 0u;
     volatile int last_fn = -1;
+    volatile int lifted_next = 0; /* --x64 1: the lifted function runs the next instruction */
     int jumped, stopped = 1;
     level.outer = g_level;
     level.ceil = ceil;
@@ -5482,181 +5675,21 @@ static int run(uint32_t ceil) {
             goto done;
         }
         if (eip >= IMPORT_BASE && k < g_nimp && (eip - IMPORT_BASE) % IMPORT_STEP == 0u) {
-            import *im = &g_imp[k];
-            uint32_t esp = c->r[LM_ESP], rec_at; /* rec_at: this call's index in <record>.trace when its result is recorded */
-            if (g_reenter_test && level.outer == NULL) {
-                /* 0x100e81a0 returns ecx + 4 (docs/guest32_slice.md). An API call may change eax, ecx and edx. */
-                c->r[LM_ECX] = 0x00001000u + (uint32_t)(g_thread_transfers & 0xfffu);
-                if (guest_call(0x100e81a0u, 0u, NULL) || c->r[LM_EAX] != c->r[LM_ECX] + 4u || c->r[LM_ESP] != esp) {
-                    stop("re-entry self-test failed before %s (eax %08x, ecx %08x)", im->name, c->r[LM_EAX], c->r[LM_ECX]);
-                    goto done;
-                }
-                c->eip = eip;
-            }
-            if (g_eh_test_at != NULL) {
-                if (g_eh_nest && strcmp(im->name, "#19") == 0 && _stricmp(im->dll, "WS2_32.dll") == 0) {
-                    g_eh_nest = 0;
-                    if (eh_send(c, (esp - 0x400u) & ~15u)) {
-                        goto done;
-                    }
-                    c->eip = eip;
-                } else if (strcmp(im->name, g_eh_test_at) == 0 && _InterlockedExchange(&g_eh_test_ran, 1) == 0) {
-                    if (eh_selftest(c)) {
-                        goto done;
-                    }
-                    c->eip = eip;
-                }
-            }
-            if (im->sh == NULL) {
-                int bytes = g_sig != NULL ? sig_bytes(im) : -1;
-                if (bytes < 0 || g_nsurvey == 256u) {
-                    stop("import without a shim: %s!%s (called from %08x)", im->dll, im->name, rd32(esp));
-                    goto done;
-                }
-                EnterCriticalSection(&g_lock);
-                if (_InterlockedIncrement64(&im->calls) == 1 && g_nsurvey < 256u) {
-                    g_survey_hits[g_nsurvey++] = k;
-                }
-                ++g_survey_calls;
-                LeaveCriticalSection(&g_lock);
-                wr32(FS_BASE + TEB_LAST_ERROR, ERROR_CALL_NOT_IMPLEMENTED);
-                c->r[LM_EAX] = 0u;
-                c->eip = rd32(esp);
-                c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
-                continue;
-            }
-            _InterlockedIncrement64(&im->calls);
-            rec_at = 0xffffffffu;
-            if (g_rec != NULL && im->iat != 0u) {
-                uint32_t rec[2] = {im->iat, rd32(esp)};
-                fwrite(rec, sizeof rec, 1u, g_rec);
-                rec_at = im->rec_result && c == g_main_ctx ? g_rec_n : 0xffffffffu;
-                ++g_rec_n;
-            }
-            if (im->is_present) {
-                uint64_t next_frame = (uint64_t)g_present_count + 1ull;
-                if (g_screenshot_path[0] != '\0') {
-                    uint64_t target_frame = g_screenshot_frame != 0ull ? g_screenshot_frame : (g_max_frames != 0ull ? g_max_frames : 30ull);
-                    if (next_frame == target_frame) {
-                        capture_swapchain_bmp(rd32(esp + 4u), g_screenshot_path, next_frame);
-                    }
-                }
-                for (uint32_t si = 0u; si < g_shot_n; ++si) {
-                    const uint32_t k = g_shots[si].group;
-                    if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
-                                               : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
-                        g_shots[si].taken = 1;
-                        capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
-                    }
-                }
-                if (g_last_frame_due == 1 && _InterlockedCompareExchange(&g_last_frame_due, 2, 1) == 1) {
-                    capture_swapchain_bmp(rd32(esp + 4u), g_last_frame_path, next_frame);
-                    SetEvent(g_last_frame_done);
-                }
-                if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
-                    printf("[frame] %llu\n", (unsigned long long)next_frame);
-                }
-            }
-            {
-                LARGE_INTEGER q0 = {0}, q1;
-                ULONG64 y0 = 0u, y1 = 0u;
-                const LONG timed = g_window_on; /* --import-times */
-                const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
-                const uint32_t site = sited ? rd32(esp) : 0u;
-                d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
-                if (timed) {
-                    QueryPerformanceCounter(&q0);
-                }
-                if (sited) {
-                    QueryThreadCycleTime(GetCurrentThread(), &y0);
-                }
-                if ((im->sh->flags & SH_FREE) != 0u) {
-                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-                } else {
-                    EnterCriticalSection(&g_lock);
-                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-                    LeaveCriticalSection(&g_lock);
-                }
-                if (sited) {
-                    QueryThreadCycleTime(GetCurrentThread(), &y1);
-                }
-                if (timed) {
-                    QueryPerformanceCounter(&q1);
-                    _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
-                }
-                if (sited) {
-                    isite_add(k, site, q1.QuadPart - q0.QuadPart, y1 - y0);
-                }
-            }
-            if (rec_at != 0xffffffffu && g_rec_res != NULL) {
-                uint32_t res[2] = {rec_at, c->r[LM_EAX]};
-                fwrite(res, sizeof res, 1u, g_rec_res);
-            }
-            if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
-                uint32_t hr = c->r[LM_EAX];
-                if (hr != 0x887a0002u && hr != 0x80004002u
-                    && strcmp(im->name, "ID3D11ShaderReflection_42#6") != 0
-                    && strcmp(im->name, "ID3D11ShaderReflectionConstantBuffer_42#0") != 0) {
-                    if (_InterlockedIncrement(&g_d3d_fail_logged) <= 64) {
-                        const uint32_t *args = (const uint32_t *)GP(esp + 4u);
-                        uint32_t na = im->sh->nargs;
-                        printf("[d3d-fail] %s!%s -> 0x%08x caller=%08x a0=%08x a1=%08x a2=%08x a3=%08x\n",
-                               im->dll, im->name, hr, rd32(esp),
-                               na > 0u ? args[0] : 0u, na > 1u ? args[1] : 0u,
-                               na > 2u ? args[2] : 0u, na > 3u ? args[3] : 0u);
-                        if (strcmp(im->name, "ID3D11Device#5") == 0 && na > 1u && args[1] != 0u) {
-                            const D3D11_TEXTURE2D_DESC *d = (const D3D11_TEXTURE2D_DESC *)GP(args[1]);
-                            printf("  [tex2d-desc] %ux%u mips=%u arr=%u fmt=%u sample=%u/%u usage=%u bind=0x%x cpu=0x%x misc=0x%x\n",
-                                   d->Width, d->Height, d->MipLevels, d->ArraySize, (unsigned)d->Format,
-                                   d->SampleDesc.Count, d->SampleDesc.Quality, (unsigned)d->Usage,
-                                   d->BindFlags, d->CPUAccessFlags, d->MiscFlags);
-                        }
-                    }
-                }
-            }
-            if (im->is_present) {
-                LONGLONG n = _InterlockedIncrement64(&g_present_count);
-                LARGE_INTEGER now;
-                QueryPerformanceCounter(&now);
-                if ((uint64_t)n <= FRAME_STAMPS) {
-                    g_frame_qpc[n - 1] = now.QuadPart;
-                    if (n == 1 && g_main_hwnd != NULL) {
-                        GetClientRect(g_main_hwnd, &g_client_first);
-                    }
-                    if (n % 50 == 0) {
-                        fps_line((uint64_t)n);
-                    }
-                }
-                if (g_window_from != 0u && (uint64_t)n == g_window_from) {
-                    window_start();
-                }
-                if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
-                    _InterlockedIncrement64(&g_present_occluded);
-                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 1u;
-                }
-                if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
-                    _InterlockedIncrement64(&g_present_background);
-                    if ((uint64_t)n <= FRAME_STAMPS) g_frame_flags[n - 1] |= 2u;
-                }
-                if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
-                    _InterlockedExchange(&g_frame_limit_hit, 1);
-                    _InterlockedExchange(&g_stopping, 1);
-                    if (g_stop_event != NULL) {
-                        SetEvent(g_stop_event);
-                    }
-                }
-            }
-            if (g_stopping != 0) {
+            const int ends = import_call(c, &level, k);
+            if (ends != 0) {
+                stopped = ends == 1;
                 goto done;
             }
-            if (g_thread_exiting) {
-                stopped = 0;
-                goto done;
-            }
-            c->eip = rd32(esp);
-            c->r[LM_ESP] = esp + 4u + 4u * im->sh->nargs;
             continue;
         }
+        if (g_x64 && !lifted_next && g_exit_tid == 0) { /* the thread that ends the process runs lifted: its polls are gone */
+            const uint64_t host = x64_host(eip);
+            if (host != 0u) {
+                lifted_next = x64_run(c, host);
+                continue;
+            }
+        }
+        lifted_next = 0;
         fn = find_fn(eip);
         if (fn < 0) {
             stop("no lifted code at %08x", eip);
@@ -5729,6 +5762,7 @@ static int reserve_host_range(uint64_t lo, uint64_t hi) {
 static void reserve_guest_space(void) {
     MEMORY_BASIC_INFORMATION mbi;
     uint64_t a = VM_LO, end = 1ull << 32;
+    x64_reserve();
     while (a < end && VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
         uint64_t lo = (uint64_t)(uintptr_t)mbi.BaseAddress, hi = lo + mbi.RegionSize, pn;
         a = hi;
@@ -6377,7 +6411,7 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
     if (WaitForSingleObject(g_stop_event, (DWORD)(g_max_seconds * 1000ull)) == WAIT_TIMEOUT) {
         last_frame_first();
         _InterlockedExchange(&g_time_limit_hit, 1);
-        _InterlockedExchange(&g_stopping, 1);
+        guest_interrupt(&g_stopping, 1);
         SetEvent(g_stop_event);
     }
     return 0u;
@@ -6397,7 +6431,7 @@ static DWORD WINAPI stop_file_thread(LPVOID unused) {
             g_stop_file_ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart;
             last_frame_first();
             _InterlockedExchange(&g_stop_file_hit, 1);
-            _InterlockedExchange(&g_stopping, 1);
+            guest_interrupt(&g_stopping, 1);
             SetEvent(g_stop_event);
             break;
         }
@@ -6629,7 +6663,9 @@ static void link_init(void) {
     recs[g_core->n_fns].cov = g_cov;
     recs[g_core->n_fns].entered = &none_entered;
     GetCurrentThreadStackLimits(&lo, &hi);
-    if (!g_link) {
+    if (g_x64) {
+        why = "--x64 1: a lifted function leaves at its first call, back to translated code";
+    } else if (!g_link) {
         why = "--link 0";
     } else if (g_trace != 0u || g_profile_top != 0u || g_rec != NULL) {
         why = "--trace, --profile-top or a call record: the dispatch loop sees every transfer";
@@ -6901,6 +6937,9 @@ static void report(int stopped) {
     if (g_lua_trace != NULL) {
         lua_trace_report();
     }
+    if (g_x64) {
+        x64_report();
+    }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),
@@ -7071,6 +7110,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--link") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--link: 0 (off) or 1 (on, the default)");
             g_link = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--x64") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64: 0 (off, the default) or 1 (on)");
+            g_x64 = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--x64-file") == 0) {
+            snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--lua-native") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--lua-native: 0 (off, the default) or 1 (on)");
             g_lua_native = argv[i + 1][0] == '1';
@@ -7191,6 +7235,15 @@ int main(int argc, char **argv) {
         strcpy(g_game_dir, path);
     }
 
+    if (g_x64) {
+        x64_options();
+        g_native_on = 0; /* the stand-ins replace lifted functions, which do not run */
+        if (g_max_insns != 0ull || g_trace != 0u || g_profile_top != 0u || record[0] != '\0' || g_cov_out[0] != '\0'
+            || g_native_capture[0] != '\0' || g_lua_native || g_lua_trace != NULL) {
+            die("--x64 1 runs without --max-insns, --trace, --profile-top, --record, --cov-out, --native-capture, --lua-native and "
+                "--lua-trace: those count or replace lifted functions");
+        }
+    }
     g_core = live_core_get();
     if (g_lua_native) {
         lua_native_init();
@@ -7298,6 +7351,9 @@ int main(int argc, char **argv) {
             die("cannot write the call record");
         }
         strcpy(g_record_path, record);
+    }
+    if (g_x64) {
+        x64_init(g_probe_addrs, g_probe_n);
     }
     link_init();
     QueryPerformanceCounter(&g_started);
