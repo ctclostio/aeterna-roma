@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing := [str(p) for p in need if not p.is_file()]:
         print(f"not built: {', '.join(missing)}. Build first: python scripts/lift/build_live.py", file=sys.stderr)
         return 2
-    with live_lock.checkout_lock("play.py"), live_lock.acquire("live.exe (play.py)", exclusive=True):
+    with live_lock.checkout_lock("play.py"), live_lock.acquire("live.exe (play.py)"):
         prefs = profile / "The Creative Assembly" / "Rome2" / "scripts" / "preferences.script.txt"
         profile.mkdir(parents=True, exist_ok=True)
         if args.windowed and not prefs.is_file():

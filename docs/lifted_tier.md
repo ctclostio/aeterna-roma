@@ -2397,7 +2397,7 @@ to.
 functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB, made in about 9 s; `build_live.py` makes
 it again when `encode.py`, `translate.py`, the image, the functions, the probes or capstone's version change).
 `live.exe --x64 1` runs that code in place of the lifted functions. It is off by default and **has not run in the game
-yet** (2026-12-21). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
+yet** (2026-12-21; the runner's own loop has, around the C runtime: `live` below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
 lifted functions stay the reference it is checked against and the fallback it uses.
 
 It is not a decompilation. No source comes out of it, and it still needs the 32-bit address space below 4 GiB.
@@ -2429,6 +2429,7 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
 | `stop` | every function leaves at its entry when the guest is to stop | 93,107 of 93,107 |
 | `cases` | the 83,529 calls `--native-capture` recorded in the Pydna replay, run again from their recorded memory | 0 differences; 3,346 end both ways at memory the record does not hold |
 | `mutants` | six translations with one deliberate mistake each | each found by `code` and by `step` or `calls` |
+| `live` | `live.exe`'s own code (`test_x64_live.c` includes `live_main.c`) around the image's C runtime, started and used both ways: files, locales with an import that calls back, C++ throws and a second one inside the first, faults caught by `__except`, 288 threads, a stop with four of them running, `_exit` | 0 differences, also with a guest call nested in every import |
 
 Random runs reach 3.5 million of the 6.8 million lifted instructions. `test_x64.c`'s header says what it leaves out and
 counts: NaN payloads where the hot functions swap operands, the four leaf calls they run in place, and made-up control

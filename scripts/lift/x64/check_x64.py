@@ -22,6 +22,9 @@ cases     the same program: calls the game made, recorded by live.exe --native-c
           runs. The flags an instruction leaves undefined differ between the core types, so they are compared only with
           --cores performance, whose behaviour the lifted code has.
 
+  live    live.exe's own dispatch loop, imports, fault handlers, exceptions, threads and stops (port/lifted_live/
+          test_x64_live.c includes live_main.c): the C runtime started and used by both, no code of the game's start-up.
+
 Exit code 1 when anything differs.
 """
 from __future__ import annotations
@@ -505,9 +508,63 @@ def mutants(jobs: int, only: str, build: bool) -> int:
     return 1 if missed else 0
 
 
+def build_live_test() -> Path:
+    """test_x64_live.exe, linked as build_live.build_exe links live.exe, beside the lifted.dll of the last build."""
+    import build_live
+    import build_lua
+    import toolchain
+    out, exe = build_live.OUT, build_live.OUT / "test_x64_live.exe"
+    toolchain.run_tool(["cl", *build_live.EXE_CFLAGS, "/DLIVE_LUA_BIND", "/DLIVE_X64", f"/I{toolchain.RUNTIME_DIR}",
+                        f"/Fo{out / 'test_x64_live.obj'}", f"/Fe{exe}", str(build_live.LIVE_DIR / "test_x64_live.c"), "/link",
+                        "/INCREMENTAL:NO", f"/STACK:{build_live.STACK}", str(out / "lifted.lib"), str(out / "lua_bind.obj"),
+                        str(build_lua.ensure()), str(out / "x64_stubs.obj")], cwd=out)
+    return exe
+
+
+def live(build: bool) -> int:
+    """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
+    with a guest call nested in every import, and the end by _exit both ways. The five run side by side."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    from image import IMAGE_PATH
+    exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
+    runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
+            "lifted, _exit": ("0", "exit", []), "x64, _exit": ("1", "exit", [])}
+    folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
+    for k, (name, (x64, body, more)) in enumerate(runs.items()):
+        profile = folder / str(k)
+        profile.mkdir()
+        with open(folder / f"{k}.txt", "wb") as log:
+            started[name] = (folder / f"{k}.txt", profile, subprocess.Popen(
+                [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(IMAGE_PATH.parent), "--profile", str(profile),
+                 "--max-insns", "0", "--x64", x64, *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
+                stderr=subprocess.STDOUT, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS))
+    for name, (log, profile, proc) in started.items():
+        try:
+            code = proc.wait(timeout=100)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = "none: it did not end in 100 s"
+        text = log.read_text(encoding="utf-8", errors="replace").replace(str(profile), "<profile>")
+        said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
+        print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
+            f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
+        reference = said["lifted, _exit" if "_exit" in name else "lifted"]
+        for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
+            if a != b:
+                bad += 1
+                print(f"  DIFF lifted: {a}\n       here:   {b}")
+    print(f"live: {bad} differences" + (f"; the logs are in {folder}" if bad else ""))
+    if not bad:
+        shutil.rmtree(folder)
+    return bad != 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -520,6 +577,8 @@ def main(argv=None) -> int:
     ap.add_argument("--address", type=lambda v: int(v, 16), default=0, help="step, calls: only this instruction or function")
     ap.add_argument("--file", type=Path, default=translate.OUT)
     args = ap.parse_args(argv)
+    if args.what == "live":
+        return live(not args.no_build)
     if args.what == "mutants":
         return mutants(args.jobs, args.only, not args.no_build)
     if args.what in ("step", "calls", "nest", "stop", "bench", "cases"):

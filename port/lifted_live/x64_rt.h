@@ -50,7 +50,6 @@ enum { X64_SLOT_EXIT = -0x1080, X64_SLOT_FALLBACK = -0x1078, X64_SLOT_PROBE = -0
 #define X64_HEADROOM 0x10000u     /* of the map's region, below the map */
 #define X64_WRAP_ROOM 0x20000u    /* kept unmapped above 4 GiB: a base register and a displacement under 64 KiB end there */
 
-static int g_x64;                 /* --x64 0|1 */
 static char g_x64_path[MAX_PATH]; /* --x64-file */
 static const uint8_t *g_x64_code;
 static const uint32_t *g_x64_guest, *g_x64_host; /* per translated instruction, both ascending */
@@ -169,11 +168,34 @@ static void x64_options(void) {
     }
 }
 
+/* The addresses just above 4 GiB must fault (X64_WRAP_ROOM). About one start in 3,000 a thread of Windows' DLL loader
+ * has its stack there: 64 MB reserved (live.exe's own stack size), of which it commits a few pages at the far end. That
+ * is as good while the thread lives, and x64_hold takes the addresses when it has ended. */
+static int x64_wrap_taken(void) {
+    return VirtualAlloc((void *)(uintptr_t)0x100000000ull, X64_WRAP_ROOM, MEM_RESERVE, PAGE_NOACCESS) != NULL;
+}
+
+static DWORD WINAPI x64_hold(LPVOID unused) {
+    (void)unused;
+    while (!x64_wrap_taken()) {
+        Sleep(100u);
+    }
+    return 0u;
+}
+
 /* With the guest's addresses (reserve_guest_space), before anything of the host's lands there. */
 static void x64_reserve(void) {
-    if (g_x64 && VirtualAlloc((void *)(uintptr_t)0x100000000ull, X64_WRAP_ROOM, MEM_RESERVE, PAGE_NOACCESS) == NULL) {
-        die("--x64 1: the addresses just above 4 GiB are taken");
+    MEMORY_BASIC_INFORMATION m;
+    HANDLE hold;
+    if (!g_x64 || x64_wrap_taken()) {
+        return;
     }
+    if (VirtualQuery((void *)(uintptr_t)0x100000000ull, &m, sizeof m) == 0u || m.State != MEM_RESERVE || m.RegionSize < X64_WRAP_ROOM
+        || (hold = CreateThread(NULL, 0x10000u, x64_hold, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL)) == NULL) {
+        die("--x64 1: the addresses just above 4 GiB are in use; start it again");
+    }
+    CloseHandle(hold);
+    printf("x64: the addresses just above 4 GiB are a thread's unused stack\n");
 }
 
 /* Maps the translation and builds the map. Before guest code runs, once the page tables exist. probes: lifted.dll's. */

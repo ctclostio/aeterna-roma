@@ -126,6 +126,7 @@ static void die(const char *what) {
     fprintf(stderr, "test_x64: %s (error %lu)\n", what, GetLastError());
     exit(2);
 }
+static int g_x64;
 #include "x64_rt.h"
 
 static const live_core *g_core;

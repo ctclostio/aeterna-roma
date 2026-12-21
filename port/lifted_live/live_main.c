@@ -53,6 +53,7 @@
 #include <psapi.h>
 #include <gameux.h>
 #include <rpc.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 
@@ -260,6 +261,7 @@ static __declspec(thread) uint64_t g_thread_transfers;
 static __declspec(thread) int g_thread_exiting;
 static __declspec(thread) uint32_t g_thread_exit_code;
 static volatile LONG64 g_other_steps, g_other_transfers;
+static int g_x64;        /* --x64 0|1: the game's code runs translated to x64 (x64_rt.h) */
 static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
 
 /* Sets g_stopping or g_exit_tid. A thread in lifted code sees it at its next transfer; one in translated code at the
@@ -1350,6 +1352,49 @@ SHIM(GetUserDefaultLocaleName) { return (uint32_t)GetUserDefaultLocaleName(PTR(a
 SHIM(IsValidLocaleName) { return (uint32_t)IsValidLocaleName(PTR(a[0])); }
 SHIM(LCIDToLocaleName) { return (uint32_t)LCIDToLocaleName(a[0], PTR(a[1]), (int)a[2], a[3]); }
 SHIM(LocaleNameToLCID) { return LocaleNameToLCID(PTR(a[0]), a[1]); }
+SHIM(GetDateFormatEx) {
+    uint32_t r = (uint32_t)GetDateFormatEx(PTR(a[0]), a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5], NULL);
+    LAST_ERROR(); return r;
+}
+SHIM(GetTimeFormatEx) {
+    uint32_t r = (uint32_t)GetTimeFormatEx(PTR(a[0]), a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5]);
+    LAST_ERROR(); return r;
+}
+/* The names are collected first, so that no enumeration of the host's is open while the guest's callback runs: it may
+ * leave the call without returning (run). */
+typedef struct locale_list {
+    uint32_t n, room;
+    struct { wchar_t name[LOCALE_NAME_MAX_LENGTH]; DWORD flags; } *at;
+} locale_list;
+static BOOL CALLBACK locale_add(LPWSTR name, DWORD flags, LPARAM to) {
+    locale_list *l = (locale_list *)to;
+    if (l->n == l->room) {
+        void *more = realloc(l->at, (l->room + 256u) * sizeof *l->at);
+        if (more == NULL) return FALSE;
+        l->at = more;
+        l->room += 256u;
+    }
+    wcsncpy_s(l->at[l->n].name, LOCALE_NAME_MAX_LENGTH, name, _TRUNCATE);
+    l->at[l->n++].flags = flags;
+    return TRUE;
+}
+static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args);
+SHIM(EnumSystemLocalesEx) {
+    locale_list l = {0u, 0u, NULL};
+    uint32_t r = (uint32_t)EnumSystemLocalesEx(locale_add, a[1], (LPARAM)&l, NULL), i;
+    const uint32_t name = galloc(LOCALE_NAME_MAX_LENGTH * 2u, 0), proc = a[0], param = a[2];
+    LAST_ERROR();
+    for (i = 0u; i < l.n && name != 0u; ++i) {
+        const uint32_t args[3] = {name, l.at[i].flags, param};
+        memcpy(GP(name), l.at[i].name, LOCALE_NAME_MAX_LENGTH * 2u);
+        if (guest_call(proc, 3u, args) || c->r[LM_EAX] == 0u) {
+            break;
+        }
+    }
+    gfree(name);
+    free(l.at);
+    return r;
+}
 SHIM(AreFileApisANSI) { return (uint32_t)AreFileApisANSI(); }
 SHIM(GetSystemTimePreciseAsFileTime) { GetSystemTimePreciseAsFileTime((FILETIME *)GP(a[0])); return 0u; }
 SHIM(GetTickCount64) {
@@ -4279,6 +4324,93 @@ SHIM(GetAsyncKeyState) {
     }
     return r;
 }
+/* Copy and paste in the game's text boxes: 0x100fc680 copies CF_TEXT, 0x10105a20 pastes CF_UNICODETEXT. A memory handle of
+ * the guest's is a block of its heap (GlobalAlloc), so the text is copied both ways; other formats are refused. While a
+ * script runs the clipboard answers as when another program has it open: a scripted run neither reads nor changes the
+ * user's. The game uses it on the thread of its window. */
+static uint32_t g_clip_block; /* the guest's block the clipboard owns until it is closed */
+static int clip_text(uint32_t format) { return format == CF_TEXT || format == CF_OEMTEXT || format == CF_UNICODETEXT; }
+static void clip_own(uint32_t p) {
+    if (g_clip_block != 0u && g_clip_block != p) {
+        gfree(g_clip_block);
+    }
+    g_clip_block = p;
+}
+SHIM(OpenClipboard) {
+    BOOL ok;
+    (void)c;
+    if (inp_active(&g_inp)) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    ok = OpenClipboard(H32(HWND, a[0]));
+    LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(CloseClipboard) {
+    BOOL ok = CloseClipboard();
+    (void)c; (void)a; LAST_ERROR();
+    clip_own(0u);
+    return (uint32_t)ok;
+}
+SHIM(EmptyClipboard) { BOOL ok = EmptyClipboard(); (void)c; (void)a; LAST_ERROR(); return (uint32_t)ok; }
+SHIM(IsClipboardFormatAvailable) { (void)c; return !inp_active(&g_inp) && IsClipboardFormatAvailable(a[0]); }
+SHIM(SetClipboardData) {
+    const uint32_t n = clip_text(a[0]) && a[1] != 0u ? rd32(a[1] - 8u) : 0u; /* the block's size (HeapSize) */
+    HGLOBAL h = n != 0u ? GlobalAlloc(GMEM_MOVEABLE, n) : NULL;
+    void *to = h != NULL ? GlobalLock(h) : NULL;
+    (void)c;
+    if (to == NULL) {
+        wr32(FS_BASE + TEB_LAST_ERROR, n == 0u ? ERROR_INVALID_PARAMETER : ERROR_NOT_ENOUGH_MEMORY);
+        return 0u;
+    }
+    memcpy(to, GP(a[1]), n);
+    GlobalUnlock(h);
+    if (SetClipboardData(a[0], h) == NULL) {
+        LAST_ERROR();
+        GlobalFree(h);
+        return 0u;
+    }
+    clip_own(a[1]);
+    return a[1];
+}
+SHIM(GetClipboardData) {
+    HANDLE h = clip_text(a[0]) ? GetClipboardData(a[0]) : NULL;
+    const void *from = h != NULL ? GlobalLock(h) : NULL;
+    uint32_t p = 0u;
+    (void)c;
+    LAST_ERROR();
+    if (from != NULL) {
+        const uint32_t n = (uint32_t)GlobalSize(h);
+        if ((p = galloc(n + 2u, 1)) != 0u) { /* and a terminator of its own */
+            memcpy(GP(p), from, n);
+            clip_own(p);
+        }
+        GlobalUnlock(h);
+    }
+    return p;
+}
+
+/* The game opens web pages in the user's browser: 0x10104ca0 hands ShellExecuteA one string and nothing else (from
+ * 0x11049c05 and 0x1108d961), 0x1123f1f0 the same to ShellExecuteExA. Nothing but a web address is opened, and nothing
+ * while a script runs. */
+static uint32_t shell_open(uint32_t file) {
+    const char *what = file != 0u ? (const char *)GP(file) : "";
+    const int page = _strnicmp(what, "http://", 7u) == 0 || _strnicmp(what, "https://", 8u) == 0;
+    const int open = page && !inp_active(&g_inp);
+    printf("[shell] the game opens \"%s\"%s\n", what, open ? "" : page ? ": not done, a script runs" : ": not done, no web address");
+    return open ? (uint32_t)(uintptr_t)ShellExecuteA(NULL, NULL, what, NULL, NULL, SW_SHOWNORMAL) : SE_ERR_ACCESSDENIED;
+}
+SHIM(ShellExecuteA) { (void)c; return shell_open(a[2]); }
+SHIM(ShellExecuteExA) {
+    const uint32_t r = shell_open(rd32(a[0] + 0x10u)); /* SHELLEXECUTEINFOA: lpFile +0x10, hInstApp +0x20, hProcess +0x38 */
+    (void)c;
+    wr32(a[0] + 0x20u, r);
+    wr32(a[0] + 0x38u, 0u); /* a browser that runs already gives none */
+    if (r <= 32u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+    }
+    return r > 32u;
+}
 SHIM(GetKeyboardLayout) { (void)c; return (uint32_t)(uintptr_t)GetKeyboardLayout(a[0]); }
 SHIM(GetKeyboardState) {
     BOOL ok = GetKeyboardState((PBYTE)PTR(a[0]));
@@ -4476,6 +4608,7 @@ static const shim g_shims[] = {
     SF(WideCharToMultiByte, 8), SF(MultiByteToWideChar, 6), SF(GetStringTypeW, 4), SF(LCMapStringW, 6), SF(GetLocaleInfoW, 4),
     SF(LCMapStringEx, 9), SF(CompareStringEx, 9), SF(CompareStringW, 6), SF(GetLocaleInfoEx, 4), SF(GetLocaleInfoA, 4),
     SF(GetUserDefaultLocaleName, 2), SF(IsValidLocaleName, 1), SF(LCIDToLocaleName, 4), SF(LocaleNameToLCID, 2),
+    SF(GetDateFormatEx, 7), SF(GetTimeFormatEx, 6), SF(EnumSystemLocalesEx, 4),
     SF(AreFileApisANSI, 0), SF(GetSystemTimePreciseAsFileTime, 1), SF(GetTickCount64, 0),
     S(RegOpenKeyExW, 5), S(RegOpenKeyExA, 5), S(RegOpenKeyA, 3), S(RegCreateKeyExW, 9),
     S(RegQueryValueExW, 6), S(RegQueryValueExA, 6), S(RegSetValueExW, 6), S(RegSetValueExA, 6),
@@ -4546,7 +4679,9 @@ static const shim g_shims[] = {
     S(LoadLibraryA, 1), S(LoadLibraryW, 1), S(LoadLibraryExA, 3), S(LoadLibraryExW, 3), S(FreeLibrary, 1),
     S(GetProcAddress, 2), S(GetModuleFileNameA, 3), S(GetModuleFileNameW, 3),
     S(LoadStringW, 4), S(FindResourceW, 3), S(SizeofResource, 2), S(LoadResource, 2), S(LockResource, 1),
-    S(SystemParametersInfoW, 4), SF(MessageBoxW, 4), SF(MessageBoxA, 4),
+    S(SystemParametersInfoW, 4), SF(MessageBoxW, 4), SF(MessageBoxA, 4), SF(ShellExecuteA, 6), SF(ShellExecuteExA, 1),
+    SF(OpenClipboard, 1), SF(CloseClipboard, 0), SF(EmptyClipboard, 0), SF(IsClipboardFormatAvailable, 1), SF(SetClipboardData, 2),
+    SF(GetClipboardData, 1),
     SF(PeekMessageW, 5), SF(PeekMessageA, 5),
     SF(RegisterClassW, 1), SF(RegisterClassExW, 1), SF(UnregisterClassW, 2), SF(CreateWindowExW, 12), SF(DestroyWindow, 1),
     SF(DefWindowProcW, 4), SF(CallWindowProcW, 5), SF(ShowWindow, 2), SF(UpdateWindow, 1), SF(MoveWindow, 6),
@@ -5181,14 +5316,15 @@ static int eh_selftest(lift_ctx *c) {
     }
     catches = g_entered[catch_fn];
     dtors = g_entered[dtor_fn];
-    if (eh_send(c, scratch) || eh_check(g_entered[catch_fn] == catches + 1u, "the catch block ran once")
-        || eh_check(g_entered[dtor_fn] > dtors, "the thrown CA::String was destroyed")
+    /* Translated code (--x64 1) does not count what it enters. */
+    if (eh_send(c, scratch) || eh_check(g_x64 || g_entered[catch_fn] == catches + 1u, "the catch block ran once")
+        || eh_check(g_x64 || g_entered[dtor_fn] > dtors, "the thrown CA::String was destroyed")
         || eh_check(g_seh_offers > offers, "the throw went through the SEH handlers")) {
         return 1;
     }
     g_eh_nest = 1;
     if (eh_send(c, scratch) || eh_check(g_eh_nest == 0, "a second throw ran while the first call was pending")
-        || eh_check(g_entered[catch_fn] == catches + 3u, "both catch blocks ran")) {
+        || eh_check(g_x64 || g_entered[catch_fn] == catches + 3u, "both catch blocks ran")) {
         return 1;
     }
     g_guest_faults = 1;
@@ -6807,7 +6943,11 @@ static void report(int stopped) {
         }
         printf("\n");
     }
-    printf("instructions executed:        %llu\n", (unsigned long long)total_steps);
+    if (g_x64) { /* build_live.py's COUNTERS find no number here */
+        printf("instructions executed:        not counted; the counts below are of what ran lifted (--x64 1)\n");
+    } else {
+        printf("instructions executed:        %llu\n", (unsigned long long)total_steps);
+    }
     printf("instructions by thread:       main %llu; %llu workers ended, %llu; %u workers running, %llu\n",
            (unsigned long long)main_steps, (unsigned long long)workers_ended, (unsigned long long)ended_steps, running,
            (unsigned long long)running_steps);
@@ -6821,8 +6961,10 @@ static void report(int stopped) {
                seconds > 0.0 ? (double)total_steps / seconds / 1e6 : 0.0);
     }
     printf("control transfers:            %llu\n", (unsigned long long)total_transfers);
-    printf("functions executed:           %u of %u\n", fns, g_core->n_fns);
-    printf("distinct instructions reached: %llu of %llu\n", (unsigned long long)insns, (unsigned long long)total);
+    if (!g_x64) {
+        printf("functions executed:           %u of %u\n", fns, g_core->n_fns);
+        printf("distinct instructions reached: %llu of %llu\n", (unsigned long long)insns, (unsigned long long)total);
+    }
     if (g_cov_out[0] != '\0') {
         if (entered_copy != NULL) {
             cov_write(cov, entered, fns, insns);
@@ -7065,7 +7207,7 @@ int main(int argc, char **argv) {
     wchar_t wide[2048];
     char cmd[2048] = "", record[MAX_PATH] = "", path[MAX_PATH + 8];
     uint32_t record_stop = 0u;
-    int stopped;
+    int stopped, insns_given = 0;
 
     /* stdout in a pipe or a file is fully buffered by the C runtime (it has no line buffering: _IOLBF is _IOFBF),
      * so a kill or a hang would lose the runner's last lines. Unbuffered, each printf is one write. stderr, where the
@@ -7086,6 +7228,7 @@ int main(int argc, char **argv) {
             snprintf(g_game_dir, sizeof g_game_dir, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--max-insns") == 0) {
             g_max_insns = strtoull(argv[i + 1], NULL, 0);
+            insns_given = 1;
         } else if (strcmp(argv[i], "--max-frames") == 0) {
             g_max_frames = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--max-seconds") == 0) {
@@ -7252,6 +7395,9 @@ int main(int argc, char **argv) {
     if (g_x64) {
         x64_options();
         g_native_on = 0; /* the stand-ins replace lifted functions, which do not run */
+        if (!insns_given) {
+            g_max_insns = 0ull; /* its default is a limit; translated code counts nothing */
+        }
         if (g_max_insns != 0ull || g_trace != 0u || g_profile_top != 0u || record[0] != '\0' || g_cov_out[0] != '\0'
             || g_native_capture[0] != '\0' || g_lua_native || g_lua_trace != NULL) {
             die("--x64 1 runs without --max-insns, --trace, --profile-top, --record, --cov-out, --native-capture, --lua-native and "
@@ -7383,6 +7529,9 @@ int main(int argc, char **argv) {
         if (watcher == NULL) die("cannot start the --stop-file thread");
         CloseHandle(watcher);
     }
+#ifdef LIVE_TEST_BODY /* test_x64_live.c: single functions in place of the game */
+    return LIVE_TEST_BODY();
+#endif
     stopped = guest_call(g_dll_entry, 3u, args);
     if (g_rec != NULL && record_stop == 0u) {
         /* A recording covers the DLL entry only, which is what orig32 observes. */
