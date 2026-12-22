@@ -17,8 +17,11 @@ class Play(unittest.TestCase):
         cmd = play.command(Path("C:/x/live.exe"), Path("C:/p"), False, [])
         for limit in ("--max-insns", "--max-frames", "--max-seconds"):
             self.assertEqual(cmd[cmd.index(limit) + 1], "0")
+        self.assertEqual(cmd[cmd.index("--player") + 1], "1")
         for scripted in ("--input", "--stop-after", "--x64"):
             self.assertNotIn(scripted, cmd)
+        others = [p.name for p in (ROOT / "scripts" / "lift").glob("*.py") if "--player" in p.read_text(encoding="utf-8")]
+        self.assertEqual(others, ["play.py"])  # no unattended run moves the user's pointer
         self.assertEqual(play.command(Path("C:/x/live.exe"), Path("C:/p"), True, ["--front", "0"])[-4:], ["--x64", "1", "--front", "0"])
 
     def test_saves_outlast_the_checkout(self):

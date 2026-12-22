@@ -1176,8 +1176,13 @@ evidence: `port/lifted_live/milestones.json`.
   - Speed outside the game, on one performance core: 1.69 cycles per
     instruction against 9.45.
   - `scripts/lift/play.py` starts the build for a person to play (`cf4ecb9`;
-    only its `--dry-run` has run); the camera's mouse-look may move the
-    pointer; shims for the clipboard, web links and locale enumeration.
+    only its `--dry-run` has run). In such a run, and in no other
+    (`live.exe --player 1`), the game may move the pointer (the camera's
+    mouse-look), use the clipboard and open web links. New shims: the
+    clipboard, web links, locale enumeration.
+  - An independent read of the runner's change found one defect, fixed with a
+    test that failed before (`4a61681`): the second handled fault at one
+    address ended a `--x64 1` run with `--guest-faults 1`.
   - `profile_live.py -- --x64 1` names translated functions (`3b3d2b7`);
     `compare_orig.py --x64 1`, `build_live.py --run-only -- --x64 1` and
     `session.py run --live-args "--x64 1"` pass it on.

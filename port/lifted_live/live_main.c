@@ -262,6 +262,8 @@ static __declspec(thread) int g_thread_exiting;
 static __declspec(thread) uint32_t g_thread_exit_code;
 static volatile LONG64 g_other_steps, g_other_transfers;
 static int g_x64;        /* --x64 0|1: the game's code runs translated to x64 (x64_rt.h) */
+static int g_player;     /* --player 0|1: a person plays (scripts/lift/play.py), so the game may move the pointer, use the
+                          * clipboard and open web pages; in every other run those are the user's, who is doing something else */
 static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
 
 /* Sets g_stopping or g_exit_tid. A thread in lifted code sees it at its next transfer; one in translated code at the
@@ -4305,12 +4307,11 @@ SHIM(GetCursorPos) {
 /* The camera's mouse-look moves the pointer: while its button is held 0x10c8ab00 puts the pointer back where the button
  * went down each time it comes within 0.2% of the client area's edge (0x117db0d0, 0x117db0d4), and 0x10c89330 does when
  * the button is let go; without that the camera stops turning at the screen's edge. 0x1103c6d0 is the third caller.
- * While a script runs the game's pointer is the script's and stays where it is. Unlike the original's, the pointer is
- * not moved while another program's window is in front. */
+ * Only with --player 1. Unlike the original's, the pointer is not moved while another program's window is in front. */
 SHIM(SetCursorPos) {
     BOOL ok;
     (void)c;
-    if (inp_active(&g_inp) || g_main_hwnd == NULL || GetForegroundWindow() != g_main_hwnd) return 1u;
+    if (!g_player || g_main_hwnd == NULL || GetForegroundWindow() != g_main_hwnd) return 1u;
     ok = SetCursorPos((int)(int32_t)a[0], (int)(int32_t)a[1]);
     LAST_ERROR(); return (uint32_t)ok;
 }
@@ -4325,9 +4326,9 @@ SHIM(GetAsyncKeyState) {
     return r;
 }
 /* Copy and paste in the game's text boxes: 0x100fc680 copies CF_TEXT, 0x10105a20 pastes CF_UNICODETEXT. A memory handle of
- * the guest's is a block of its heap (GlobalAlloc), so the text is copied both ways; other formats are refused. While a
- * script runs the clipboard answers as when another program has it open: a scripted run neither reads nor changes the
- * user's. The game uses it on the thread of its window. */
+ * the guest's is a block of its heap (GlobalAlloc), so the text is copied both ways; other formats are refused. Without
+ * --player 1 the clipboard answers as when another program has it open: such a run neither reads nor changes the user's.
+ * The game uses it on the thread of its window. */
 static uint32_t g_clip_block; /* the guest's block the clipboard owns until it is closed */
 static int clip_text(uint32_t format) { return format == CF_TEXT || format == CF_OEMTEXT || format == CF_UNICODETEXT; }
 static void clip_own(uint32_t p) {
@@ -4339,7 +4340,7 @@ static void clip_own(uint32_t p) {
 SHIM(OpenClipboard) {
     BOOL ok;
     (void)c;
-    if (inp_active(&g_inp)) {
+    if (!g_player) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
@@ -4353,7 +4354,7 @@ SHIM(CloseClipboard) {
     return (uint32_t)ok;
 }
 SHIM(EmptyClipboard) { BOOL ok = EmptyClipboard(); (void)c; (void)a; LAST_ERROR(); return (uint32_t)ok; }
-SHIM(IsClipboardFormatAvailable) { (void)c; return !inp_active(&g_inp) && IsClipboardFormatAvailable(a[0]); }
+SHIM(IsClipboardFormatAvailable) { (void)c; return g_player && IsClipboardFormatAvailable(a[0]); }
 SHIM(SetClipboardData) {
     const uint32_t n = clip_text(a[0]) && a[1] != 0u ? rd32(a[1] - 8u) : 0u; /* the block's size (HeapSize) */
     HGLOBAL h = n != 0u ? GlobalAlloc(GMEM_MOVEABLE, n) : NULL;
@@ -4392,12 +4393,12 @@ SHIM(GetClipboardData) {
 
 /* The game opens web pages in the user's browser: 0x10104ca0 hands ShellExecuteA one string and nothing else (from
  * 0x11049c05 and 0x1108d961), 0x1123f1f0 the same to ShellExecuteExA. Nothing but a web address is opened, and nothing
- * while a script runs. */
+ * without --player 1. */
 static uint32_t shell_open(uint32_t file) {
     const char *what = file != 0u ? (const char *)GP(file) : "";
     const int page = _strnicmp(what, "http://", 7u) == 0 || _strnicmp(what, "https://", 8u) == 0;
-    const int open = page && !inp_active(&g_inp);
-    printf("[shell] the game opens \"%s\"%s\n", what, open ? "" : page ? ": not done, a script runs" : ": not done, no web address");
+    const int open = page && g_player;
+    printf("[shell] the game opens \"%s\"%s\n", what, open ? "" : page ? ": not done, no --player 1" : ": not done, no web address");
     return open ? (uint32_t)(uintptr_t)ShellExecuteA(NULL, NULL, what, NULL, NULL, SW_SHOWNORMAL) : SE_ERR_ACCESSDENIED;
 }
 SHIM(ShellExecuteA) { (void)c; return shell_open(a[2]); }
@@ -5834,6 +5835,7 @@ static int run(uint32_t ceil) {
             const uint64_t host = x64_host(eip);
             if (host != 0u) {
                 lifted_next = x64_run(c, host);
+                last_eip = 0u; /* what ran is not in c->steps: the check below would take a second fault at eip for a wrong address */
                 continue;
             }
         }
@@ -7349,6 +7351,8 @@ int main(int argc, char **argv) {
             g_reenter_test = atoi(argv[i + 1]); /* a nested guest call before every import call */
         } else if (strcmp(argv[i], "--selftest-eh") == 0) {
             g_eh_test_at = argv[i + 1]; /* import name: the exception self-test runs at its first call */
+        } else if (strcmp(argv[i], "--player") == 0) {
+            g_player = atoi(argv[i + 1]) != 0;
         } else if (strcmp(argv[i], "--guest-faults") == 0) {
             g_guest_faults = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--page-protections") == 0) {

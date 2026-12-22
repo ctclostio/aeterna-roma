@@ -168,6 +168,15 @@ static void retry(void) {
     g_c->r[LM_ESP] = esp;
 }
 
+/* The pointer probe twice in one run, each time with a pointer whose fault ends in its __except block: pop ecx; ret at
+ * 0x1168d119 goes on at the probe, and its first run returns to the probe again. */
+static void twice(void) {
+    const uint32_t args[5] = {EH_PROBE, EH_PROBE, 0u, RET_SENTINEL, 0u}, offers = g_seh_offers;
+    const int stopped = guest_call(0x1168d119u, 5u, args);
+    printf("[t] two bad pointers in one run: stopped %d, %u faults offered to a handler, the last probe says %u\n", stopped,
+           g_seh_offers - offers, g_c->r[LM_EAX]);
+}
+
 /* GetLastError with a shim that writes to a page that is not there, called by _errno: the run ends and says where. */
 SHIM(crash) {
     (void)c, (void)a;
@@ -295,6 +304,7 @@ static int test_body(void) {
     g_eh_test_at = "-"; /* no import's name: import_call makes the second throw inside the first call, and starts nothing itself */
     printf("[t] exceptions: %s\n", eh_selftest(g_c) ? g_stop : "passed");
     retry();
+    twice();
     threads();
     times();
     printf("[ms] all of it %.1f\n", ms_since(t0));
