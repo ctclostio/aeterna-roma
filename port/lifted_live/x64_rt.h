@@ -271,6 +271,23 @@ static void x64_init(const uint32_t *probes, uint32_t n_probes) {
            g_x64_size / 1e6, (const void *)g_x64_code, (unsigned long long)((q1.QuadPart - q0.QuadPart) * 1000 / hz.QuadPart));
 }
 
+/* Hands the guest instruction at eip to run() every time translated code reaches it: an INT3 in the place of its code, which
+ * x64_fault treats as an instruction that faults. run() looks at every address it is handed (--record-stop) and has the
+ * lifted function run it. */
+static void x64_break(uint32_t eip) {
+    uint8_t *at = (uint8_t *)(uintptr_t)x64_host(eip);
+    DWORD old;
+    if (at == NULL) {
+        return; /* no translated code there: run() gets the address as it is */
+    }
+    if (!VirtualProtect(at, 1u, PAGE_EXECUTE_WRITECOPY, &old)) {
+        die("--x64 1: cannot write to the translation");
+    }
+    *at = 0xccu;
+    VirtualProtect(at, 1u, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 1u);
+}
+
 static void x64_report(void) {
     uint32_t i;
     printf("x64: entered %lld times from the dispatch loop, %lld instructions run lifted (%lld of them after a fault), %lld "

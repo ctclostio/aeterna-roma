@@ -7168,6 +7168,13 @@ static void record_end(uint32_t top) {
     }
 }
 
+static void record_stop_at(uint32_t eip) {
+    g_record_stop = eip;
+    if (g_x64 && eip != 0u) {
+        x64_break(eip);
+    }
+}
+
 static void parse_input_spec(const char *spec) {
     char bad[256] = "";
     const char *err = inp_parse(&g_inp, spec, bad, sizeof bad);
@@ -7398,10 +7405,10 @@ int main(int argc, char **argv) {
         if (!insns_given) {
             g_max_insns = 0ull; /* its default is a limit; translated code counts nothing */
         }
-        if (g_max_insns != 0ull || g_trace != 0u || g_profile_top != 0u || record[0] != '\0' || g_cov_out[0] != '\0'
-            || g_native_capture[0] != '\0' || g_lua_native || g_lua_trace != NULL) {
-            die("--x64 1 runs without --max-insns, --trace, --profile-top, --record, --cov-out, --native-capture, --lua-native and "
-                "--lua-trace: those count or replace lifted functions");
+        if (g_max_insns != 0ull || g_trace != 0u || g_profile_top != 0u || g_cov_out[0] != '\0' || g_native_capture[0] != '\0'
+            || g_lua_native || g_lua_trace != NULL) {
+            die("--x64 1 runs without --max-insns, --trace, --profile-top, --cov-out, --native-capture, --lua-native and --lua-trace: "
+                "those count or replace lifted functions");
         }
     }
     g_core = live_core_get();
@@ -7544,7 +7551,7 @@ int main(int argc, char **argv) {
     if (!stopped) {
         printf("REACHED: DLL entry returned %u for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n",
                g_c->r[LM_EAX]);
-        g_record_stop = record_stop; /* armed for entry_point, not the DLL entry */
+        record_stop_at(record_stop); /* armed for entry_point, not the DLL entry */
         stopped = launch();
         if (!stopped) {
             printf("REACHED: entry_point returned %u\n", g_c->r[LM_EAX] & 0xffu);

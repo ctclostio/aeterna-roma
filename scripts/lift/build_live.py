@@ -646,12 +646,16 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(f"launcher: display mode before the run: {before}", flush=True)
         foreground = None
         try:
-            (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
+            cover = ["--cov-out", OUT / "live_cov.txt"]
+            if ("--x64", "1") in zip(extra_args, extra_args[1:]):
+                cover = []  # translated code records no coverage: an earlier run's file stays
+            else:
+                (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
             with run_log.behind() if behind else contextlib.nullcontext() as foreground:
                 if foreground:
                     print(foreground, flush=True)
                 code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                              "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
+                                              "--profile", OUT / "profile", *cover, *extra_args],
                                              OUT / "last_run.txt",
                                              started=None if behind else lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
                                              times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)

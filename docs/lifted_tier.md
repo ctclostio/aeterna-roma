@@ -2429,7 +2429,7 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
 | `stop` | every function leaves at its entry when the guest is to stop | 93,107 of 93,107 |
 | `cases` | the 83,529 calls `--native-capture` recorded in the Pydna replay, run again from their recorded memory | 0 differences; 3,346 end both ways at memory the record does not hold |
 | `mutants` | six translations with one deliberate mistake each | each found by `code` and by `step` or `calls` |
-| `live` | `live.exe`'s own code (`test_x64_live.c` includes `live_main.c`) around the image's C runtime, started and used both ways: files, locales with an import that calls back, C++ throws and a second one inside the first, faults caught by `__except`, 288 threads, a stop with four of them running, `_exit` | 0 differences, also with a guest call nested in every import |
+| `live` | `live.exe`'s own code (`test_x64_live.c` includes `live_main.c`) around the image's C runtime, started and used both ways: files, locales with an import that calls back, C++ throws and a second one inside the first, faults caught by `__except`, 288 threads, a stop with four of them running, `_exit`; and `--record`, ended by `--record-stop` | 0 differences, also with a guest call nested in every import; the 85,737 recorded import calls are the same, and so are the image's 2,098,567 dwords of data but for 51 that vary between any two runs, lifted or not |
 
 How much of the code that is: `check_x64.py left --live-cov <file>` adds up what `step`, `calls`, `nest` and `cases` have
 compared since the last build, and holds it against what a run executed. An instruction counts when it ran to its end in the
@@ -2462,9 +2462,10 @@ About 130 cycles of each x64 call are the way in and out, which calls between tr
 647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
 to frames, ticks and loading is not known until it runs in the game.
 
-Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`; a profiler
-that knows translated code (`game_x64.bin` holds the table it needs); `--max-insns`, `--trace`, `--profile-top`,
-`--record`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which `--x64 1` refuses.
+Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
+`--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
+`--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
+`compare_orig.py --x64 1` and `compare_orig.py --entry --x64 1` hold its start-up to the original's.
 
 ## Mutation audit
 

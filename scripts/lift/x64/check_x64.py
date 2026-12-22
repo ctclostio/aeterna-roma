@@ -607,9 +607,37 @@ def build_live_test() -> Path:
     return exe
 
 
+def record_words(path: Path) -> np.ndarray:
+    """The dwords of a memory record (live_main.c write_regions), without its header and its class byte per dword."""
+    raw = path.read_bytes()
+    n, out = int.from_bytes(raw[20:24], "little"), []
+    at = 24 + 8 * n
+    for size in np.frombuffer(raw, np.uint32, 2 * n, 24)[1::2]:
+        out.append(np.frombuffer(raw, np.uint32, int(size) // 4, at))
+        at += int(size) + int(size) // 4
+    if at != len(raw):
+        raise SystemExit(f"{path}: {len(raw)} bytes, its regions take {at}")
+    return np.concatenate(out)
+
+
+def same_records(folder: Path) -> int:
+    """Two lifted and two translated runs of the same work, --record: the import calls with their return addresses, and the
+    image's writable memory where it is the same in both runs of a kind."""
+    traces = {name: (folder / f"{name}.trace").read_bytes() for name in ("l1", "l2", "x1", "x2")}
+    words = {name: record_words(folder / f"{name}.mem") for name in traces}
+    varies = [words[a] != words[b] for a, b in (("l1", "l2"), ("x1", "x2"))]
+    differ = int((~varies[0] & ~varies[1] & (words["l1"] != words["x1"])).sum())
+    bad = len(set(traces.values())) != 1 or not traces["l1"] or differ != 0
+    print(f"record: {len(traces['l1']) // 8} import calls, {'the same' if len(set(traces.values())) == 1 else 'NOT THE SAME'} in all four "
+          f"runs; of {len(words['l1'])} dwords of the image's data {differ} differ between lifted and x64, {int(varies[0].sum())} vary between "
+          f"two lifted runs and {int(varies[1].sum())} between two of x64")
+    return int(bad)
+
+
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
-    with a guest call nested in every import, and the end by _exit both ways. The five run side by side."""
+    with a guest call nested in every import, the end by _exit both ways, and with a record that ends at a guest address,
+    twice each. They run side by side."""
     import os
     import shutil
     import subprocess
@@ -619,6 +647,8 @@ def live(build: bool) -> int:
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
             "lifted, _exit": ("0", "exit", []), "x64, _exit": ("1", "exit", [])}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
+    for name in ("l1", "l2", "x1", "x2"):
+        runs[f"{'x64' if name[0] == 'x' else 'lifted'}, record {name[1]}"] = (str(int(name[0] == "x")), "record", ["--record", str(folder / name)])
     for k, (name, (x64, body, more)) in enumerate(runs.items()):
         profile = folder / str(k)
         profile.mkdir()
@@ -637,11 +667,12 @@ def live(build: bool) -> int:
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
-        reference = said["lifted, _exit" if "_exit" in name else "lifted"]
+        reference = said["lifted, _exit" if "_exit" in name else "lifted, record 1" if "record" in name else "lifted"]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
                 bad += 1
                 print(f"  DIFF lifted: {a}\n       here:   {b}")
+    bad += same_records(folder)
     print(f"live: {bad} differences" + (f"; the logs are in {folder}" if bad else ""))
     if not bad:
         shutil.rmtree(folder)

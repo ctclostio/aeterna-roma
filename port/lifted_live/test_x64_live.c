@@ -18,7 +18,7 @@ enum {
     F_FGETC = 0x1169ed2a, F_UNGETC = 0x1169ef37, F_FPUTS = 0x1168ef8f, F_FFLUSH = 0x11687dc5, F_FEOF = 0x11687a7a,
     F_FERROR = 0x11687aa6, F_RENAME = 0x116990ef, F_MKDIR = 0x11699e01, F_QSORT = 0x1169da00, F_STRICMP = 0x116d751c,
     F_STRFTIME = 0x1168c92b, F_SETLOCALE = 0x1169c2ac, F_ATOI = 0x1168e679, F_STRTOL = 0x1169de89, F_BEGINTHREADEX = 0x1169b63d,
-    F_TOUPPER = 0x1169d972, F_EXIT = 0x1168d37f
+    F_TOUPPER = 0x1169d972, F_EXIT = 0x1168d37f, F_GETPTD_NOEXIT = 0x116a4789 /* _errno calls it */
 };
 
 static uint32_t call(uint32_t fn, uint32_t n, ...) {
@@ -226,6 +226,14 @@ static int test_body(void) {
         printf("[t] _exit(7): stopped %d, this thread ends the process: %d\n", stopped, g_exit_tid == (LONG)GetCurrentThreadId());
         fflush(stdout);
         return 0;
+    }
+    if (what != NULL && strcmp(what, "record") == 0) { /* with --record: ends in record_end, at a call between translated functions */
+        files();
+        strings();
+        record_stop_at(F_GETPTD_NOEXIT);
+        call(F_ERRNO, 0u);
+        printf("[t] --record-stop: went on past %08x\n", F_GETPTD_NOEXIT);
+        return 1;
     }
     if (what != NULL && strcmp(what, "busy") == 0) {
         busy();
