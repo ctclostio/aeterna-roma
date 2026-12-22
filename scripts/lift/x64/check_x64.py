@@ -22,6 +22,7 @@ cases     the same program: calls the game made, recorded by live.exe --native-c
           runs. The flags an instruction leaves undefined differ between the core types, so they are compared only with
           --cores performance, whose behaviour the lifted code has.
 
+  profile the sampling profiler on test_x64_live.exe: it names translated functions and the callers of imports.
   left    how many instructions step, calls, nest and cases have compared since the last build, all their runs
           together, and with --live-cov how many of those a live run executed; lists the kinds of the others.
   all     code, entries, stop, step, calls, nest and live side by side, about a minute: gate.py's x64 step.
@@ -647,6 +648,38 @@ def live(build: bool) -> int:
     return bad != 0
 
 
+def profile(build: bool) -> int:
+    """live_profile.exe (scripts/lift/profile_live.py's sampler) on test_x64_live.exe, translated and busy for a second:
+    it must name the translated functions that sort, and the ones the imports are called from."""
+    import os
+    import subprocess
+    import tempfile
+    import profile_live
+    from image import IMAGE_PATH
+    exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
+    profile_live.OUT.mkdir(parents=True, exist_ok=True)
+    profiler = profile_live.build_profiler(profile_live.ROOT)
+    with tempfile.TemporaryDirectory(prefix="x64_profile_") as folder:
+        samples = Path(folder) / "samples.tsv"
+        run = subprocess.run([str(profiler), str(samples), str(exe.with_name("lifted.dll")), str(exe), "--image", str(exe.with_name("image.bin")),
+                              "--game-dir", str(IMAGE_PATH.parent), "--profile", folder, "--max-insns", "0", "--x64", "1"], cwd=exe.parent,
+                             env={**os.environ, "X64_LIVE_BODY": "busy"}, capture_output=True, text=True, errors="replace", timeout=100,
+                             creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+        rows = [line.split("\t") for line in samples.read_text(encoding="utf-8").splitlines()]
+    code, imports = Counter(), Counter()
+    for row in rows:
+        if len(row) == 7 and row[2] == "X":
+            code[row[3]] += int(row[4])
+        elif len(row) == 7 and row[2] == "R" and row[5].startswith("x64_import"):
+            imports[row[6]] += int(row[4])
+    known = imports.total() - imports["00000000"]
+    # __stricmp_l's loop, and the two functions _errno calls that read its per-thread data (test_x64_live.c busy)
+    ok = run.returncode == 0 and code.most_common(1)[0][0] == "116d74e3" and known >= 0.9 * imports.total() > 0
+    print(f"profile: {'passed' if ok else 'FAILED'}: exit code {run.returncode}; translated code {code.most_common(4)}; imports called from "
+          f"{imports.most_common(4)}")
+    return not ok
+
+
 # all: what each check runs with, side by side; about a minute on 16 efficiency cores.
 ALL = (["code", "--jobs", "10"], ["entries"], ["stop", "--jobs", "2"], ["step", "--jobs", "4"], ["calls", "--jobs", "4", "--rounds", "2"],
        ["nest", "--jobs", "4", "--rounds", "2"], ["live"])
@@ -675,7 +708,7 @@ def everything(seed: int, build: bool) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "all", "left"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "profile", "all", "left"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -690,6 +723,8 @@ def main(argv=None) -> int:
     ap.add_argument("--address", type=lambda v: int(v, 16), default=0, help="step, calls: only this instruction or function")
     ap.add_argument("--file", type=Path, default=translate.OUT)
     args = ap.parse_args(argv)
+    if args.what == "profile":
+        return profile(not args.no_build)
     if args.what == "left":
         return left(args.file, args.live_cov)
     if args.what == "all":

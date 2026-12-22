@@ -122,6 +122,24 @@ static void strings(void) {
     printf("[t] qsort of 3000 strings %08x\n", digest(all, 16u * 3000u));
 }
 
+/* A second for the profiler to look at (check_x64.py profile): sorting, then calls that are mostly three imports each. */
+static void busy(void) {
+    uint32_t all = galloc(16u * 3000u, 1), i, seed = 1u, rounds = 0u;
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    for (; ms_since(t0) < 1000.0; ++rounds) {
+        for (i = 0u; i < 16u * 3000u; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            *(uint8_t *)PTR(all + i) = (uint8_t)(i % 16u == 15u ? 0u : "aAbBcCdDeEfFgG01"[seed >> 16 & 15u]);
+        }
+        call(F_QSORT, 4u, all, 3000u, 16u, (uint32_t)F_STRICMP);
+        for (i = 0u; i < 20000u; ++i) {
+            call(F_ERRNO, 0u);
+        }
+    }
+    printf("[ms] busy: %u rounds in %.1f\n", rounds, ms_since(t0));
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -207,6 +225,10 @@ static int test_body(void) {
         int stopped = guest_call(F_EXIT, 1u, &code);
         printf("[t] _exit(7): stopped %d, this thread ends the process: %d\n", stopped, g_exit_tid == (LONG)GetCurrentThreadId());
         fflush(stdout);
+        return 0;
+    }
+    if (what != NULL && strcmp(what, "busy") == 0) {
+        busy();
         return 0;
     }
     files();

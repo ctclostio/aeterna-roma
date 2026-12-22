@@ -27,7 +27,7 @@ _Static_assert(offsetof(lift_ctx, r) == 0u && offsetof(lift_ctx, eip) == 0x20u &
                    && offsetof(lift_ctx, xmm) == 0x40u && offsetof(lift_ctx, ymm_hi) == 0x100u,
                "x64_stubs.asm and encode.py use these offsets");
 
-#ifdef LIVE_X64 /* x64_stubs.asm, which build_live.py links; a live.exe without it (live_private.py's) refuses --x64 1 */
+#ifdef LIVE_X64 /* x64_stubs.asm, which build_live.py and live_private.py link; a live.exe without it refuses --x64 1 */
 uint32_t x64_enter(lift_ctx *c, uint64_t host, uint32_t ax, uint64_t *map, uint32_t fs_base);
 void x64_exit(void);
 void x64_fallback(void);
