@@ -140,6 +140,34 @@ static void busy(void) {
     printf("[ms] busy: %u rounds in %.1f\n", rounds, ms_since(t0));
 }
 
+/* A read of a reserved page whose exception handler has it made again twice before it commits the page. The handler is an
+ * import of this test, so no lifted code runs between the faults. */
+static uint32_t g_retry_page, g_retry_faults;
+SHIM(retry_handler) {
+    (void)c, (void)a;
+    if (++g_retry_faults == 3u) {
+        vm_alloc(g_retry_page, LM_PAGE, MEM_COMMIT);
+        memcpy(PTR(g_retry_page), "42", 3u);
+    }
+    return 0u; /* ExceptionContinueExecution */
+}
+static void retry(void) {
+    static const shim handler_shim = {NULL, "retry_handler", 0u, sh_retry_handler, SH_FREE};
+    const uint32_t handler = import_addr("test", "retry_handler", 0u), esp = g_c->r[LM_ESP], record = esp - 0x100u, was = rd32(FS_BASE);
+    int value;
+    g_imp[(handler - IMPORT_BASE) / IMPORT_STEP].sh = &handler_shim;
+    g_retry_page = vm_alloc(0u, LM_PAGE, MEM_RESERVE);
+    wr32(record, was);
+    wr32(record + 4u, handler);
+    wr32(FS_BASE, record);
+    g_c->r[LM_ESP] = record;
+    g_guest_faults = 1;
+    value = (int)call(F_ATOI, 1u, g_retry_page);
+    printf("[t] a handler that continues: %d after %u faults\n", value, g_retry_faults);
+    wr32(FS_BASE, was);
+    g_c->r[LM_ESP] = esp;
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -243,6 +271,7 @@ static int test_body(void) {
     strings();
     g_eh_test_at = "-"; /* no import's name: import_call makes the second throw inside the first call, and starts nothing itself */
     printf("[t] exceptions: %s\n", eh_selftest(g_c) ? g_stop : "passed");
+    retry();
     threads();
     times();
     printf("[ms] all of it %.1f\n", ms_since(t0));

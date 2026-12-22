@@ -5788,6 +5788,7 @@ static int run(uint32_t ceil) {
         if (raised != 1) {
             goto done;
         }
+        last_eip = 0u; /* a handler may have the same instruction made again: no sign of a wrong address below */
     }
     for (;;) {
         uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;

@@ -1153,6 +1153,41 @@ evidence: `port/lifted_live/milestones.json`.
     an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
     FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
     background; the display mode the same before and after.
+- [ ] The game's code translated to x64 on `lane/v-raise` (2026-12-21), not
+  landed: the runs that start the game are owed (last point). From
+  `origin/main` `97a0a60`:
+  - `live.exe --x64 1` (off by default) runs the image's 6,829,104
+    instructions translated one at a time into x64 machine code, in place of
+    the lifted C (`59bc305`; `docs/lifted_tier.md`, "The game's code
+    translated to x64"). A separate axis: no ledger, count or metric of the
+    lifted tier changes, and the lifted functions stay the reference and the
+    fallback.
+  - Checks, none of which starts the game: `scripts/lift/x64/check_x64.py`,
+    a gate step of its own (`89b9e1b`, under a minute): the form of every
+    instruction against rules written twice, every instruction alone and
+    every function whole from random states, imports that call back and
+    unwind, stops, 83,529 calls recorded in the Pydna replay, and the
+    runner's own code around the image's C runtime. 0 differences; all but
+    31 of the 1,519,358 instructions of a recorded battle run compared
+    (`9d7ee59`); six deliberate mistakes each caught. With `--record`,
+    85,737 import calls and 2,098,567 dwords of the image's data are the
+    same lifted and translated, but for 51 dwords that vary between any two
+    runs (`5d7caa3`).
+  - Speed outside the game, on one performance core: 1.69 cycles per
+    instruction against 9.45.
+  - `scripts/lift/play.py` starts the build for a person to play (`cf4ecb9`;
+    only its `--dry-run` has run); the camera's mouse-look may move the
+    pointer; shims for the clipboard, web links and locale enumeration.
+  - `profile_live.py -- --x64 1` names translated functions (`3b3d2b7`);
+    `compare_orig.py --x64 1`, `build_live.py --run-only -- --x64 1` and
+    `session.py run --live-args "--x64 1"` pass it on.
+  - Runs owed, in order: `compare_orig.py --x64 1` and `compare_orig.py
+    --entry --x64 1`; a run to the menu with `--x64 1` (first frame); the
+    Pydna replay with `--x64 1` against the original's run
+    `20261201_212129`; then for the build without it, whose `live.exe` has
+    changed: the replay's ticks, a watched run to the menu and `gate.py
+    --record`; a campaign end turn and battle frames with `--x64 1`; play by
+    a person.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
