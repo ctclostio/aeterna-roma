@@ -534,8 +534,10 @@ def guest_addresses(file: Path) -> np.ndarray:
 def compared_dir(file: Path) -> Path:
     """The folder of what was compared on this translation and this lifted.dll; what others left there is removed."""
     import build_live
-    dll = (build_live.OUT / "lifted.dll").stat()
-    build = f"{json.loads(file.with_suffix('.json').read_text(encoding='utf-8'))['stamp']} {dll.st_size} {dll.st_mtime_ns}"
+    with open(build_live.OUT / "lifted.dll", "rb") as f:
+        head = f.read(4096)
+    linked = head[int.from_bytes(head[0x3c:0x40], "little") + 8:][:4].hex()  # the PE time stamp: with /Brepro a hash of the contents
+    build = f"{json.loads(file.with_suffix('.json').read_text(encoding='utf-8'))['stamp']} {linked}"
     folder, mark = file.parent / "compared", file.parent / "compared" / "build.txt"
     if not mark.is_file() or mark.read_text(encoding="utf-8") != build:
         folder.mkdir(exist_ok=True)
