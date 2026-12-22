@@ -811,6 +811,43 @@ static int step_lifted(lift_ctx *c, int fn) {
     return j != LIVE_JMP_STOP ? 0 : c->tkind == LM_T_STEP ? 1 : 2;
 }
 
+/* Three times out of four an indirect call or jump (raw: its opcode byte) gets a function to go to: in its register, or in
+ * the made-up dword that the base register of its memory operand is then set for. */
+static void aim(state *s, const uint8_t *raw, uint32_t seed) {
+    static uint32_t page[LM_PAGE / 4u];
+    const uint32_t op = raw[1] >> 3 & 7u, mod = raw[1] >> 6, rm = raw[1] & 7u, x = mix(seed ^ 0x9e3779b9u);
+    uint32_t base = rm, index = LM_ESP, scale = 0u, p = 2u, disp = 0u, pn, i;
+    if (raw[0] != 0xffu || (op != 2u && op != 4u) || (x & 3u) == 0u) {
+        return;
+    }
+    if (mod == 3u) {
+        s->r[rm] = g_core->fns[(x >> 2) % g_core->n_fns].entry;
+        return;
+    }
+    if (rm == LM_ESP) {
+        base = raw[p] & 7u;
+        index = raw[p] >> 3 & 7u;
+        scale = raw[p++] >> 6;
+    }
+    if (base == LM_ESP || base == index || (base == LM_EBP && mod == 0u)) {
+        return; /* the stack pointer, a register used twice, or no base register */
+    }
+    if (mod == 1u) {
+        disp = (uint32_t)(int8_t)raw[p];
+    } else if (mod == 2u) {
+        memcpy(&disp, raw + p, 4u);
+    }
+    pn = 0x40000u + (x >> 4 & 0xffffu);
+    made_page(pn, page);
+    for (i = x >> 20 & 0x3ffu; i < LM_PAGE / 4u; ++i) {
+        const int fn = find_fn(page[i]);
+        if (fn >= 0 && g_core->fns[fn].entry == page[i]) {
+            s->r[base] = (pn << 12) + 4u * i - disp - (index != LM_ESP ? s->r[index] << scale : 0u);
+            return;
+        }
+    }
+}
+
 static void test_step(uint32_t k, uint32_t seed) {
     static state s, a, b;
     char detail[96] = "";
@@ -827,6 +864,7 @@ static void test_step(uint32_t k, uint32_t seed) {
     string = raw[p] >= 0xa4u && raw[p] <= 0xafu && raw[p] != 0xa8u && raw[p] != 0xa9u;
     g_step_string = rep && string; /* the trap flag stops it after each repetition */
     random_state(&s, seed, string);
+    aim(&s, raw + p, seed);
     s.eip = at;
     if (fn < 0) {
         report(at, seed, "no lifted function", "");

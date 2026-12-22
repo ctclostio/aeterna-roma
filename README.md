@@ -358,8 +358,8 @@ layers.
   in the game):** `live.exe --x64 1` replaces the lifted functions by the
   image's instructions translated one at a time into x64 machine code. Outside
   the game it leaves the same registers, flags, floating-point state and memory
-  as the lifted C in every check, 99.8% of the instructions a battle run
-  executes among them, at 1.69 cycles per instruction against 9.45. It is no
+  as the lifted C in every check, all but 31 of the 1,519,358 instructions a
+  battle run executes among them, at 1.69 cycles per instruction against 9.45. It is no
   decompilation and changes none of the figures above
   (`docs/lifted_tier.md`, "The game's code translated to x64").
 - **Next x64 milestone:** on the lifted tier. The owner's goal for the phase
