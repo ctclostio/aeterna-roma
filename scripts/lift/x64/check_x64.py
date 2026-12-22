@@ -22,6 +22,8 @@ cases     the same program: calls the game made, recorded by live.exe --native-c
           runs. The flags an instruction leaves undefined differ between the core types, so they are compared only with
           --cores performance, whose behaviour the lifted code has.
 
+  left    how many instructions step, calls, nest and cases have compared since the last build, all their runs
+          together, and with --live-cov how many of those a live run executed; lists the kinds of the others.
   all     code, entries, stop, step, calls, nest and live side by side, about a minute: gate.py's x64 step.
   live    live.exe's own dispatch loop, imports, fault handlers, exceptions, threads and stops (port/lifted_live/
           test_x64_live.c includes live_main.c): the C runtime started and used by both, no code of the game's start-up.
@@ -416,10 +418,13 @@ def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: in
         total.update({k: int(v) for k, v in zip(words[::2], words[1::2])})
         if run.returncode not in (0, 1):
             print(f"  part ended with {run.returncode & 0xFFFFFFFF:#x}: {text.strip()[-600:]}")
-    covered = ""
+    covered, ran = "", None
     if what in ("calls", "nest", "bench", "cases") and not failed:
         ran = np.bitwise_or.reduce([np.fromfile(p, np.uint8) for p in cov])
         covered = f", {int(ran.sum())} of {len(ran)} lifted instructions ran"
+    if what == "step" and not failed:
+        ran = np.bitwise_or.reduce([np.fromfile(p, np.uint8) for p in cov])
+        covered = f", {int(ran.sum())} of {len(ran)} instructions ran to their end both ways with one result"
     for p in cov:
         p.unlink(missing_ok=True)
     print(f"{what}: " + ", ".join(f"{k} {total[k]}" for k in ("tested", "same", "faulted", "formless", "wild", "left-out", "leaf", "nan",
@@ -444,7 +449,10 @@ def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: in
         if total["formless"] > forms * rounds:
             print(f"  {total['formless']} instructions handed back, and only {forms} have no x64 form")
             failed = 1
-    return 1 if failed or total["differences"] or not total["same"] else 0
+    bad = failed or total["differences"] or not total["same"]
+    if not bad and ran is not None and what != "bench":
+        keep_compared(file, what, ran, seed)
+    return 1 if bad else 0
 
 
 def _wrong(name: str, change) -> None:
@@ -507,6 +515,82 @@ def mutants(jobs: int, only: str, build: bool) -> int:
         for p in (file, file.with_suffix(".json")):
             p.unlink(missing_ok=True)
     return 1 if missed else 0
+
+
+def spans(guest: np.ndarray):
+    """(function, the indexes of its instructions in the translation), in the order of lifted.dll's table and of the bits
+    of a coverage file."""
+    for f in translate.all_functions():
+        yield f.addr, np.concatenate([np.arange(*np.searchsorted(guest, np.array((lo, hi), np.uint32))) for lo, hi in f.ranges])
+
+
+def guest_addresses(file: Path) -> np.ndarray:
+    data = file.read_bytes()
+    n, guest_at = translate.HEADER.unpack_from(data)[4:6]
+    return np.frombuffer(data, np.uint32, n, guest_at)
+
+
+def compared_dir(file: Path) -> Path:
+    """The folder of what was compared on this translation and this lifted.dll; what others left there is removed."""
+    import build_live
+    dll = (build_live.OUT / "lifted.dll").stat()
+    build = f"{json.loads(file.with_suffix('.json').read_text(encoding='utf-8'))['stamp']} {dll.st_size} {dll.st_mtime_ns}"
+    folder, mark = file.parent / "compared", file.parent / "compared" / "build.txt"
+    if not mark.is_file() or mark.read_text(encoding="utf-8") != build:
+        folder.mkdir(exist_ok=True)
+        for old in folder.glob("*.bin"):
+            old.unlink()
+        mark.write_text(build, encoding="utf-8")
+    return folder
+
+
+def keep_compared(file: Path, what: str, ran: np.ndarray, seed: int) -> None:
+    """What a run without a difference compared, for `left`: a byte per instruction of the translation."""
+    guest = guest_addresses(file)
+    if what != "step":  # calls, nest, cases: a byte per instruction of lifted.dll's functions
+        lifted, ran, at = ran, np.zeros(len(guest), np.uint8), 0
+        for _, k in spans(guest):
+            ran[k] |= lifted[at:at + len(k)]
+            at += len(k)
+        if at != len(lifted):
+            raise SystemExit(f"{at} instructions in the functions, {len(lifted)} in lifted.dll")
+    ran.tofile(compared_dir(file) / f"{what}_{seed}_{time.time_ns()}.bin")
+
+
+def left(file: Path, live_cov: Path | None) -> int:
+    """How much of the code the runs since the last build compared, and of what a live run executed (live.exe --cov-out)."""
+    from capstone import CS_ARCH_X86, CS_MODE_32, Cs
+    from live_verify import read_live_cov
+    guest, runs = guest_addresses(file), sorted(compared_dir(file).glob("*.bin"))
+    if not runs:
+        print("nothing compared since the last build: run step, calls, nest or cases first")
+        return 1
+    by = {what: np.bitwise_or.reduce([np.fromfile(p, np.uint8) for p in runs if p.name.startswith(what)] or [np.zeros(len(guest), np.uint8)])
+          for what in ("step", "calls", "nest", "cases")}
+    alone, whole = by["step"] != 0, (by["calls"] | by["nest"] | by["cases"]) != 0
+    want = {"the code": np.ones(len(guest), bool)}
+    if live_cov is not None:
+        cov, ran = read_live_cov(live_cov)[0], np.zeros(len(guest), bool)
+        for entry, k in spans(guest):
+            if entry in cov:
+                n, bits, _ = cov[entry]
+                if len(k) != n:
+                    raise SystemExit(f"{entry:08x}: {n} instructions in {live_cov}, {len(k)} here: the run of another build")
+                ran[k[np.unpackbits(np.frombuffer(bits.to_bytes((n + 7) // 8, "little"), np.uint8), bitorder="little")[:n] == 1]] = True
+        want[f"what the run of {live_cov} executed"] = ran
+    for what, ran in want.items():
+        n = int(ran.sum())
+        print(f"{what}: {n} instructions, {int((ran & alone).sum())} compared alone, {int((ran & whole).sum())} in whole functions, "
+              f"{int((ran & (alone | whole)).sum())} ({100 * (ran & (alone | whole)).sum() / n:.3f}%) in either way ({len(runs)} runs)")
+    md, image, kinds = Cs(CS_ARCH_X86, CS_MODE_32), load_image(), {}
+    rest = guest[ran & ~alone & ~whole]
+    for a in map(int, rest):
+        i = next(md.disasm(bytes(image[a - IMAGE_BASE:a - IMAGE_BASE + 15]), a))
+        kinds.setdefault(i.mnemonic + (" [memory]" if "[" in i.op_str else ""), []).append(f"{a:08x}")
+    print(f"  the other {len(rest)}:")
+    for kind, at in sorted(kinds.items(), key=lambda k: -len(k[1]))[:25]:
+        print(f"    {len(at):7d} {kind:24s} {' '.join(at[:6])}")
+    return 0
 
 
 def build_live_test() -> Path:
@@ -591,7 +675,7 @@ def everything(seed: int, build: bool) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "all"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "all", "left"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -599,11 +683,15 @@ def main(argv=None) -> int:
     ap.add_argument("--cores", choices=("efficiency", "performance"), default="efficiency", help="step, calls")
     ap.add_argument("--cases", type=Path, default=GENERATED / "native_check" / "cases.bin",
                     help="cases: the calls live.exe --native-capture recorded (scripts/lift/verify_native.py capture)")
+    ap.add_argument("--live-cov", type=Path, default=None, metavar="FILE",
+                    help="left: count also the instructions this run executed (live.exe --cov-out)")
     ap.add_argument("--only", default="", help="mutants: those whose name this pattern finds")
     ap.add_argument("--no-build", action="store_true", help="step, calls: use the test program as it was built last")
     ap.add_argument("--address", type=lambda v: int(v, 16), default=0, help="step, calls: only this instruction or function")
     ap.add_argument("--file", type=Path, default=translate.OUT)
     args = ap.parse_args(argv)
+    if args.what == "left":
+        return left(args.file, args.live_cov)
     if args.what == "all":
         return everything(args.seed, not args.no_build)
     if args.what == "live":

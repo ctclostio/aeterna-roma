@@ -60,7 +60,8 @@
  *   landed   control goes to an address no code calls or returns to, which made-up pointers and return addresses do. The
  *            code there may read flags the translation has dropped after a return, for no caller of its functions does. Or
  *            (nest) it returns to the runner from a call it has unwound past.
- *   host     the lifted code faults on a page of the low 4 GiB that Windows keeps in every process (0x7ffe0000).
+ *   host     (step also) the lifted code faults on a page of the low 4 GiB that Windows keeps in every process
+ *            (0x7ffe0000), which the x64 code reads, as the original does.
  *   env      fnsave or fnstenv ran, and memory or registers differ: the lifted code keeps the address of the last x87
  *            instruction itself, so the image it stores has another one after x64 code.
  *
@@ -134,6 +135,8 @@ static uint32_t g_image_size, g_epoch, g_import_pop[MAX_IMPORTS];
 static uint8_t *g_pristine;
 static uint8_t *g_cov, *g_cov_run; /* a byte per lifted instruction: ran in a compared run; ran in this run */
 static uint32_t *g_cov_off;
+static int g_show; /* X64_SHOW in the environment: print where runs that differ start to, and where recorded calls fault */
+static uint8_t *g_step_ok; /* step: a byte per translated instruction: ran to its end both ways with one result */
 static const native_case_head *g_case; /* the recorded call being run, or NULL */
 static uint32_t g_case_slot, g_case_ret; /* where its return address is on the stack; that address */
 static uint32_t g_page_cap = PAGES_MADE_UP, g_transfers = TRANSFERS;
@@ -852,8 +855,8 @@ static void test_step(uint32_t k, uint32_t seed) {
     }
     cov_done(0);
     memory_after(0);
-    if (end == 2 && g_overflow) {
-        ++g_budget_out;
+    if (end == 2 && (g_overflow || (g_c->tkind == LM_T_FAULT && g_page[g_c->tb >> 12] == P_HOST))) {
+        ++*(g_overflow ? &g_budget_out : &g_host);
         memory_done();
         return;
     }
@@ -900,9 +903,14 @@ static void test_step(uint32_t k, uint32_t seed) {
             what = "a NaN stored";
         }
         g_same += what == NULL;
+        g_step_ok[k] |= what == NULL;
     }
     if (what != NULL) {
         report(at, seed, what, detail);
+        if (g_show) {
+            printf("  from eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x\n", s.r[0], s.r[1], s.r[2], s.r[3],
+                   s.r[4], s.r[5], s.r[6], s.r[7]);
+        }
     }
     memory_done();
 }
@@ -1089,7 +1097,6 @@ static int whole_run(lift_ctx *c, int x64) {
 }
 
 static int g_bench;
-static int g_show; /* X64_SHOW in the environment: print where runs that differ start to, and where recorded calls fault */
 
 typedef struct bench_row { /* of an entry point's recorded calls; of all made-up ones */
     uint32_t entry, runs, ended[4]; /* ended: returned, faulted, left for no code, given up */
@@ -1599,7 +1606,8 @@ int main(int argc, char **argv) {
     x64_init(probes, n_probes);
     g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0]);
     g_trace[1] = malloc(TRACE_CAP * sizeof *g_trace[1]);
-    if (g_trace[0] == NULL || g_trace[1] == NULL) {
+    g_step_ok = calloc(g_x64_n, 1u);
+    if (g_trace[0] == NULL || g_trace[1] == NULL || g_step_ok == NULL) {
         die("out of memory");
     }
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main, 0u, FALSE, DUPLICATE_SAME_ACCESS);
@@ -1682,9 +1690,10 @@ int main(int argc, char **argv) {
         printf("ROW %08x %u %llu %llu %llu %llu %u %u %u %u\n", w->entry, w->runs, w->steps, w->cycles[0], w->cycles[1],
                w->cycles[2], w->ended[0], w->ended[1], w->ended[2], w->strayed);
     }
-    if (!steps && argc > 11) { /* the coverage, for the union of the parts */
+    if (argc > 11) { /* the coverage, for the union of the parts */
         FILE *f = fopen(argv[11], "wb");
-        if (f == NULL || fwrite(g_cov, 1u, (size_t)total, f) != (size_t)total) {
+        const size_t n = steps ? g_x64_n : (size_t)total;
+        if (f == NULL || fwrite(steps ? g_step_ok : g_cov, 1u, n, f) != n) {
             die("cannot write the coverage");
         }
         fclose(f);

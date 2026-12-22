@@ -2431,7 +2431,17 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
 | `mutants` | six translations with one deliberate mistake each | each found by `code` and by `step` or `calls` |
 | `live` | `live.exe`'s own code (`test_x64_live.c` includes `live_main.c`) around the image's C runtime, started and used both ways: files, locales with an import that calls back, C++ throws and a second one inside the first, faults caught by `__except`, 288 threads, a stop with four of them running, `_exit` | 0 differences, also with a guest call nested in every import |
 
-Random runs reach 3.5 million of the 6.8 million lifted instructions. `test_x64.c`'s header says what it leaves out and
+How much of the code that is: `check_x64.py left --live-cov <file>` adds up what `step`, `calls`, `nest` and `cases` have
+compared since the last build, and holds it against what a run executed. An instruction counts when it ran to its end in the
+lifted C and in the x64 code with one result. After 9 rounds of `step`, 16 of `calls`, 14 of `nest` and the recorded calls
+that is 6,816,328 of the 6,829,104 instructions (99.813%), and 1,517,032 of the 1,519,358 (99.847%) in the worktree's
+recorded battle run. Of the 2,326 others of that run 2,157 are calls through a register or memory, where random values
+seldom point at code. **This is not the ledger's coverage** ("live-gaps" above, 8.3% of a battle run unreached), which
+holds the lifted C against the original's bytes on the processor in 32-bit mode, and it does not change that figure. What
+it compares are two translations made by different rules; 2,853,052 instructions (610,886 of the battle's) have x64 code
+that is the original's own bytes, and there the lifted C is held against the processor itself.
+
+Random runs of whole functions reach 4.5 million of the 6.8 million instructions. `test_x64.c`'s header says what it leaves out and
 counts: NaN payloads where the hot functions swap operands, the four leaf calls they run in place, and made-up control
 flow no caller has.
 
