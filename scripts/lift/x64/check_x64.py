@@ -638,8 +638,8 @@ def same_records(folder: Path) -> int:
 
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
-    with a guest call nested in every import, the end by _exit both ways, and with a record that ends at a guest address,
-    twice each. They run side by side."""
+    with a guest call nested in every import, the end by _exit and by a shim that crashes both ways, and with a record that
+    ends at a guest address, twice each. They run side by side."""
     import os
     import shutil
     import subprocess
@@ -647,7 +647,7 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
-            "lifted, _exit": ("0", "exit", []), "x64, _exit": ("1", "exit", [])}
+            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
     for name in ("l1", "l2", "x1", "x2"):
         runs[f"{'x64' if name[0] == 'x' else 'lifted'}, record {name[1]}"] = (str(int(name[0] == "x")), "record", ["--record", str(folder / name)])
@@ -669,7 +669,7 @@ def live(build: bool) -> int:
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
-        reference = said["lifted, _exit" if "_exit" in name else "lifted, record 1" if "record" in name else "lifted"]
+        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
                 bad += 1

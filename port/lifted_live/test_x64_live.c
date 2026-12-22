@@ -168,6 +168,24 @@ static void retry(void) {
     g_c->r[LM_ESP] = esp;
 }
 
+/* GetLastError with a shim that writes to a page that is not there, called by _errno: the run ends and says where. */
+SHIM(crash) {
+    (void)c, (void)a;
+    *(volatile uint32_t *)(uintptr_t)16u = 1u;
+    return 0u;
+}
+static void crash(void) {
+    static const shim crash_shim = {NULL, "crash", 0u, sh_crash, SH_FREE};
+    uint32_t k = 0u;
+    int stopped;
+    while (k < g_nimp && strcmp(g_imp[k].name, "GetLastError") != 0) ++k;
+    g_imp[k].sh = &crash_shim;
+    g_guest_faults = 1;
+    stopped = guest_call(F_ERRNO, 0u, NULL);
+    printf("[t] a shim that crashes: stopped %d, at the import %d, called from %08x: %s\n", stopped,
+           g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -265,6 +283,11 @@ static int test_body(void) {
     }
     if (what != NULL && strcmp(what, "busy") == 0) {
         busy();
+        return 0;
+    }
+    if (what != NULL && strcmp(what, "crash") == 0) {
+        crash();
+        fflush(stdout);
         return 0;
     }
     files();
