@@ -28,6 +28,7 @@ Output in generated/lifted/live/ (git-ignored):
     core/live_probes.c       the probe table and probed copies of inventory functions (live_probes.py)
     lifted.dll               the lifted functions and port/lifted_live/live_rt.c
     live.exe                 port/lifted_live/live_main.c
+    ../x64/game_x64.bin      the game's code translated to x64 (scripts/lift/x64/), which live.exe --x64 1 runs
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
     live_cov.txt             the functions and instructions the last run executed (live.exe --cov-out; read by
@@ -102,7 +103,7 @@ EXPORTS = (
     "lift_ctx_create", "lift_set_image", "lift_set_env", "lift_set_thunks",
     "lift_leave", "live_core_get", "live_fp_enter",
     "live_ctx_create_worker", "live_ctx_destroy_worker", "live_native_set",
-    "live_probe_set", "live_native_counts", "live_native_capture_open", "live_native_capture_counts",
+    "live_probe_set", "live_probe_hit", "live_native_counts", "live_native_capture_open", "live_native_capture_counts",
     "live_native_tiles_stats", "live_native_skip", "live_probe_set_each",
     "live_native_blend_stats", "live_native_frustum_stats", "live_native_pairs_stats", "live_link_set",
     "live_native_minv_stats",
@@ -403,6 +404,13 @@ def link_dll(objs: list[Path]) -> None:
                         f"/IMPLIB:{OUT / 'lifted.lib'}", *[f"/EXPORT:{name}" for name in EXPORTS], f"@{rsp}"], cwd=OUT)
 
 
+def x64_translation(probes, jobs: int) -> None:
+    """generated/lifted/x64/game_x64.bin, the code live.exe --x64 1 runs, made again when it is out of date."""
+    sys.path.insert(0, str(LIFT / "x64"))
+    import translate  # noqa: PLC0415
+    print(f"x64 translation: {translate.ensure(probes, jobs)}", flush=True)
+
+
 def build_exe() -> None:
     # link updates a live.pdb that is there, and /Brepro's hash then takes in what the old one held: removed first, the
     # same sources give the same live.exe (the PDB itself still differs from build to build; live.exe names it by path).
@@ -412,9 +420,11 @@ def build_exe() -> None:
     lua_lib, lua_bind = build_lua.ensure(), OUT / "lua_bind.obj"
     toolchain.run_tool(["cl", *toolchain.RUNTIME_CFLAGS, LINK_REPRO, "/c", f"/I{toolchain.RUNTIME_DIR}",
                         f"/I{build_lua.OUT / 'src'}", f"/Fo{lua_bind}", str(LIVE_DIR / "lua_bind.c")], cwd=OUT)
-    toolchain.run_tool(["cl", *EXE_CFLAGS, LINK_REPRO, "/DLIVE_LUA_BIND", f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
+    x64_stubs = OUT / "x64_stubs.obj"  # live.exe --x64 1 (port/lifted_live/x64_rt.h)
+    toolchain.run_tool(["ml64", "/nologo", "/c", f"/Fo{x64_stubs}", str(LIVE_DIR / "x64_stubs.asm")], cwd=OUT)
+    toolchain.run_tool(["cl", *EXE_CFLAGS, LINK_REPRO, "/DLIVE_LUA_BIND", "/DLIVE_X64", f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
                         f"/Fe{OUT / 'live.exe'}", str(LIVE_DIR / "live_main.c"), "/link", "/INCREMENTAL:NO", "/DEBUG", LINK_REPRO,
-                        f"/STACK:{STACK}", str(OUT / "lifted.lib"), str(lua_bind), str(lua_lib)], cwd=OUT)
+                        f"/STACK:{STACK}", str(OUT / "lifted.lib"), str(lua_bind), str(lua_lib), str(x64_stubs)], cwd=OUT)
 
 
 def _digest(path: Path) -> str:
@@ -578,6 +588,7 @@ def build_dll(args, timings) -> None:
                                    "--allow-untranslated links them as they are")
     timed("compile", compile_core, args.adopt_headers)
     timed("link", link_dll, sorted(CORE.glob("*.obj")))
+    timed("x64", x64_translation, args.probes, args.jobs or 12)
     flat_image_path()
     if not (OUT / "image.bin").exists():
         (OUT / "image.bin").write_bytes((GENERATED / "image.bin").read_bytes())
@@ -636,12 +647,16 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(f"launcher: display mode before the run: {before}", flush=True)
         foreground = None
         try:
-            (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
+            cover = ["--cov-out", OUT / "live_cov.txt"]
+            if ("--x64", "1") in zip(extra_args, extra_args[1:]):
+                cover = []  # translated code records no coverage: an earlier run's file stays
+            else:
+                (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
             with run_log.behind() if behind else contextlib.nullcontext() as foreground:
                 if foreground:
                     print(foreground, flush=True)
                 code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                              "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
+                                              "--profile", OUT / "profile", *cover, *extra_args],
                                              OUT / "last_run.txt",
                                              started=None if behind else lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
                                              times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)

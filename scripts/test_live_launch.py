@@ -265,7 +265,8 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("stop_after_arm(", self.between(text, "static void input_log(", "SHIM(OutputDebugStringA)"))
         thread = self.between(text, "static DWORD WINAPI stop_after_thread(", "static void stop_after_arm(")
         self.assertIn("_InterlockedExchange(&g_event_stop_hit, 1);", thread)
-        self.assertIn("_InterlockedExchange(&g_stopping, 1);", thread)
+        self.assertIn("guest_interrupt(&g_stopping, 1);", thread)
+        self.assertIn("_InterlockedExchange(flag, value);", self.between(text, "static void guest_interrupt(", "\n}\n"))
         self.assertIn('printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\\n"', text)
         main = text[text.index("\nint main(int argc, char **argv) {"):]
         self.assertIn("g_event_stop_hit != 0", main[main.rindex("return (stopped"):])
@@ -945,7 +946,7 @@ class RunLiveTest(unittest.TestCase):
         self.events.append("acquire")
         return FakeSlot(self.events)
 
-    def run_live(self, layers: list[str], modes: tuple[str, str] = (DESKTOP, DESKTOP)):
+    def run_live(self, layers: list[str], modes: tuple[str, str] = (DESKTOP, DESKTOP), args=("--max-frames", "1")):
         values, readings = iter(layers), iter(modes)
 
         def compat_layer(exe):
@@ -966,7 +967,7 @@ class RunLiveTest(unittest.TestCase):
         with mock.patch.object(bl, "OUT", self.out), mock.patch.object(bl.live_lock, "acquire", self.acquire), \
                 mock.patch.object(bl.run_log, "compat_layer", compat_layer), mock.patch.object(bl.run_log, "run", run), \
                 mock.patch.object(bl.run_log, "desktop_modes", desktop_modes), contextlib.redirect_stdout(printed):
-            result = bl.run_live(["--max-frames", "1"])
+            result = bl.run_live(list(args))
         return result, printed.getvalue()
 
     def test_the_layer_the_run_started_with_is_the_recorded_one(self):
@@ -1031,6 +1032,13 @@ class RunLiveTest(unittest.TestCase):
         at = [str(a) for a in self.command].index("--cov-out")
         self.assertEqual(Path(self.command[at + 1]), self.out / "live_cov.txt")
         self.assertFalse(self.cov_kept)
+
+    def test_a_run_of_translated_code_leaves_the_coverage_alone(self):
+        """live.exe --x64 1 refuses --cov-out; the coverage an earlier run wrote stays for live-gaps and check_x64.py left."""
+        (self.out / "live_cov.txt").write_text("an earlier run's coverage\n", encoding="utf-8")
+        self.run_live(["", ""], args=("--max-frames", "1", "--x64", "1"))
+        self.assertNotIn("--cov-out", self.command)
+        self.assertTrue(self.cov_kept)
 
     def test_no_slot_no_change(self):
         def busy(what, timeout=None, **kw):

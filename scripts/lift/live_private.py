@@ -45,12 +45,16 @@ def build(root: Path, work: Path, edit=None, lib: Path | None = None) -> tuple[P
     flags = re.search(r"^EXE_CFLAGS = (\[.*\])$", (root / "scripts" / "lift" / "build_live.py").read_text(encoding="utf-8"), re.M)
     cflags = ast.literal_eval(flags.group(1)) if flags else [f for f in toolchain.RUNTIME_CFLAGS if f not in ("/W4", "/WX")] + ["/W3"]
     obj, exe = work / "live_main.obj", work / "live.exe"
-    log = toolchain.run_tool(["cl", *cflags, "/c", f"/FI{work / 'private_instance.h'}", f"/I{source.parent}",
+    asm, stubs = source.parent / "x64_stubs.asm", []  # live.exe --x64 1; a checkout from before it has none
+    if asm.exists():
+        stubs = [str(work / "x64_stubs.obj")]
+        toolchain.run_tool(["ml64", "/nologo", "/c", f"/Fo{stubs[0]}", str(asm)], cwd=work)
+    log = toolchain.run_tool(["cl", *cflags, *(["/DLIVE_X64"] if stubs else []), "/c", f"/FI{work / 'private_instance.h'}", f"/I{source.parent}",
                               f"/I{root / 'port' / 'lifted_runtime'}", f"/Fo{obj}", str(copy)], cwd=work)
     lib = lib or root / "generated" / "lifted" / "live" / "lifted.lib"
     if not lib.exists():
         return obj, log
-    toolchain.run_tool(["link", "/nologo", "/INCREMENTAL:NO", "/DEBUG", f"/STACK:{STACK}", f"/OUT:{exe}", str(obj), str(lib)], cwd=work)
+    toolchain.run_tool(["link", "/nologo", "/INCREMENTAL:NO", "/DEBUG", f"/STACK:{STACK}", f"/OUT:{exe}", str(obj), str(lib), *stubs], cwd=work)
     return exe, log
 
 

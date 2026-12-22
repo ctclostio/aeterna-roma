@@ -51,6 +51,11 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("--exclusive", args)  # a shared live-run slot, as battle_ticks.py run's
         self.assertEqual(session.command("s1", TEST_ROUTE, exclusive=True)[-1], "--exclusive")
 
+    def test_more_arguments_for_live_exe_join_the_route_s(self) -> None:
+        args = session.command("s1", TEST_ROUTE, live_args="--x64 1")
+        self.assertEqual(args.count("--live-args"), 1)  # battle_ticks.py takes the last one only
+        self.assertTrue(args[args.index("--live-args") + 1].startswith("--x64 1"))
+
 
 class CheckTests(unittest.TestCase):
     def test_a_whole_session(self) -> None:

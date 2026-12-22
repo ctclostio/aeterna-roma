@@ -89,6 +89,19 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(self.kind((0, "1", "H", "10000020", 5, "lifted.dll!21000", "-")),
                          ("lifted code, hot list (/O2)", "lifted 10000020 (live_hot_01.c)"))
 
+    def test_translated_code(self) -> None:
+        self.assertEqual(self.kind((0, "1", "X", "10000010", 5, "10000014", "-")), ("translated code (x64)", "x64 10000010"))
+        self.assertEqual(self.kind((0, "1", "R", "x64_import", 5, "-", "10000010"))[0],
+                         "transfers: ways in and out of translated code")
+        self.assertEqual(self.kind((0, "1", "R", "sh_Sleep", 5, "x64_import_call:x64_rt.h:1", "10000010"))[0], "import shims")
+        rows = [(0, "1", "X", "10000010", 30, "10000014", "-"), (1, "1", "G", "10000010", 10)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            profile_live.summarise(rows, 5, SRC, {}, helpers=self.helpers)
+        text = out.getvalue()
+        self.assertIn("lifted code  25.0% (its own instructions  25.0%, helpers it calls   0.0%), translated code  75.0%, runner", text)
+        self.assertIn("   75.0%   75.0%  translated to x64", text)
+        self.assertIn("  10000010  100.0%    0%  game_x64.bin", text)
+
     def test_runner_and_waits(self) -> None:
         self.assertEqual(self.kind((0, "1", "R", "m_ID3D11DeviceContext_Unmap", 5, "b11_w_x:d3d11_bridge.c:1", "10000010"))[0],
                          "Direct3D 11 bridge")

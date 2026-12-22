@@ -493,7 +493,7 @@ def events_of(route: Route) -> str:
 
 
 def command(label: str, route: Route, limit: float | None = None, lock_wait: float | None = None,
-            exclusive: bool = False) -> list[str]:
+            exclusive: bool = False, live_args: str = "") -> list[str]:
     """battle_ticks.py run's command line for the route."""
     cmd = [sys.executable, str(Path(battle_ticks.__file__)), "run", label, "--mode", route.mode, "--max-frames", "0",
            "--limit", str(int(limit or route.limit)), "--stall", str(int(route.stall))]
@@ -518,7 +518,9 @@ def command(label: str, route: Route, limit: float | None = None, lock_wait: flo
     if route.stop_on_line is not None:
         cmd += ["--stop-on-line", route.stop_on_line]
     if route.probe_trace:  # battle_ticks.py splits --live-args at spaces: the run folder's path has none
-        cmd += ["--live-args", f"--probe-trace {battle_ticks.OUT / label / PROBE_TRACE}"]
+        live_args = f"{live_args} --probe-trace {battle_ticks.OUT / label / PROBE_TRACE}".strip()
+    if live_args:
+        cmd += ["--live-args", live_args]
     if lock_wait is not None:
         cmd += ["--lock-wait", str(int(lock_wait))]
     if exclusive:
@@ -579,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--lock-wait", type=float, help="wait at most S s for this checkout's lock and a live-run slot (exit 3)")
     r.add_argument("--exclusive", action="store_true", help="the machine to the session alone (every live-run slot); "
                                                             "default: one shared slot")
+    r.add_argument("--live-args", default="", help="more arguments for live.exe, split at spaces (\"--x64 1\")")
     r.add_argument("--dry-run", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("run", type=Path)
@@ -596,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("no route is defined")
     route = ROUTES[args.route]
     if args.what == "run":
-        cmd = command(args.label, route, args.limit, args.lock_wait, args.exclusive)
+        cmd = command(args.label, route, args.limit, args.lock_wait, args.exclusive, args.live_args)
         print(subprocess.list2cmdline(cmd))
         if args.dry_run:
             return 0

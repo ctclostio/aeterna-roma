@@ -372,6 +372,14 @@ layers.
   `scripts/lift/check_live_rt.py` (gate step `live-rt`) holds the runtime's
   own code, `live_rt.c`, to what it stands in for (at `e99317d`: 601,524 cases, 0
   mismatches, 8 of 8 mutants caught).
+- **Game code translated to x64 (a separate axis, off by default, not yet run
+  in the game):** `live.exe --x64 1` replaces the lifted functions by the
+  image's instructions translated one at a time into x64 machine code. Outside
+  the game it leaves the same registers, flags, floating-point state and memory
+  as the lifted C in every check, the 1,519,358 instructions a battle run
+  executes all among them, at 1.69 cycles per instruction against 9.45. It is no
+  decompilation and changes none of the figures above
+  (`docs/lifted_tier.md`, "The game's code translated to x64").
 - **Next x64 milestone:** on the lifted tier. The owner's goal for the phase
   begun 2026-12-01 is a playable lifted build: one session through the game's
   own UI (boot, menu, a battle, its results, back to the menu, a battle

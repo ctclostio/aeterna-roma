@@ -56,6 +56,10 @@ failed:
     build     scripts/lift/build_live.py
               builds lifted.dll and live.exe from this checkout, outside the live-run slot and before the steps
               that run them; when it fails, those steps fail without running
+    x64       scripts/lift/x64/check_x64.py all
+              the game's code translated to x64 (live.exe --x64 1, off by default), which the build has just made: its
+              text, every instruction alone, every function whole, and the runner's own loop around the C runtime,
+              against the lifted functions; no game is started
     start-up  scripts/lift/compare_orig.py (--record under --record)
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
               the DLL entry result differ in the result it has just written (generated/lifted/live/verify_init.json)
@@ -215,12 +219,17 @@ LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: n
 # The self-tests' instruction budget, per guest thread: past the first CreateMutexW call (the exception self-test's
 # place) and past the start of entry_point.
 SELFTEST_INSNS = "30000000000"
-NEEDS_BUILD = ("start-up", "entry", "first-thread", "eh", "re-entry", "run")  # the steps that run what the build step builds
+NEEDS_BUILD = ("x64", "start-up", "entry", "first-thread", "eh", "re-entry", "run")  # the steps that run what the build step builds
 
 
 def step_build() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "build_live.py"))  # outside the slot: a run of another checkout goes on meanwhile
     return ok, "\n".join(line for line in text.splitlines() if ", total " in line) if ok else text[-3000:]
+
+
+def step_x64() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "x64" / "check_x64.py"), "all")
+    return ok, text if ok else text[-3000:]
 
 
 def comparison_layers() -> tuple[str, str]:
@@ -394,7 +403,7 @@ def run_steps(args) -> int:
              ("native-admit", lambda: step_native_admit(bool(why)), ""), ("sync", step_sync, ""),
              ("atomic", step_atomic, ""), ("heap", step_heap, ""), ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
-             ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
+             ("build", step_build, why), ("x64", step_x64, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("first-thread", lambda: step_first_thread(args.record), why),
              ("eh", step_eh, why), ("re-entry", step_reentry, why),
              ("run", lambda: step_run(args.record, args.records.resolve() if args.records else None), why)]

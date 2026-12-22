@@ -15,6 +15,8 @@
  * only after it has used MIN_CYCLES, and a waiting thread hardly ever.
  *
  *     G  a lifted function, executing its own code; name is its guest address
+ *     X  the same function translated to x64 (live.exe --x64 1). Two more
+ *        fields: the guest address of the instruction and "-"
  *     H  the same, executing a helper it called (a memory access, the flags of
  *        an addition, an x87 or SSE instruction): what inlining would remove
  *     R  the runner: the function of live.exe nearest the top of the stack (a
@@ -29,8 +31,10 @@
  *
  * R and W lines have two more fields: the runner function's caller in
  * live.exe (R) or the runner function nearest the top (W), "-" when there is
- * none, and the guest address of the lifted function below them, 0 when
- * none. H lines have two more fields too: where the helper is, as
+ * none, and the guest address of the lifted or translated function below them,
+ * 0 when none. Translated code keeps nothing but return addresses on the host
+ * stack, so its function is the first of them found below the stub it left by
+ * (x64_stubs.asm). H lines have two more fields too: where the helper is, as
  * lifted.dll!<rva of its function> (from the unwind tables; lifted.dll@<rva
  * of the address> for code without them) or the name of another module, and
  * "-". The first line is "#" and the start as a FILETIME; the last, when the
@@ -44,7 +48,9 @@
  *
  * The lifted functions are found by their host addresses: this program loads
  * the same lifted.dll and reads the table it exports (live_core_get), and a
- * function's extent comes from the DLL's unwind tables. live.exe's functions
+ * function's extent comes from the DLL's unwind tables. Translated code is
+ * found by live.exe's own tables (x64_rt.h: g_x64_code and those beside it),
+ * read once from its memory. live.exe's functions
  * are named from live.pdb, next to it. scripts/lift/profile_live.py builds
  * this, runs it on a copy of the last build and sums the lines up.
  */
@@ -93,6 +99,9 @@ static const uint8_t *g_local; /* lifted.dll as loaded here */
 static host_fn *g_fn;          /* ascending by rva */
 static uint32_t g_nfn;
 static uint64_t g_lifted_lo, g_lifted_hi, g_exe_lo, g_exe_hi; /* in the child */
+static const live_core *g_core;
+static uint64_t g_x64_lo, g_x64_hi;       /* the child's translated code; 0 without */
+static uint32_t *g_x64_guest, *g_x64_host, g_x64_n; /* its instructions: guest address, offset; both ascending */
 static FILE *g_out;
 
 /* System calls a blocked thread waits in. ntdll.dll and win32u.dll are at the same address in every process of the
@@ -158,7 +167,7 @@ static void load_table(const char *dll) {
     if (get == NULL) {
         die("cannot load lifted.dll or it has no live_core_get");
     }
-    core = get();
+    g_core = core = get();
     g_local = (const uint8_t *)lib;
     g_nfn = core->n_fns;
     g_fn = malloc((size_t)g_nfn * sizeof *g_fn);
@@ -197,6 +206,90 @@ static uint32_t lifted_entry(uint64_t child_pc) {
         }
     }
     return lo < g_nfn && g_fn[lo].rva == rf->BeginAddress ? g_fn[lo].entry : 0u;
+}
+
+/* The address in the child of a variable of live.exe, 0 when it has none of that name. */
+static uint64_t child_variable(const char *name) {
+    char room[sizeof(SYMBOL_INFO) + 256u], full[128];
+    SYMBOL_INFO *sym = (SYMBOL_INFO *)room;
+    IMAGEHLP_MODULE64 mod = {sizeof mod};
+    memset(room, 0, sizeof(SYMBOL_INFO));
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 255u;
+    if (!SymGetModuleInfo64(g_proc, g_exe_lo, &mod)) {
+        return 0u;
+    }
+    snprintf(full, sizeof full, "%s!%s", mod.ModuleName, name);
+    return SymFromName(g_proc, full, sym) ? sym->Address : 0u;
+}
+
+static uint64_t child_read(uint64_t at, size_t size) {
+    uint64_t v = 0u;
+    return at != 0u && ReadProcessMemory(g_proc, (LPCVOID)(uintptr_t)at, &v, size, NULL) ? v : 0u;
+}
+
+/* Finds the child's translated code once it has mapped it: x64_init sets g_x64_code first and the others right after. */
+static void find_x64(void) {
+    static uint64_t at;
+    static int looked;
+    uint64_t code, size, n, guest, host;
+    if (!looked) {
+        looked = 1;
+        at = child_variable("g_x64_code");
+    }
+    if ((code = child_read(at, 8u)) == 0u) {
+        return;
+    }
+    size = child_read(child_variable("g_x64_size"), 4u);
+    n = child_read(child_variable("g_x64_n"), 4u);
+    guest = child_read(child_variable("g_x64_guest"), 8u);
+    host = child_read(child_variable("g_x64_host"), 8u);
+    if (size == 0u || n == 0u || guest == 0u || host == 0u) {
+        return;
+    }
+    g_x64_guest = malloc((size_t)n * 4u);
+    g_x64_host = malloc((size_t)n * 4u);
+    if (g_x64_guest == NULL || g_x64_host == NULL
+        || !ReadProcessMemory(g_proc, (LPCVOID)(uintptr_t)guest, g_x64_guest, (size_t)n * 4u, NULL)
+        || !ReadProcessMemory(g_proc, (LPCVOID)(uintptr_t)host, g_x64_host, (size_t)n * 4u, NULL)) {
+        die("cannot read live.exe's table of translated code");
+    }
+    g_x64_n = (uint32_t)n;
+    g_x64_hi = code + size;
+    g_x64_lo = code;
+}
+
+/* The guest instruction whose x64 code holds this address of the child, and in *entry its function. */
+static uint32_t x64_insn(uint64_t pc, uint32_t *entry) {
+    uint32_t lo = 0u, hi = g_x64_n, at;
+    while (hi - lo > 1u) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (g_x64_host[mid] <= pc - g_x64_lo) lo = mid; else hi = mid;
+    }
+    at = g_x64_guest[lo];
+    for (lo = 0u, hi = g_core->n_ranges; lo < hi;) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (g_core->ranges[mid].hi <= at) lo = mid + 1u; else hi = mid;
+    }
+    *entry = lo < g_core->n_ranges && g_core->ranges[lo].lo <= at ? g_core->fns[g_core->ranges[lo].fn].entry : 0u;
+    return at;
+}
+
+/* The translated function that called into the runner: of the first return address into translated code at or above
+ * this place on the child's stack. 0: none within the frames of a stub and what it was called by. */
+static uint32_t x64_caller(uint64_t sp) {
+    uint64_t slot[64];
+    uint32_t i, entry = 0u;
+    if (g_x64_lo == 0u || !ReadProcessMemory(g_proc, (LPCVOID)(uintptr_t)sp, slot, sizeof slot, NULL)) {
+        return 0u;
+    }
+    for (i = 0u; i < 64u; ++i) {
+        if (slot[i] > g_x64_lo && slot[i] < g_x64_hi) {
+            x64_insn(slot[i] - 1u, &entry);
+            return entry;
+        }
+    }
+    return 0u;
 }
 
 /* Where an H line's helper is: lifted.dll!<rva of its function>, lifted.dll@<rva> without unwind data, or the
@@ -301,7 +394,7 @@ static void look(watched *w, DWORD ms) {
     uint64_t first = 0u;
     uint32_t depth, entry = 0u;
     char name[sizeof(SYMBOL_INFO) + 256u], caller_name[sizeof(SYMBOL_INFO) + 256u], module[MAX_PATH], caller[320] = "";
-    uint32_t guest = 0u;
+    uint32_t guest = 0u, insn = 0u;
     const char *kind = "M", *text = "?", *wait = NULL;
     if (!QueryThreadCycleTime(w->h, &cycles) || cycles - w->cycles < MIN_CYCLES) {
         return; /* has not run since the last look, or only for the look itself */
@@ -322,6 +415,11 @@ static void look(watched *w, DWORD ms) {
         wait = wait_at(first);
         for (depth = 0u; depth < MAX_DEPTH; ++depth) {
             const uint64_t pc = depth == 0u ? first : f.AddrPC.Offset;
+            if (depth == 0u && pc >= g_x64_lo && pc < g_x64_hi) {
+                kind = "X";
+                insn = x64_insn(pc, &entry);
+                break;
+            }
             if (kind[0] != 'R' && pc >= g_lifted_lo && pc < g_lifted_hi && (entry = lifted_entry(pc)) != 0u) {
                 kind = depth == 0u ? "G" : "H";
                 break;
@@ -334,13 +432,19 @@ static void look(watched *w, DWORD ms) {
                 DWORD col = 0u;
                 sym->SizeOfStruct = sizeof(SYMBOL_INFO);
                 sym->MaxNameLen = 255u;
-                if (caller[0] == '\0' && SymFromAddr(g_proc, pc - 1u, &off, sym) && strcmp(sym->Name, text) != 0) {
+                if (!SymFromAddr(g_proc, pc - 1u, &off, sym)) {
+                    sym->Name[0] = '\0';
+                } else if (caller[0] == '\0' && strcmp(sym->Name, text) != 0) {
                     if (SymGetLineFromAddr64(g_proc, pc - 1u, &col, &line)) {
                         const char *base = strrchr(line.FileName, '\\');
                         snprintf(caller, sizeof caller, "%s:%s:%lu", sym->Name, base != NULL ? base + 1 : line.FileName, line.LineNumber);
                     } else {
                         snprintf(caller, sizeof caller, "%s", sym->Name);
                     }
+                }
+                if (strcmp(sym->Name, "x64_import") == 0 || strcmp(sym->Name, "x64_probe") == 0) {
+                    guest = x64_caller(f.AddrStack.Offset); /* a stub has no unwind data: the walk ends here */
+                    break;
                 }
             } else if (pc >= g_lifted_lo && pc < g_lifted_hi && kind[0] == 'R' && (guest = lifted_entry(pc)) != 0u) {
                 break; /* the lifted function that called into the runner */
@@ -351,6 +455,10 @@ static void look(watched *w, DWORD ms) {
                 sym->MaxNameLen = 255u;
                 kind = "R";
                 text = SymFromAddr(g_proc, pc, &off, sym) ? sym->Name : "live.exe";
+                if (strcmp(text, "x64_import") == 0 || strcmp(text, "x64_probe") == 0) {
+                    guest = x64_caller(depth == 0u ? ctx.Rsp : f.AddrStack.Offset);
+                    break;
+                }
             }
             if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, g_proc, w->h, &f, &ctx, NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL)
                 || f.AddrPC.Offset == 0u) {
@@ -365,6 +473,10 @@ static void look(watched *w, DWORD ms) {
     if (wait != NULL) {
         fprintf(g_out, "%lu\t%lu\tW\t%s\t%llu\t%s\t%08x\n", ms, w->tid, wait, used, kind[0] == 'R' ? text : "-",
                 kind[0] == 'R' ? guest : entry);
+        return;
+    }
+    if (kind[0] == 'X') {
+        fprintf(g_out, "%lu\t%lu\tX\t%08x\t%llu\t%08x\t-\n", ms, w->tid, entry, used, insn);
         return;
     }
     if (entry != 0u && kind[0] == 'H') {
@@ -443,6 +555,9 @@ int main(int argc, char **argv) {
         }
         if (g_lifted_lo == 0u) {
             continue; /* still loading */
+        }
+        if (g_x64_lo == 0u) {
+            find_x64();
         }
         for (k = 0u; k < g_nthreads; ++k) {
             look(&g_thread[k], ms);

@@ -102,6 +102,9 @@ SOURCE_ORDER = (("batch_f*.c", "inventory, /Od"), ("live_extra_*.c", "extra and 
                 ("live_hot_*.c", "hot, /O2"), ("live_probes.c", "probed copies"))
 
 
+X64 = ("game_x64.bin", "translated to x64")  # the source and kind of translated code (live.exe --x64 1)
+
+
 def build_profiler(root: Path) -> Path:
     exe = OUT / "live_profile.exe"
     toolchain.run_tool(["cl", *toolchain.RUNTIME_CFLAGS, f"/I{root / 'port' / 'lifted_live'}", f"/I{root / 'port' / 'lifted_runtime'}",
@@ -261,11 +264,13 @@ def summarise(rows: list[tuple], top: int, src: dict, mods: dict, write: Path | 
         if form is not None:  # a lifted body below its wrapper: the function's own instructions
             kind, name = "G", form[0]
             ran[form] += weight
+        elif kind == "X":
+            ran[(name, *X64)] += weight
         elif kind in "GH":
             ran[(name, *src.get(name, ("(no source found)", "(no source found)")))] += weight
         by_kind[kind] += weight
         by_thread[tid] += weight
-        if kind in "GH":
+        if kind in "GHX":
             guest[name] += weight
             helper[name] += weight if kind == "H" else 0
         elif kind == "W":
@@ -282,7 +287,8 @@ def summarise(rows: list[tuple], top: int, src: dict, mods: dict, write: Path | 
           f"{len(by_thread)} threads; the busiest used " + ", ".join(f"{share(n).strip()}" for _, n in by_thread.most_common(4))
           + " of the processor time")
     print(f"lifted code {share(by_kind['G'] + by_kind['H'])} (its own instructions {share(by_kind['G'])}, helpers it calls "
-          f"{share(by_kind['H'])}), runner and shims {share(by_kind['R'])}, elsewhere {share(by_kind['M'])}, used before a wait "
+          f"{share(by_kind['H'])}), "
+          + (f"translated code {share(by_kind['X'])}, " if by_kind["X"] else "") + f"runner and shims {share(by_kind['R'])}, elsewhere {share(by_kind['M'])}, used before a wait "
           f"the look found the thread blocked in (where is not seen) {share(by_kind['W'])}")
     if waited:
         print(f"top {min(top, 10)} waits the looks found threads blocked in (the cycles before them, the runner function, the lifted caller):")
@@ -383,6 +389,8 @@ def classify(row: tuple, src: dict, helpers: list, tiers: dict[str, str] | None 
     if kind == "G":
         path, tier = src.get(name, ("?", "(no source found)"))
         return tier_category(tier), f"lifted {name} ({path})"
+    if kind == "X":
+        return "translated code (x64)", f"x64 {name}"
     if kind == "H":
         if not rest:
             return "helpers (not located: a samples.tsv of an older live_profile.c)", f"helpers of {name}"
@@ -406,6 +414,8 @@ def classify(row: tuple, src: dict, helpers: list, tiers: dict[str, str] | None 
                 return "DirectSound bridge", fn
             if fn.startswith(("sh_", "ossl_")):
                 return "import shims", fn
+        if name.startswith("x64_"):
+            return "transfers: ways in and out of translated code", name
         if name in RUNNER_TRANSFER:
             return "transfers: dispatch loop (run, find_fn, guest_call)", name
         return "runner, other", f"{name} <- {caller}"
@@ -436,7 +446,7 @@ def window_tables(part: list[tuple], src: dict, helpers: list, names: dict[str, 
     w = {"main": next((tid for tid, name in names.items() if name == "main thread"), None),
          "cats": collections.Counter(), "items": collections.Counter(), "main_items": collections.Counter(), "item_cat": {},
          "per": collections.defaultdict(collections.Counter),    # thread -> category -> cycles
-         "kinds": collections.defaultdict(collections.Counter),  # thread -> kind (G H R M W) -> cycles
+         "kinds": collections.defaultdict(collections.Counter),  # thread -> kind (G X H R M W) -> cycles
          # each lifted function with the helpers and transfers it was found in (H lines), all threads and the main one
          "fn": {"all": collections.Counter(), "main": collections.Counter()},
          "fn_helped": {"all": collections.Counter(), "main": collections.Counter()}, "fn_tier": {}}
@@ -448,10 +458,10 @@ def window_tables(part: list[tuple], src: dict, helpers: list, names: dict[str, 
         w["item_cat"][item] = cat
         w["per"][row[1]][cat] += row[4]
         w["kinds"][row[1]]["G" if cat.startswith("lifted code") else row[2]] += row[4]  # an atomic body is G
-        if row[2] in "GH":
-            entry, helped = (item.split(" ")[1], False) if cat.startswith("lifted code") else (row[3], True)
-            if not helped:
-                w["fn_tier"][entry] = item.split("(")[-1].rstrip(")")  # the source of the form that ran
+        if row[2] in "GHX":
+            entry, helped = (item.split(" ")[1], False) if cat.startswith("lifted code") else (row[3], row[2] == "H")
+            if not helped:  # the source of the form that ran
+                w["fn_tier"][entry] = X64[0] if row[2] == "X" else item.split("(")[-1].rstrip(")")
             for who in ("all", "main") if row[1] == w["main"] else ("all",):
                 w["fn"][who][entry] += row[4]
                 w["fn_helped"][who][entry] += row[4] if helped else 0
@@ -585,6 +595,7 @@ def write_window(path: Path, w: dict, part: list[tuple], lo: int, hi: int, label
     procs = (lambda n: f"{n / hz / wall:.4f}") if hz else (lambda n: "-")  # noqa: E731
     tiers = {p: tier for p, tier in src.values()}
     imports_head, imports = import_times()
+    translated = any(row[2] == "X" for row in part)
     lines = [f"# where the processor time of a window of a profiled live run went: scripts/lift/profile_live.py --report "
              f"with the window first given and --write-window {path.name}",
              *run_header(),
@@ -596,7 +607,8 @@ def write_window(path: Path, w: dict, part: list[tuple], lo: int, hi: int, label
              "own), H helpers and transfers it called, R live.exe (the runner, import shims and bridges), M other "
              "modules, W used before a wait the look found the thread blocked in (where is not seen)",
              "# processors: processor seconds a second of the window; for one thread, the share of the window it ran",
-             "# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W",
+             "# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W"
+             + (", X (translated to x64, live.exe --x64 1)" if translated else ""),
              "# columns of category: threads (all, or main: the main thread), category, cycles, share of those threads' "
              "processor time, processors",
              f"# columns of item (the {top} busiest of all threads, then of the main thread): threads, item, category, "
@@ -608,7 +620,7 @@ def write_window(path: Path, w: dict, part: list[tuple], lo: int, hi: int, label
     for tid, c in sorted(w["kinds"].items(), key=lambda kv: (-sum(kv[1].values()), kv[0])):
         n = sum(c.values())
         lines.append("\t".join(["thread", tid, names.get(tid, "(no [thread] line)"), str(n), procs(n),
-                                *(str(c[k]) for k in "GHRMW")]))
+                                *(str(c[k]) for k in ("GHRMWX" if translated else "GHRMW"))]))
     groups = [("all", w["cats"], w["items"], total)]
     if main in w["per"]:
         groups.append(("main", w["per"][main], w["main_items"], sum(w["per"][main].values())))
@@ -703,6 +715,9 @@ def main(argv=None) -> int:
             OUT.mkdir(parents=True, exist_ok=True)
             live_private.snapshot(root, RUN)
             live_private.build(root, RUN)
+            if "--x64" in args.live_args:  # the translation too: a mapped file cannot be made again
+                shutil.copyfile(root / "generated" / "lifted" / "x64" / "game_x64.bin", RUN / "game_x64.bin")
+                args.live_args += ["--x64-file", str(RUN / "game_x64.bin")]
             profiler = build_profiler(root)
             print(link_map(root), flush=True)
     except toolchain.BuildError as error:

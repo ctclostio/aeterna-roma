@@ -100,7 +100,9 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   image (all but `openssl` also need the built tier): `openssl`
   (`port/lifted_live/openssl_shims.c` against the installed OpenSSL DLLs),
   `build` (`build_live.py`, before any step that runs live.exe and outside the
-  live-run slot), `start-up` and `entry` (the DLL entry and entry_point
+  live-run slot), `x64` (`scripts/lift/x64/check_x64.py all`: the game's code
+  translated to x64 against the lifted functions, without starting the game),
+  `start-up` and `entry` (the DLL entry and entry_point
   compared with the original DLL, `compare_orig.py` and
   `compare_orig.py --entry`), `first-thread` (the same comparison on to the
   main thread's first `_beginthreadex` call, 0x1169b63d,

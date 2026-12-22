@@ -2391,6 +2391,83 @@ is third-party code: its route is the upstream release built natively, as
 Lua's is, and the autosave's bytes are what the identity check would hold it
 to.
 
+## The game's code translated to x64 (`live.exe --x64 1`)
+
+`scripts/lift/x64/translate.py` turns every instruction of the live build's functions (6,829,104 instructions of 93,107
+functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB, made in about 9 s; `build_live.py` makes
+it again when `encode.py`, `translate.py`, the image, the functions, the probes or capstone's version change).
+`live.exe --x64 1` runs that code in place of the lifted functions. It is off by default and **has not run in the game
+yet** (2026-12-21; the runner's own loop has, around the C runtime: `live` below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
+lifted functions stay the reference it is checked against and the fallback it uses.
+
+It is not a decompilation. No source comes out of it, and it still needs the 32-bit address space below 4 GiB.
+
+How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways in and out):
+
+- Guest addresses are host addresses, so an instruction that does not touch ESP or FS keeps its operands, and 4,898,629
+  of them become one instruction. EAX to EDI, XMM0-7, the x87 stack, MXCSR and the flags are the host's own; ESP is R15D,
+  the thread's FS base R14, its `lift_ctx` R13, the map from guest to host addresses R12.
+- A call pushes the guest's return address on the guest's stack and calls the target's code; after the return it checks
+  that the guest came back to that address. Any other place (an exception, `longjmp`) leaves to `run()`.
+- Imports are called from translated code (`x64_import_call`), through the same `import_call` as `run()`'s.
+- 89 instructions have no form of their own, and an instruction that faults has changed nothing; both run in their
+  lifted function. Page protections, guard pages and divide errors reach the guest that way.
+- Every function reads a word as it is entered. `guest_interrupt` takes its page away, which is how a stop or a process
+  exit reaches a thread in translated code.
+- A probe (`probes.tsv`, `--log-at`) counts and reports as in the lifted build. One difference: a probed instruction that
+  faults counts twice, once in each code.
+- A call and a return end the life of the status flags, except at the 15 returns whose callers read them (`entries`
+  below checks both that list and the three functions that read flags they are entered with).
+
+`scripts/lift/x64/check_x64.py` checks it without starting the game. On 2026-12-21, on the build of `59bc305`:
+
+| Check | What it does | Result |
+| --- | --- | --- |
+| `code` | disassembles the x64 code again and compares each instruction with rules written a second time, from the disassembly text | 6,829,104 instructions, 0 differences |
+| `entries` | what the translation takes for granted about flags at calls and returns | holds |
+| `step` | every instruction alone from random states, beside its lifted function | 0 differences in each of six rounds with different seeds |
+| `calls` | every function run whole from random states, with everything it calls, and runs from every probe: the hits and the registers they see are compared too | 0 differences |
+| `nest` | `calls`, with imports that call the game back, unwind past such calls and end the thread | 0 differences in 2.2 million runs |
+| `stop` | every function leaves at its entry when the guest is to stop | 93,107 of 93,107 |
+| `cases` | the 83,529 calls `--native-capture` recorded in the Pydna replay, run again from their recorded memory | 0 differences; 3,346 end both ways at memory the record does not hold |
+| `mutants` | six translations with one deliberate mistake each | each found by `code` and by `step` or `calls` |
+| `live` | `live.exe`'s own code (`test_x64_live.c` includes `live_main.c`) around the image's C runtime, started and used both ways: files, locales with an import that calls back, C++ throws and a second one inside the first, faults caught by `__except`, 288 threads, a stop with four of them running, `_exit`; and `--record`, ended by `--record-stop` | 0 differences, also with a guest call nested in every import; the 85,737 recorded import calls are the same, and so are the image's 2,098,567 dwords of data but for 51 that vary between any two runs, lifted or not |
+
+How much of the code that is: `check_x64.py left --live-cov <file>` adds up what `step`, `calls`, `nest` and `cases` have
+compared since the last build, and holds it against what a run executed. An instruction counts when it ran to its end in the
+lifted C and in the x64 code with one result. That is 6,828,999 of the 6,829,104 instructions (99.998%), and all 1,519,358
+of the worktree's recorded battle run (the last eight, indirect calls and jumps and aligned moves whose operands random
+states seldom hit, by 1,500 rounds of `step --address` each). **This is not the ledger's coverage** ("live-gaps" above, 8.3% of a battle run unreached), which
+holds the lifted C against the original's bytes on the processor in 32-bit mode, and it does not change that figure. What
+it compares are two translations made by different rules; 2,853,052 instructions (610,886 of the battle's) have x64 code
+that is the original's own bytes, and there the lifted C is held against the processor itself.
+
+Random runs of whole functions reach 4.5 million of the 6.8 million instructions. `test_x64.c`'s header says what it leaves out and
+counts: NaN payloads where the hot functions swap operands, the four leaf calls they run in place, and made-up control
+flow no caller has.
+
+Speed, on one performance core (time-stamp cycles; lifted functions with their linked calls, as in the game):
+
+| Recorded calls of | Instructions per call | Lifted | x64 | Native stand-in |
+| --- | ---: | ---: | ---: | ---: |
+| `1156a650` | 10,098,540 | 37,824,641 | 1,311,761 | 1,253,731 |
+| `11357e22` | 93,574 | 264,181 | 14,379 | 8,566 |
+| `113e1550` | 7,388 | 18,740 | 2,557 | 3,042 |
+| `1018ce70` | 1,925 | 5,279 | 474 | 603 |
+| `1038a6a0` | 784 | 2,697 | 311 | 693 |
+| `100ff8f0` | 458 | 1,340 | 196 | 113 |
+| `1033fd90` | 273 | 935 | 201 | 287 |
+| `11448b61` | 214 | 754 | 159 | 260 |
+
+About 130 cycles of each x64 call are the way in and out, which calls between translated functions do not have. Over
+647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
+to frames, ticks and loading is not known until it runs in the game.
+
+Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
+`--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
+`--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
+`compare_orig.py --x64 1` and `compare_orig.py --entry --x64 1` hold its start-up to the original's.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by
