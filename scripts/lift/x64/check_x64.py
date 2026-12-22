@@ -429,10 +429,12 @@ def run_test(what: str, file: Path, jobs: int, rounds: int, seed: int, limit: in
     for p in cov:
         p.unlink(missing_ok=True)
     print(f"{what}: " + ", ".join(f"{k} {total[k]}" for k in ("tested", "same", "faulted", "formless", "wild", "left-out", "leaf", "nan",
-                                                               "landed", "host", "env", "differences"))
+                                                               "landed", "host", "env", "probed", "differences"))
           + f"{covered} ({time.perf_counter() - t0:.1f} s, {jobs} processes, {rounds} rounds, seed {seed})")
     for line in sorted(lines)[:60]:
         print("  " + line)
+    if what in ("calls", "nest") and not address and not limit:  # a run from each probe has it hit
+        failed |= total["probed"] < 8 * rounds * len(translate.live_probes.load_defaults())
     if what == "nest":
         print("  imports, both ways together: " + ", ".join(f"{k} {v}" for k, v in nested.items()))
         failed |= not all(nested.values())

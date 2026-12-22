@@ -848,6 +848,18 @@ static void aim(state *s, const uint8_t *raw, uint32_t seed) {
     }
 }
 
+/* A division by a dword that is 0 in the image (a variable the game sets first) gets a divisor there, and a dividend that fits. */
+static void divisor(state *s, const uint8_t *raw, uint32_t seed) {
+    uint32_t at;
+    memcpy(&at, raw + 2, 4u);
+    if (raw[0] == 0xf7u && (raw[1] & 0xf7u) == 0x35u && at - LM_IMAGE_BASE < g_image_size - 4u
+        && *(const uint32_t *)(g_pristine + (at - LM_IMAGE_BASE)) == 0u) {
+        *(uint32_t *)GP(at) = (mix(seed) | 1u) & 0x7fff7fffu;
+        s->r[LM_EAX] &= 0x7fff7fffu;
+        s->r[LM_EDX] = 0u;
+    }
+}
+
 static void test_step(uint32_t k, uint32_t seed) {
     static state s, a, b;
     char detail[96] = "";
@@ -870,6 +882,7 @@ static void test_step(uint32_t k, uint32_t seed) {
         report(at, seed, "no lifted function", "");
         return;
     }
+    divisor(&s, raw + (p + 6u <= n ? p : 0u), seed);
     start(&s);
     if (raw[0] == 0xe8u && leaf_call(at + n)) {
         g_c->r[LM_ESP] -= 4u;
@@ -898,6 +911,7 @@ static void test_step(uint32_t k, uint32_t seed) {
         memory_done();
         return;
     }
+    divisor(&s, raw + (p + 6u <= n ? p : 0u), seed);
     start(&s);
     g_step_k = k;
     g_step_n = 0u;
@@ -1011,6 +1025,40 @@ static uint32_t case_slot(uint32_t esp, uint32_t len) {
     return other;
 }
 
+void live_probe_set_each(live_probe_fn each); /* live_rt.c */
+
+/* What each way's run hit: the number of probes, and a hash of them with the registers --probe-trace reads. A probed
+ * instruction that translated code hands to its lifted function (it faulted) is counted a second time by that function:
+ * g_probe_again leaves that one out. */
+static const uint32_t *g_probes;
+static uint32_t g_n_probes;
+static uint64_t g_probe_n[2], g_probe_hash[2], g_probed;
+static int g_probe_way, g_probe_again;
+static void probe_seen(lift_ctx *c, uint32_t i) {
+    uint64_t h = g_probe_hash[g_probe_way] * 1099511628211ull + i;
+    uint32_t k;
+    if (g_probe_again) {
+        g_probe_again = 0;
+        return;
+    }
+    for (k = 0u; k < 8u; ++k) {
+        h = h * 1099511628211ull + c->r[k];
+    }
+    g_probe_hash[g_probe_way] = h;
+    ++g_probe_n[g_probe_way];
+}
+static void probes_from(int way) {
+    g_probe_way = way;
+    g_probe_again = 0;
+    g_probe_n[way] = g_probe_hash[way] = 0u;
+}
+static int is_probe(uint32_t at) {
+    uint32_t i;
+    for (i = 0u; i < g_n_probes && g_probes[i] != at; ++i) {
+    }
+    return i < g_n_probes;
+}
+
 /* 0: returned to the sentinel; 1: a fault or an instruction no lifted code runs; 2: control left for no code; 3: the
  * run was given up; 4: it landed where no call goes; 5: the thread ends. x64: as run() of live_main.c does it with
  * --x64 1. ceil: of a nested call, the stack pointer above which the guest has left it (0: none). */
@@ -1090,6 +1138,7 @@ static int call_run(lift_ctx *c, int x64, uint32_t ceil) {
         if (lifted_next) {
             const uint8_t *raw = g_pristine + (eip - LM_IMAGE_BASE);
             raw += raw[0] == 0x9bu;
+            g_probe_again = is_probe(eip);
             g_env_ran |= (raw[0] == 0xd9u || raw[0] == 0xddu) && raw[1] < 0xc0u && (raw[1] >> 3 & 7u) == 6u;
         }
         lifted_next = 0;
@@ -1275,6 +1324,7 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     g_now = at;
     g_now_seed = seed;
     g_since = g_case == NULL ? (LONG64)GetTickCount64() : 0;
+    probes_from(0);
     end = whole_run(g_c, 0);
     g_since = 0;
     steps = g_c->steps;
@@ -1292,6 +1342,7 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     g_c->budget = g_c->limit = ~0ull;
     g_env_ran = 0;
     g_since = (LONG64)GetTickCount64();
+    probes_from(1);
     end2 = whole_run(g_c, 1);
     g_since = 0;
     finish(&b, g_c->in_trial == 0u);
@@ -1303,6 +1354,11 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
         what = "how the run ended";
     } else {
         what = differs(&a, &b, end == 0 && (at == 0x116b3215u || at == 0x116b3258u), detail);
+        if (what == NULL && (g_probe_n[0] != g_probe_n[1] || g_probe_hash[0] != g_probe_hash[1])) {
+            sprintf(detail, "%llu %llu", g_probe_n[0], g_probe_n[1]);
+            report(at, seed, "probe hits", detail);
+        }
+        g_probed += g_probe_n[1];
     }
     if (end2 == 4) {
         ++g_landed;
@@ -1574,9 +1630,7 @@ int main(int argc, char **argv) {
                                    0xff, 0x25, 0xf1, 0x0f, 0x00, 0x00};                  /* jmp [rip+0ff1h]: the next page */
     uint32_t part, parts, rounds, seed, only = 0u, i, r, tested = 0u, steps;
     uint64_t covered = 0u, total;
-    const uint32_t *probes;
     const volatile int64_t *hits;
-    uint32_t n_probes;
     DWORD old;
     if (argc < 11) {
         fprintf(stderr, "usage: test_x64 image.bin game_x64.bin stack_bytes.tsv step|calls part parts rounds seed address exact "
@@ -1640,8 +1694,9 @@ int main(int argc, char **argv) {
     for (i = 0x10u; i < 0xffff0u; ++i) {
         g_c->pt[i] = g_page[i] == P_HOST ? NULL : GP(i << 12);
     }
-    n_probes = live_probe_set(NULL, &probes, &hits);
-    x64_init(probes, n_probes);
+    g_n_probes = live_probe_set(NULL, &g_probes, &hits);
+    x64_init(g_probes, g_n_probes);
+    live_probe_set_each(probe_seen);
     g_trace[0] = malloc(TRACE_CAP * sizeof *g_trace[0]);
     g_trace[1] = malloc(TRACE_CAP * sizeof *g_trace[1]);
     g_step_ok = calloc(g_x64_n, 1u);
@@ -1713,12 +1768,23 @@ int main(int argc, char **argv) {
             }
         }
     }
+    /* and from every probe, eight times a round */
+    for (r = 0u; only == 0u && (g_nest || strcmp(argv[4], "calls") == 0) && r < 8u * rounds; ++r) {
+        for (i = 0u; i < g_n_probes; ++i) {
+            if (i % parts == part) {
+                const uint32_t s = mix(seed * 1000003u + r) ^ mix(i + 1u);
+                new_epoch(mix(s) | 1u);
+                ++tested;
+                test_call(g_probes[i], s);
+            }
+        }
+    }
     for (i = 0u; i < total; ++i) {
         covered += g_cov[i];
     }
     printf("%s part %u of %u: tested %u same %llu faulted %llu formless %llu wild %llu left-out %llu leaf %llu nan %llu "
-           "landed %llu host %llu env %llu differences %llu covered %llu of %llu\n", argv[4], part, parts, tested, g_same, g_faults, g_formless, g_wild, g_budget_out,
-           g_leaf, g_nan, g_landed, g_host, g_env, g_diffs, covered, total);
+           "landed %llu host %llu env %llu probed %llu differences %llu covered %llu of %llu\n", argv[4], part, parts, tested, g_same, g_faults, g_formless, g_wild, g_budget_out,
+           g_leaf, g_nan, g_landed, g_host, g_env, g_probed, g_diffs, covered, total);
     if (g_nest) {
         printf("nest: calls %llu elsewhere %llu lift_leave %llu jump %llu threads-ended %llu left-lifted %llu left-x64 %llu\n", g_nested,
                g_unwound[0], g_unwound[1], g_unwound[2], g_ended, g_crossed[0], g_crossed[1]);

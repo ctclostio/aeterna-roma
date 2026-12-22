@@ -1167,9 +1167,9 @@ evidence: `port/lifted_live/milestones.json`.
     instruction against rules written twice, every instruction alone and
     every function whole from random states, imports that call back and
     unwind, stops, 83,529 calls recorded in the Pydna replay, and the
-    runner's own code around the image's C runtime. 0 differences; all but
-    31 of the 1,519,358 instructions of a recorded battle run compared
-    (`9d7ee59`); six deliberate mistakes each caught. With `--record`,
+    runner's own code around the image's C runtime. 0 differences; the
+    1,519,358 instructions of a recorded battle run all compared; six
+    deliberate mistakes each caught. With `--record`,
     85,737 import calls and 2,098,567 dwords of the image's data are the
     same lifted and translated, but for 51 dwords that vary between any two
     runs (`5d7caa3`).

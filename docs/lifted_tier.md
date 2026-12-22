@@ -2414,6 +2414,8 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
   lifted function. Page protections, guard pages and divide errors reach the guest that way.
 - Every function reads a word as it is entered. `guest_interrupt` takes its page away, which is how a stop or a process
   exit reaches a thread in translated code.
+- A probe (`probes.tsv`, `--log-at`) counts and reports as in the lifted build. One difference: a probed instruction that
+  faults counts twice, once in each code.
 - A call and a return end the life of the status flags, except at the 15 returns whose callers read them (`entries`
   below checks both that list and the three functions that read flags they are entered with).
 
@@ -2424,7 +2426,7 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
 | `code` | disassembles the x64 code again and compares each instruction with rules written a second time, from the disassembly text | 6,829,104 instructions, 0 differences |
 | `entries` | what the translation takes for granted about flags at calls and returns | holds |
 | `step` | every instruction alone from random states, beside its lifted function | 0 differences in each of six rounds with different seeds |
-| `calls` | every function run whole from random states, with everything it calls | 0 differences |
+| `calls` | every function run whole from random states, with everything it calls, and runs from every probe: the hits and the registers they see are compared too | 0 differences |
 | `nest` | `calls`, with imports that call the game back, unwind past such calls and end the thread | 0 differences in 2.2 million runs |
 | `stop` | every function leaves at its entry when the guest is to stop | 93,107 of 93,107 |
 | `cases` | the 83,529 calls `--native-capture` recorded in the Pydna replay, run again from their recorded memory | 0 differences; 3,346 end both ways at memory the record does not hold |
@@ -2433,10 +2435,9 @@ How it works (`encode.py` has the forms, `x64_rt.h` and `x64_stubs.asm` the ways
 
 How much of the code that is: `check_x64.py left --live-cov <file>` adds up what `step`, `calls`, `nest` and `cases` have
 compared since the last build, and holds it against what a run executed. An instruction counts when it ran to its end in the
-lifted C and in the x64 code with one result. After 18 rounds of `step`, 16 of `calls`, 14 of `nest` and the recorded
-calls that is 6,828,910 of the 6,829,104 instructions (99.997%), and 1,519,327 of the 1,519,358 (99.998%) in the
-worktree's recorded battle run. The 31 others of that run are indirect calls and jumps, divisions and aligned moves whose
-operands random states have not hit. **This is not the ledger's coverage** ("live-gaps" above, 8.3% of a battle run unreached), which
+lifted C and in the x64 code with one result. That is 6,828,999 of the 6,829,104 instructions (99.998%), and all 1,519,358
+of the worktree's recorded battle run (the last eight, indirect calls and jumps and aligned moves whose operands random
+states seldom hit, by 1,500 rounds of `step --address` each). **This is not the ledger's coverage** ("live-gaps" above, 8.3% of a battle run unreached), which
 holds the lifted C against the original's bytes on the processor in 32-bit mode, and it does not change that figure. What
 it compares are two translations made by different rules; 2,853,052 instructions (610,886 of the battle's) have x64 code
 that is the original's own bytes, and there the lifted C is held against the processor itself.
