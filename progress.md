@@ -1213,6 +1213,71 @@ evidence: `port/lifted_live/milestones.json`.
     176.193 s; 540 frames; the display mode the same before and after.
   - Not measured yet: `verify_native.py measure` of the 18 stand-ins follows
     the push (`measured.json`).
+- [ ] Twenty-three stand-ins on `lane/t-integ` (2026-12-21), not landed: the
+  runs that start the game are owed (last point). From `origin/main`
+  `97a0a60`:
+  - Merged on 2026-12-15 and 16 (`c6b48f9`, `0eb9d57`, `4c9cb4d`,
+    `6048ac9`): index 18 `0x112c1130` (`vfs_name_find.h`, u-w2a), 19
+    `0x112da500` (`vfs_refresh.h`, u-w2b), 20 `0x112ddee0`
+    (`name_insert.h`, u-w2c), 21 `0x100ef2c0` (`string_alloc.h`) and 22
+    `0x100ef330` (`wstring_alloc.h`, u-w3a), of `docs/m5_hand_order.md`'s
+    waves 2 and 3. All leave by returning and are on by default. `400b5d0`
+    repairs what the merges left in `live_native.c` and `test_native32.c`
+    and has the hot ledger after them; `4aa1a33` corrects a counter index
+    and a stray comparison in the harnesses, and a capture that joined two
+    neighbouring slots called through.
+  - Admitted on 2026-12-20 for the sources of `400b5d0`: 20,000 random cases
+    a stand-in and 100,224 recorded calls in both harnesses, 0 mismatches;
+    the Pydna replay's 388 ticks identical with the stand-ins off (263.1 s)
+    and on (163.6 s; replay of 2026-12-16). In its on run the five ran
+    604,508, 807,150,198, 167,293 (252 handed back), 53,611,609 and
+    7,488,066 times.
+  - That build was slower to start than main's. `m_vfs.load_mods` took
+    20.9 s with `0x112da500` on and 21.8 s with it off (means of three
+    pairs, `verify_native.py measure`, 2026-12-21; off, its fallback runs
+    without linked calls), against 8.86 s (8.77 to 9.01) in the twelve runs
+    of 2026-12-14 that measured `0x11464310` and `0x11464040` on main's
+    build (`lifted.dll` `1652599b...`), where the lifted function is linked
+    and inlined; the first frame came at 157.8 and 154.9 s against 138.5 s.
+    The windows differ (behind another here, in front there). About 2 s of
+    the difference is there before `load_mods` begins (`VFS load_release`
+    1.5 s, `Steam and legals` 0.6 s). The core ended a segment at each of
+    the function's 53 calls, and its two probe loops make four a slot.
+  - `0x112da500`'s core changed (`5bccd4a`): it runs the calls of the leaves
+    `0x1011fe30` and `0x101206e0` itself, at 15 of the 53 sites, and at the
+    head of each probe loop passes over the slots that hold neither the key
+    nor the empty key. Every return stays a start. Its capture records what
+    the longer segments read, of a table only the slots the probe visits.
+    On a table of the game's size (146,203 slots) the core passes over
+    20,000 slots in 5.6 us (best of 200, outside the game). Both harnesses
+    now run the two leaves' real code, over tables of up to 1,600 slots; the
+    64-bit one also compares, for every stand-in, what a function had pushed
+    when a case ends at a fault.
+  - Checks, none of which starts the game: `build_live.py`; every stand-in
+    on 20,000 random cases in both harnesses, 0 mismatches; the other 22 on
+    the 99,837 recorded calls of 2026-12-16, 0 mismatches; 20,371 calls of
+    `0x112da500` recorded by its capture from the 64-bit harness's own
+    cases, all 54 starts among them, 0 mismatches and none handed back in
+    either harness; eleven deliberate errors in the core, one at a time,
+    each caught by the 64-bit harness (13 to 1,668 of 12,000 cases) and three
+    of them by the 32-bit one, which has no page table; the public unit
+    tests (1,738, OK, 240 skipped).
+  - On other random seeds: `0x112da500` on 320,000 cases in the 64-bit
+    harness (eight seeds), 0 mismatches; all 23 on 1,840,000 in the 32-bit
+    one (four seeds), one mismatch, of `0x1038a6a0` (on main too). There the
+    harness's 32-bit build swaps the operands of an `addss` (`xmm2` and
+    `[esi+0x4c]`, after `0x1038ab99`), which shows when both are NaNs of
+    different payloads (`7fe00000`, `ffc00001`). `live_native.obj` keeps the
+    original's order at that place; nothing in the C code asks for it.
+  - Owed, for each needs `live.exe`: `verify_native.py replay`, then `admit
+    --iterations 20000` (`live_native.c` and both harnesses are sources of
+    every admission, so none of the 23 stands for these sources and
+    `verify_native.py check` fails until then), `check` and `measure
+    112da500`; the Pydna ticks against the original's run
+    `20261201_212129` and a watched run to the menu for the new build; and
+    `gate.py --record`, which this lane has not passed. If
+    `m_vfs.load_mods` does not come below main's, `0x112da500` leaves
+    `live_ops.NATIVE`.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
@@ -1279,7 +1344,10 @@ evidence: `port/lifted_live/milestones.json`.
     Lane r-startup added `0x100ff8f0` and `0x100f28a0` (`ca_string_find`
     and `ca_string_equals`, stand-ins that return), admitted on the
     integrated build of 2026-12-09 (`b915201`, "Five lanes" above); nine
-    in all (`port/native/admitted.json`), all on by default.
+    in all, all on by default. The lanes of 2026-12-12 made it eighteen
+    ("Eight lanes" above) and those merged on `lane/t-integ` by 2026-12-16
+    twenty-three, all on by default ("Twenty-three stand-ins" above: last
+    admitted on 2026-12-20, for sources that have changed since).
     Not started: structure headers, the adapter generator and a status axis
     for native functions.
   - M5, scale-out: not started in `live.exe`. The method is proposed in

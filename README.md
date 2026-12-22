@@ -21,10 +21,11 @@ that save, fights a battle from the campaign map
 and returns to it, and is saved through the Game Menu and loaded through the
 front end (the "Live gameplay record" row below). Its start-up is compared
 with the original game as far as the "Live x64 run milestones" row says, and
-it runs far slower than the original (Open work). Native-width code is eighteen
-hand-written stand-ins admitted by `scripts/lift/verify_native.py`, all of
-them on by default, and the hand-reconstructed C17 of `port/recovered_types/`
-is a set of small, test-only slices, now frozen.
+it runs far slower than the original (Open work). Native-width code is
+twenty-three hand-written stand-ins, all of them on by default, last admitted
+by `scripts/lift/verify_native.py` on 2026-12-20 (their sources have changed
+since, so a new admission is owed), and the hand-reconstructed C17 of
+`port/recovered_types/` is a set of small, test-only slices, now frozen.
 
 <a href="https://ctclostio.github.io/aeterna-roma/">
   <picture>
@@ -65,7 +66,7 @@ These are separate completion axes and must not be blended into one percentage:
 | Live x64 run milestones | 8 / 9 rungs (88.9%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point, VFS, adapter enumeration, device, window, menu, battle. Reached by the last run without a comparison yet: first Present. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
 | Live gameplay record | 18 / 18 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over, manual load, battle results, campaign from the menu, next turn, custom battle from the menu; `campaign_load`: BattleCompleted, load, campaign battle, back on the campaign map; `campaign`: campaign world, campaign turn end, save, manual save (11 run logs). Not established: none. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
-| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started from the menus ends its first turn and gets through the AI's turns back to the player's; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond eighteen admitted stand-ins, all of them on by default (Open work). |
+| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started from the menus ends its first turn and gets through the AI's turns back to the player's; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save, fights a battle from the campaign map and is saved and loaded through the game's menus (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); comparisons with the original past the menu, apart from the Pydna replay's ticks 0-387; native-width code beyond twenty-three stand-ins, all of them on by default (Open work). |
 
 Completed work is recorded in [progress.md](progress.md): analysis milestones,
 x64 port milestones, the lifted tier, the live runner, and the type-recovery
@@ -238,7 +239,7 @@ layers.
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
   and guest SEH with page protections are in the runner (progress.md, "Live
-  runner", gives each step's evidence and gaps). The native tier has eighteen
+  runner", gives each step's evidence and gaps). The native tier has twenty-three
   hand-written stand-ins in `port/native/` (`live_ops.NATIVE`), checked by
   `scripts/lift/check_native.py` and admitted by `scripts/lift/verify_native.py`,
   the M4 admission gate (gate step `native-admit`;
@@ -300,7 +301,24 @@ layers.
   x1.0231; last tick 146.9 against 147.5 s), `113e1550` fps 23.00 against 22.59
   (+0.41/s, x1.018; last tick 147.6 against 148.3 s), and `1033fd90` load 52.7
   against 53.3 s, last tick 147.3 against 148.2 s, fps 23.03 against 22.95;
-  `11464310`, `11464040`, `11456d10` and `10340da0` remain to be measured. Not started: structure
+  `11464310`, `11464040`, `11456d10` and `10340da0` remain to be measured. Five more (lanes
+  u-w2a, u-w2b, u-w2c and u-w3a, merged on `lane/t-integ` by 2026-12-16), on
+  by default: `0x112c1130` and `0x112ddee0` (the lookup and the
+  insert-or-assign of a VFS name table, `vfs_name_find.h`, `name_insert.h`),
+  `0x112da500` (the refresh of the VFS mount table, `vfs_refresh.h`), and
+  `0x100ef2c0` and `0x100ef330` (a byte string and a wide string made from a
+  range, `string_alloc.h`, `wstring_alloc.h`). All twenty-three were admitted
+  on 2026-12-20; in that admission's on run of the Pydna replay the five ran
+  604,508, 167,293 (252 handed back), 807,150,198, 53,611,609 and 7,488,066
+  times. `0x112da500` as admitted then ended a segment at each of its 53
+  calls, and `m_vfs.load_mods` took 20.9 s with it against 8.86 s on the
+  build of eighteen, which links and inlines the lifted function (means of 3
+  runs of 2026-12-21 and 12 of 2026-12-14); so its core now runs 15 of the
+  calls, to two leaves, itself and passes over a probe's slots that hold
+  neither key in one loop. Both harnesses pass with it; the replay, the
+  admission of all twenty-three for the present sources, `0x112da500`'s
+  measurement and the gate are owed (progress.md, "Live runner"). Not
+  started: structure
   headers at original layout,
   adapters between native and lifted code, upstream x64 libcurl bound at its
   API entries, and engine data above 4 GiB, which lifted code with 32-bit
@@ -361,14 +379,15 @@ layers.
   start-up rung the original's records allow compared, the battle faster, and
   M4's admission gate with a measured pilot. Where it stands: each part of
   that session is reached by a scripted run of its own (the gameplay record,
-  17 of its 18 rungs; a campaign started from the menu and its next turn
-  since lane t-rungs; a custom battle from the menu is not established: the
-  custom battle the route sets up has no battle script, so the battle
-  script's Complete (`0x102224d8` or `0x10222516`) its rule asks for never
-  came in its runs, and the rule is the owner's to change), not yet by one
+  18 of its 18 rungs; a campaign started from the menu and its next turn
+  since lane t-rungs; a custom battle from the menu since `97a0a60`
+  (2026-12-14), which changed that rung's rule: a custom battle has no battle
+  script, so the script's Complete (`0x102224d8` or `0x10222516`) the rule
+  asked for never came, and it now asks for the results screen filled with
+  the battle's results, `0x110a47c9`), not yet by one
   session; M4's gate (`verify_native.py`) and
-  its pilot (`0x1156d710`) are done, and seventeen more stand-ins are admitted,
-  all eighteen on by default; the first
+  its pilot (`0x1156d710`) are done, and twenty-two more stand-ins follow it,
+  all twenty-three on by default (above); the first
   Present rung waits on owner decisions about its remaining lines
   (`docs/live_import_policy.md`, "Windowed"). Of the profile's earlier native
   candidates, `0x11357e10` and `0x11448aa0` are native (lane q-native2) and
@@ -382,9 +401,10 @@ layers.
   52.3 ms after its changes, about 25 ms needed at 30 frames a second);
   for start-up, the Creative Assembly string functions (`ca_string_find`,
   `ca_string_equals`: 21.6 s of the main thread to the menu; native since
-  lane r-startup as `0x100ff8f0` and `0x100f28a0`, above) and the four
-  functions under `m_vfs.load_mods` (`112da500`, `112c1130`, `112ddd70`,
-  `100f3040`), lane q-startup; and third-party code before the first frame to
+  lane r-startup as `0x100ff8f0` and `0x100f28a0`, above) and two of the four
+  functions under `m_vfs.load_mods` (`112ddd70`, `100f3040`; the others,
+  `112da500` and `112c1130`, are native, above), lane q-startup; and
+  third-party code before the first frame to
   link from upstream builds, not to write by hand: dlmalloc's `malloc`
   (`101254a0`) and `free` (`10124e50`), 6.6 s, and IJG libjpeg, about 5 s
   (which version the image links is not established). The M5 method is
@@ -426,7 +446,7 @@ layers.
   (`scripts/lift/battle_ticks.py run`, `scripts/lift/session.py`) are recorded
   apart from the start-up ladder in `port/lifted_live/gameplay_ladder.json`
   (`scripts/lift/gameplay_ladder.py`; each rung names its run log in the run
-  archive and the source commit of its build). 14 of its 14 rungs are
+  archive and the source commit of its build). 18 of its 18 rungs are
   reached, none compared with the original. One whole session (`m_fe_sess`, 522 s, no
   new shim) boots to the front end, goes to Battles > Historical Battle >
   Pydna, starts, concedes and ends the battle (phases 7, C and D), shows its
@@ -662,7 +682,7 @@ alone unless given `--record`. Several checkouts at once:
    and DirectSound 8. That code keeps 32-bit guest pointers. Native width
    (pointer-width fixes, calling-convention normalization from `__thiscall`
    to x64 `RCX`, and relinking against 64-bit dependencies such as
-   `steam_api64` and OpenSSL x64) has eighteen admitted stand-ins in
+   `steam_api64` and OpenSSL x64) has twenty-three stand-ins in
    `port/native/`; the handwritten test-only startup slices are in
    `port/x64_*`.
 
