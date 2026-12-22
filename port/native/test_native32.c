@@ -6312,20 +6312,24 @@ static void rec_aabb(const native_case_head *h, const char *head, aabb_stats *st
     }
 }
 
-static const uint32_t vfs_callees[26] = {
-    0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x1011fe30u, 0x100fcc50u, 0x112e3c60u, 0x112b5450u,
-    0x112c1130u, 0x101028f0u, 0x10101a40u, 0x100f3040u, 0x101206e0u, 0x112dc030u, 0x112ddd70u,
-    0x100ff8c0u, 0x112d7dc0u, 0x100f1bb0u, 0x1011fdd0u, 0x100f1aa0u, 0x112d7f50u, 0x100f1cc0u,
-    0x112ac2d0u, 0x11683a32u, 0x112a7550u, 0x116838eau, 0x116839e8u,
+/* ==== 0x112da500: a segment from the entry or a return to the next call or the ret (vfs_refresh.h) =================
+ * As 0x10340da0 below: seg_stop ends the original's run at each callee that ends a segment of the core. The two leaves the
+ * core runs itself, 0x1011fe30 and 0x101206e0, are not among them: both sides run them, the original its own bytes (loaded
+ * for 0x112c1130, VFS_COPY_LO and VFS_KEY_EQ_LO). */
+#define VFS_N_CALLEES 24u
+static const uint32_t vfs_callees[VFS_N_CALLEES] = {
+    0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x100fcc50u, 0x112e3c60u, 0x112b5450u, 0x112c1130u, 0x101028f0u,
+    0x10101a40u, 0x100f3040u, 0x112dc030u, 0x112ddd70u, 0x100ff8c0u, 0x112d7dc0u, 0x100f1bb0u, 0x1011fdd0u,
+    0x100f1aa0u, 0x112d7f50u, 0x100f1cc0u, 0x112ac2d0u, 0x11683a32u, 0x112a7550u, 0x116838eau, 0x116839e8u,
 };
-static uint8_t g_vfs_callee_orig[26][6];
-static const uint32_t vfs_direct_targets[53] = {
-    0x112d2910u, 0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0x1011fe30u, 0x100fcc50u, 0x112e3c60u,
-    0x112b5450u, 0x112c01f0u, 0x1011fe30u, 0x112c1130u, 0x112e3c60u, 0x1011fe30u, 0x101028f0u,
-    0x10101a40u, 0x100f3040u, 0x1011fe30u, 0x101206e0u, 0x1011fe30u, 0x101206e0u, 0x1011fe30u,
-    0x101206e0u, 0x1011fe30u, 0x101206e0u, 0x112dc030u, 0x112ddd70u, 0x100ff8c0u, 0u,
-    0x112d7dc0u, 0u,          0x100f1bb0u, 0u,          0x1011fdd0u, 0x1011fe30u, 0x1011fe30u,
-    0x100f1aa0u, 0x1011fe30u, 0x112d7f50u, 0x100f1cc0u, 0x100f1cc0u, 0x112ac2d0u, 0x1011fe30u,
+static uint8_t g_vfs_callee_orig[VFS_N_CALLEES][6];
+static const uint32_t vfs_direct_targets[53] = { /* 0: a virtual call (27, 29, 31) or a leaf, where no segment ends */
+    0x112d2910u, 0x112d2910u, 0x112c01f0u, 0x100fcc80u, 0u,          0x100fcc50u, 0x112e3c60u,
+    0x112b5450u, 0x112c01f0u, 0u,          0x112c1130u, 0x112e3c60u, 0u,          0x101028f0u,
+    0x10101a40u, 0x100f3040u, 0u,          0u,          0u,          0u,          0u,
+    0u,          0u,          0u,          0x112dc030u, 0x112ddd70u, 0x100ff8c0u, 0u,
+    0x112d7dc0u, 0u,          0x100f1bb0u, 0u,          0x1011fdd0u, 0u,          0u,
+    0x100f1aa0u, 0u,          0x112d7f50u, 0x100f1cc0u, 0x100f1cc0u, 0x112ac2d0u, 0u,
     0x11683a32u, 0x112a7550u, 0x116838eau, 0x116839e8u, 0x11683a32u, 0x100fcc80u, 0x116838eau,
     0x116839e8u, 0x11683a32u, 0x116838eau, 0x116839e8u,
 };
@@ -6342,7 +6346,20 @@ static const uint32_t vfs_direct_targets[53] = {
 typedef struct vfs_stats {
     int cases, mismatches, compared, declined, raised, from[54], ends[4], calls[53];
     int own, moved, unmapped, image_differs;
+    int probes[5];    /* the probes from 0x112da672, by vfs_probe */
+    uint32_t longest; /* the most slots one of them passed over */
 } vfs_stats;
+
+/* How a probe that starts at 0x112da672 ends: 0 at the key, 1 at the empty key, 2 and 3 at them after the wrap to slot 0, 4
+ * at neither (a full table), by the slots as they are before the run. *passed: the slots before that one. For the counts only. */
+static int vfs_probe(uint32_t tbl, uint32_t key, uint32_t hash, uint32_t *passed) {
+    const uint32_t slots = native_rd32(tbl), n = native_rd32(tbl + 4u), empty = native_rd32(tbl + 8u);
+    for (*passed = 0u; *passed < n; ++*passed) {
+        const uint32_t i = (uint32_t)(((uint64_t)(hash % n) + *passed) % n), v = native_rd32(slots + 8u * i);
+        if (v == key || v == empty) return (v == key ? 0 : 1) + (i < hash % n ? 2 : 0);
+    }
+    return 4;
+}
 
 static int vfs_start_index(uint32_t eip) {
     uint32_t k;
@@ -6385,7 +6402,7 @@ static void vfs_stubs(int seg) {
     uint32_t vi;
     put_stub(ALLOC_ENTRY, seg ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&h_alloc);
     put_stub(FREE_ENTRY, seg ? (uint32_t)(uintptr_t)&seg_stop : (uint32_t)(uintptr_t)&h_free);
-    for (vi = 0u; vi < 26u; ++vi) {
+    for (vi = 0u; vi < VFS_N_CALLEES; ++vi) {
         if (vfs_callees[vi] != ALLOC_ENTRY && vfs_callees[vi] != FREE_ENTRY) {
             if (seg) put_stub(vfs_callees[vi], (uint32_t)(uintptr_t)&seg_stop);
             else memcpy(NATIVE_GP(vfs_callees[vi]), g_vfs_callee_orig[vi], 6u);
@@ -6463,6 +6480,11 @@ static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uin
     uint32_t i, want, teb = __readfsdword(0x18u), saved_tls = *(volatile uint32_t *)(uintptr_t)(teb + 0x2cu);
     int ok, nat, bad = 0;
     ++st->from[vfs_start_index(eip)];
+    if (eip == 0x112da672u) {
+        uint32_t passed;
+        ++st->probes[vfs_probe(r[6], native_rd32(r[4] + 0x10u), r[0], &passed)];
+        if (passed > st->longest) st->longest = passed;
+    }
     vfs_stubs(1);
     if (fs_base != 0u) {
         uint32_t tls_ptr = 0u;
@@ -6544,9 +6566,9 @@ static void vfs_compare(uint32_t eip, uint32_t fs_base, const uint32_t r[8], uin
 }
 
 static void vfs_case(int it, vfs_stats *st) {
-    uint32_t r[8], fl, start = (uint32_t)(it % 54), eip, esp0, S, i;
+    uint32_t r[8], fl, start = (it / 54) % 4 == 3 ? 16u : (uint32_t)(it % 54), eip, esp0, S, i; /* 16: the probe's, 0x112da672 */
     uint32_t fake_teb, tls_arr, tls_blk, tls_idx, old_buf, new_buf, arr_hdr, hash_tbl, hash_arr, cap;
-    uint32_t node, n14, n14_4, n14_0, obj24, obj_vt, s18_hdr;
+    uint32_t node, n14, n14_4, n14_0, obj24, obj_vt, s18_hdr, key, empty, fills;
     char head[512];
     ++st->cases;
     eip = start == 0u ? NATIVE_VFS_ENTRY : native_vfs_resume[start - 1u];
@@ -6564,7 +6586,7 @@ static void vfs_case(int it, vfs_stats *st) {
     native_wr32(0x12032940u, rn(3) == 0u ? 0xffffffffu : 0u);
     *NATIVE_GP(0x12031f14u) = (uint8_t)(rn(2));
 
-    cap = 1u + rn(8);
+    cap = 1u + rn(8); /* of the arrays; the table's is set below */
     old_buf = rn(3) == 0u ? 0u : ar_take(16u * cap + 16u);
     if (old_buf != 0u) {
         for (i = 0u; i < 4u * cap; ++i) native_wr32(old_buf + i * 4u, rnd());
@@ -6575,12 +6597,26 @@ static void vfs_case(int it, vfs_stats *st) {
     native_wr32(arr_hdr + 4u, rn(2) ? 0u : 1u + rn(cap));
     native_wr32(arr_hdr + 8u, old_buf);
 
+    /* The table: the key in no slot, in one or in a quarter of them (fills / 3), the empty key likewise (fills % 3). One in
+     * eight has up to 1600 slots, so that a probe goes over pages; in one in sixteen the key is the empty key; one in eight
+     * keeps slots off a dword boundary, which the core does not skip over. */
+    if (eip >= 0x112da672u && eip <= 0x112da8d8u) cap = 1u + rn(rn(8) == 0u ? 1600u : 8u);
     hash_tbl = ar_take(16u);
     hash_arr = ar_take(8u * cap + 8u);
+    if (rn(8) != 0u) hash_arr = (hash_arr + 3u) & ~3u;
+    key = rnd();
+    empty = rn(16) == 0u ? key : rnd();
+    fills = rn(9);
     for (i = 0u; i < 2u * cap; ++i) native_wr32(hash_arr + i * 4u, rnd());
+    for (i = 0u; i < cap; ++i) {
+        if (fills / 3u == 2u && rn(4) == 0u) native_wr32(hash_arr + i * 8u, key);
+        if (fills % 3u == 2u && rn(4) == 0u) native_wr32(hash_arr + i * 8u, empty);
+    }
     native_wr32(hash_tbl + 0u, hash_arr);
     native_wr32(hash_tbl + 4u, rn(4) == 0u && eip == 0x112da672u ? cap : 1u + rn(cap));
-    native_wr32(hash_tbl + 8u, rnd());
+    native_wr32(hash_tbl + 8u, empty);
+    if (fills / 3u == 1u) native_wr32(hash_arr + rn(native_rd32(hash_tbl + 4u)) * 8u, key);
+    if (fills % 3u == 1u) native_wr32(hash_arr + rn(native_rd32(hash_tbl + 4u)) * 8u, empty);
 
     node = ar_take(0x20u);
     n14 = ar_take(16u);
@@ -6619,6 +6655,7 @@ static void vfs_case(int it, vfs_stats *st) {
         memcpy(NATIVE_GP(esp0 - VFS_STK), g_stk_pat, sizeof g_stk_pat < VFS_STK + STK_HI ? sizeof g_stk_pat : VFS_STK + STK_HI);
         for (i = 0u; i < 0x8cu; i += 4u) native_wr32(S + i, rnd());
         native_wr32(S + 0x8cu, (uint32_t)(uintptr_t)&seg_stop);
+        native_wr32(S + 0x10u, key);
         native_wr32(S + 0x18u, s18_hdr);
         native_wr32(S + 0x1cu, tls_idx * 4u);
         native_wr32(S + 0x20u, rn(cap));
@@ -6641,13 +6678,14 @@ static void vfs_case(int it, vfs_stats *st) {
             r[0] = new_buf;
             r[3] = arr_hdr;
             r[6] = old_buf;
-            native_wr32(arr_hdr + 4u, rn(cap));
-            native_wr32(S + 0x24u, old_buf);
+            native_wr32(arr_hdr + 4u, old_buf != 0u ? rn(cap + 1u) : 0u);
             break;
         case 0x112da581u:
             if (old_buf == 0u) {
                 old_buf = ar_take(16u * cap + 16u);
                 for (i = 0u; i < 4u * cap; ++i) native_wr32(old_buf + i * 4u, rnd());
+                native_wr32(S + 0x24u, old_buf);
+                native_wr32(S + 0x28u, 0xfffffff8u - old_buf);
             }
             r[3] = arr_hdr;
             native_wr32(arr_hdr + 4u, 1u + rn(cap));
@@ -6675,6 +6713,30 @@ static void vfs_case(int it, vfs_stats *st) {
         case 0x112da672u:
             r[6] = hash_tbl;
             r[0] = rnd();
+            if (rn(16) == 0u) { /* the last slot at [S - 4], [S - 8] or [S - 0xc], where the loops push and call */
+                const uint32_t n = 1u + rn(12u);
+                native_wr32(hash_tbl + 0u, S + 4u - 4u * rn(3u) - 8u * n);
+                native_wr32(hash_tbl + 4u, n);
+                switch (rn(8)) { /* the key or the empty key a word they store: it is in the slot only once a loop gets there */
+                case 0u: native_wr32(S + 0x10u, native_rd32(hash_tbl + 4u)); break;
+                case 1u: native_wr32(S + 0x10u, S - 8u); break;
+                case 2u: native_wr32(S + 0x10u, native_vfs_resume[16]); break;
+                case 3u: native_wr32(S + 0x10u, native_vfs_resume[20]); break;
+                case 4u: native_wr32(hash_tbl + 8u, S + 0x10u); break;
+                case 5u: native_wr32(hash_tbl + 8u, native_vfs_resume[18]); break;
+                case 6u: native_wr32(hash_tbl + 8u, native_vfs_resume[22]); break;
+                default: break;
+                }
+            }
+            break;
+        case 0x112da699u: /* a leaf has just copied the slot's key to [S - 4] */
+        case 0x112da6b7u:
+        case 0x112da6f4u:
+        case 0x112da712u:
+            r[6] = hash_tbl;
+            r[3] = rn(cap);
+            r[7] = r[3] * 8u;
+            if (rn(8) != 0u) native_wr32(S - 4u, native_rd32(hash_arr + r[7]));
             break;
         case 0x112da6a2u:
         case 0x112da6fdu:
@@ -6717,6 +6779,12 @@ static void vfs_case(int it, vfs_stats *st) {
     vfs_compare(eip, fake_teb, r, fl, 0, head, st);
 }
 
+static void vfs_print_probes(const vfs_stats *st) {
+    printf("  0x112da500's probes from 0x112da672: %d ended at the key, %d at the empty key, %d and %d at them after the wrap, %d "
+           "found the table full; the longest passed over %u slots\n", st->probes[0], st->probes[1], st->probes[2], st->probes[3],
+           st->probes[4], st->longest);
+}
+
 static void rec_vfs(const native_case_head *h, uint32_t delta, const char *head, vfs_stats *st) {
     static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u};
     uint32_t r[8], i, fl = 0u, fs_base = 0u;
@@ -6728,6 +6796,9 @@ static void rec_vfs(const native_case_head *h, uint32_t delta, const char *head,
     S = idx == 0 ? g_esp0 - 0x8cu : g_esp0 - (uint32_t)native_vfs_s_off[idx - 1];
     native_wr32(S + 0x8cu, (uint32_t)(uintptr_t)&seg_stop);
     if (h->fs_base != 0u) fs_base = h->fs_base + delta;
+    /* a moved record: the list's end is in a variable that stays, and 0x112da56c stores -8 less a pointer */
+    if (native_rd32(0x12032a34u) != 0u) native_wr32(0x12032a34u, native_rd32(0x12032a34u) + delta);
+    if (h->entry == 0x112da581u) native_wr32(S + 0x28u, native_rd32(S + 0x28u) - delta);
     runs_copy(0);
     memcpy(g_vfs_bss[0], NATIVE_GP(VFS_BSS_LO), 0x2000u);
     memcpy(g_vfs_vec[0], NATIVE_GP(VFS_BSS_VEC), 0x1000u);
@@ -8807,9 +8878,12 @@ static int run_cases(const char *path) {
            vrst.mismatches, vrst.compared, vrst.from[0], vrst.cases - vrst.unmapped - vrst.from[0],
            vrst.ends[NATIVE_VFS_END_CALL], vrst.ends[NATIVE_VFS_END_RET], vrst.declined, vrst.raised, vrst.own, vrst.moved,
            vrst.unmapped);
+    vfs_print_probes(&vrst);
     printf("RESULT original recorded 112da500 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d "
-           "unmapped=%d image_differs=%d from_entry=%d ret=%d\n", vrst.cases, vrst.mismatches, vrst.compared, vrst.raised,
-           vrst.declined, vrst.own, vrst.moved, vrst.unmapped, vrst.image_differs, vrst.from[0], vrst.ends[NATIVE_VFS_END_RET]);
+           "unmapped=%d image_differs=%d from_entry=%d ret=%d probe_key=%d probe_empty=%d probe_wrapped=%d probe_full=%d\n",
+           vrst.cases, vrst.mismatches, vrst.compared, vrst.raised, vrst.declined, vrst.own, vrst.moved, vrst.unmapped,
+           vrst.image_differs, vrst.from[0], vrst.ends[NATIVE_VFS_END_RET], vrst.probes[0] + vrst.probes[2],
+           vrst.probes[1] + vrst.probes[3], vrst.probes[2] + vrst.probes[3], vrst.probes[4]);
     printf("recorded 0x112ddee0: %d cases, %d mismatches, %d compared (%d hits, %d inserts), %d handed back, %d faulted "
            "alike, %d at their own addresses, %d moved, %d not mapped\n", nist.cases, nist.mismatches, nist.compared,
            nist.hits, nist.inserts, nist.handed_back, nist.raised, nist.own, nist.moved, nist.unmapped);
@@ -9110,7 +9184,7 @@ int main(int argc, char **argv) {
     put_stub(STEER_CALL_G, (uint32_t)(uintptr_t)&seg_stop);
     {
         uint32_t vi;
-        for (vi = 0u; vi < 26u; ++vi) {
+        for (vi = 0u; vi < VFS_N_CALLEES; ++vi) {
             if (vfs_callees[vi] != ALLOC_ENTRY && vfs_callees[vi] != FREE_ENTRY) {
                 memcpy(g_vfs_callee_orig[vi], NATIVE_GP(vfs_callees[vi]), 6u);
             }
@@ -9380,6 +9454,7 @@ int main(int argc, char **argv) {
            "call %d, at the ret %d), %d declined, %d raised\n", vrst.cases, vrst.mismatches, vrst.compared, vrst.from[0],
            vrst.compared - vrst.from[0], vrst.ends[NATIVE_VFS_END_CALL], vrst.ends[NATIVE_VFS_END_RET], vrst.declined,
            vrst.raised);
+    vfs_print_probes(&vrst);
     printf("0x112ddee0: %d cases, %d mismatches, %d compared (%d hits, %d inserts; kinds %d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d), "
            "%d handed to the lifted body (declined), %d faulted alike, single-stepped %d cases: %u of %u instructions reached\n",
            nist.cases, nist.mismatches, nist.compared, nist.hits, nist.inserts, nist.kinds[0], nist.kinds[1], nist.kinds[2],

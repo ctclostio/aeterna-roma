@@ -346,10 +346,35 @@ static void steer_stub(lift_ctx *c, outcome *o) {
 #define VFS_V27 0xffffffb0u /* synthetic vcall slot [eax+4] (thiscall, 1 arg -> ret 4) */
 #define VFS_V29 0xffffffa0u /* synthetic vcall slot [eax+0x10] (thiscall, 0 arg -> ret 0) */
 #define VFS_V31 0xffffff90u /* synthetic vcall slot [edx+0xc] (thiscall, 0 arg -> ret 0) */
-static int g_vfs_mode; /* 1: stubs direct/virtual callees except 0x1011fe30/0x1026ce40/0x103751a0; 2: recorded segment ends outside function */
+static int g_vfs_mode; /* 1: stubs the callees but the lifted leaves 0x1011fe30, 0x101206e0, 0x1026ce40, 0x103751a0; 2: a recorded
+                          segment, which ends outside the function and the two leaves its core runs */
 static uint32_t g_vfs_arr, g_vfs_src_arr, g_vfs_src_empty, g_vfs_hashtbl, g_vfs_obj24_ptr, g_vfs_str_buf, g_vfs_hash_ret,
-    g_vfs_eq_mask, g_vfs_alloc_seq;
+    g_vfs_alloc_seq;
 static uint8_t g_vfs_kind;
+static int g_vfs_count;           /* the run's probes are counted (the lifted function's run of a case) */
+static int g_vfs_probes[6];       /* by vfs_count_probe */
+static uint32_t g_vfs_longest;    /* the most slots a probe passed over */
+
+/* How the probe of the table at tbl for key from slot hash % count ends, by the mapped slots as they are before the run: 0 at
+ * the key, 1 at the empty key, 2 and 3 at them after the wrap to slot 0, 4 at neither (a full table), 5 at an unmapped slot.
+ * For the counts only. */
+static void vfs_count_probe(uint32_t tbl, uint32_t key, uint32_t hash) {
+    uint32_t slots, n, empty, k;
+    if (g_c->pt[tbl >> 12] == NULL || g_c->pt[(tbl + 11u) >> 12] == NULL || (n = G32(tbl + 4u)) == 0u) {
+        return;
+    }
+    slots = G32(tbl);
+    empty = G32(tbl + 8u);
+    for (k = 0u; k < n; ++k) {
+        const uint32_t i = (uint32_t)(((uint64_t)(hash % n) + k) % n), at = slots + 8u * i;
+        if (g_c->pt[at >> 12] == NULL || G32(at) == key || G32(at) == empty) {
+            ++g_vfs_probes[g_c->pt[at >> 12] == NULL ? 5 : (G32(at) == key ? 0 : 1) + (i < hash % n ? 2 : 0)];
+            break;
+        }
+    }
+    if (k == n) ++g_vfs_probes[4];
+    if (k > g_vfs_longest) g_vfs_longest = k;
+}
 
 static int vfs_start(uint32_t eip) {
     uint32_t k;
@@ -368,7 +393,7 @@ static uint32_t vfs_S(uint32_t eip, uint32_t esp) {
 static int vfs_is_stub(uint32_t eip) {
     switch (eip) {
     case 0x112d2910u: case 0x112c01f0u: case 0x112e3c60u: case 0x112b5450u: case 0x112c1130u:
-    case 0x101028f0u: case 0x10101a40u: case 0x100f3040u: case 0x101206e0u: case 0x112dc030u:
+    case 0x101028f0u: case 0x10101a40u: case 0x100f3040u: case 0x112dc030u:
     case 0x112ddd70u: case 0x100ff8c0u: case 0x112d7dc0u: case 0x100f1bb0u: case 0x1011fdd0u:
     case 0x100f1aa0u: case 0x112d7f50u: case 0x100f1cc0u: case 0x112ac2d0u: case 0x11683a32u:
     case 0x112a7550u: case 0x116838eau: case 0x116839e8u: case VFS_V27:     case VFS_V29:
@@ -393,8 +418,11 @@ static void vfs_stub(lift_ctx *c, outcome *o) {
     case 0x112c1130u: pop = 8u; eax = g_vfs_obj24_ptr; break;
     case 0x101028f0u: eax = g_vfs_str_buf; break;
     case 0x10101a40u: eax = 0x12345678u; break;
-    case 0x100f3040u: pop = 8u; eax = g_vfs_hash_ret + (uint32_t)o->n_calls * 3u; break;
-    case 0x101206e0u: pop = 8u; eax = (g_vfs_eq_mask >> ((uint32_t)o->n_calls & 31u)) & 1u; break;
+    case 0x100f3040u:
+        pop = 8u;
+        eax = g_vfs_hash_ret + (uint32_t)o->n_calls * 3u;
+        if (g_vfs_count) vfs_count_probe(c->r[LM_ESI], G32(esp + 0x18u), eax); /* the probe comes next; S = ESP + 8 */
+        break;
     case 0x112dc030u: pop = 8u; eax = 0u; break;
     case 0x112ddd70u: pop = 12u; eax = 0u; break;
     case 0x100ff8c0u: pop = 8u; eax = a0; break;
@@ -469,7 +497,7 @@ static int drive(lift_ctx *c, outcome *o) {
         if (g_steer_mode == 2 && (c->eip < STEER_ENTRY || c->eip >= STEER_HI)) {
             return 5; /* a recorded segment of 0x10340da0 ends at its call */
         }
-        if (g_vfs_mode == 2 && (c->eip < VFS_ENTRY || c->eip >= VFS_HI)) {
+        if (g_vfs_mode == 2 && (c->eip < VFS_ENTRY || c->eip >= VFS_HI) && c->eip != 0x1011fe30u && c->eip != 0x101206e0u) {
             return 5; /* a recorded segment of 0x112da500 ends at its call */
         }
         if (g_str_mode == 2 && c->eip == ALLOC_FN) {
@@ -576,6 +604,10 @@ static void run_case(const start_state *s, int native, outcome *o) {
     memcpy(o->xmm, c->xmm, sizeof o->xmm);
     final_esp = o->end == 0 ? (s->esp_run ? c->r[LM_ESP] : s->final_esp ? s->final_esp : s->resume ? s->esp0 - 4u : s->esp0 + 4u + s->pop)
                             : s->esp0;
+    if (o->end == 1 && c->r[LM_ESP] >= STACK_LO + 0x10u && c->r[LM_ESP] <= final_esp) {
+        /* at a fault, also what the function has pushed since the start; 0x112da500's core keeps the dead stack exact too */
+        final_esp = c->r[LM_ESP] - (g_vfs_mode ? 0x10u : 0u);
+    }
     if (final_esp < STACK_LO || final_esp > STACK_LO + STACK_SIZE) {
         final_esp = STACK_LO + STACK_SIZE;
     }
@@ -3006,7 +3038,7 @@ static volatile long g_vfs_zero[2];
 
 static int vfs_find(uint32_t eip) {
     const lift_fn_entry *fe;
-    if (eip != 0x1011fe30u && eip != 0x1026ce40u && eip != 0x103751a0u && eip != VFS_ENTRY) {
+    if (eip != 0x1011fe30u && eip != 0x101206e0u && eip != 0x1026ce40u && eip != 0x103751a0u && eip != VFS_ENTRY) {
         return -1;
     }
     fe = find_fn(eip);
@@ -3033,25 +3065,34 @@ static void vfs_links(int on) {
     live_link_set(g_vfs_recs, g_core->n_fns, vfs_find, &g_vfs_zero[0], &g_vfs_zero[1], 0x10000u, on);
 }
 
+/* Kinds 6-17 below; 0-5 have nothing unmapped or overlapping. 13 and 14: the slots of the first and the second probe loop run
+ * into an unmapped page past the data region, whose top 64 KiB are zero (13: the slots before it; 14: also the stack region's
+ * first, which the first loop reads). 15: the copy loop's new or old array does. 16: the table or its slots lie in the frame,
+ * where the loops store. 17: the table is unmapped at a leaf's return in the loops: the core runs the other leaf, whose cmp's
+ * flags stand at the hand-back, or hands back at its call. */
 static void make_vfs(start_state *s, int bench) {
-    uint32_t kind = bench ? 0u : rnd() % 13u;
-    uint32_t start, eip, S, i, cap, cnt, n_nodes;
+    const uint32_t data_end = DATA_LO + DATA_SIZE;
+    uint32_t kind = bench ? 0u : rnd() % 18u;
+    uint32_t start, eip, S, i, cap, cnt, n_nodes, key, empty, fills;
     uint32_t teb, tls_arr, tls_slot, tls_idx, sentinel;
     uint32_t nodes[3], old_buf, new_buf, hslots, hcap, node_obj, inner_obj, obj24, vt24, mat, s18_hdr;
     (void)bench;
     g_vfs_kind = (uint8_t)kind;
     if (kind == 6u) start = 29u; /* site 28's resume (0x112da7b2): enters vcall site 29 ([eax+0x10] = VFS_ENTRY) */
-    else if (kind == 7u) start = 9u; /* site 8's resume (0x112da5d2): node = UNMAPPED - 0x10 -> fault inside linked 0x1011fe30 */
+    else if (kind == 7u) start = 9u; /* site 8's resume (0x112da5d2): node = UNMAPPED - 0x10 -> fault inside 0x1011fe30 (site 9) */
     else if (kind == 8u) start = 27u; /* site 26's resume (0x112da77d): vcall site 27 -> 0x103751a0([obj24+0x10]=UNMAPPED) */
     else if (kind == 9u) start = rnd() % 2u ? 9u : 26u;
     else if (kind == 10u) start = 16u; /* site 15's resume (0x112da672): div ecx with [hashtbl+4] == 0 */
     else if (kind == 11u) start = rnd() % 2u ? 27u : 29u;
     else if (kind == 12u) start = 0u;
+    else if (kind == 13u || kind == 14u || kind == 16u) start = 16u;
+    else if (kind == 15u) start = 4u;
+    else if (kind == 17u) start = 17u + 2u * (rnd() % 4u);
     else start = rnd() % 3u == 0u ? (1u + rnd() % NATIVE_VFS_N_SITES) : 0u;
     eip = start == 0u ? VFS_ENTRY : native_vfs_resume[start - 1u];
     g_data_hi = DATA_LO;
     base_state(s, eip, 0u);
-    s->budget = BLEND_BUDGET;
+    s->budget = 2u * BLEND_BUDGET; /* a probe whose slot count a store changed runs to the data region's end: 22 million */
     if (kind == 12u) {
         s->esp0 = UNMAPPED + 0x20u;
         s->r[LM_ESP] = s->esp0;
@@ -3105,9 +3146,11 @@ static void make_vfs(start_state *s, int bench) {
         G32(node_obj + 0x14u) = p1;
         G32(node_obj + 0x10u) = rnd();
     }
+    key = rnd();
+    empty = rnd() % 16u == 0u ? key : rnd();
     for (i = 0u; i < n_nodes; ++i) {
         memcpy(GP(nodes[i]), GP(node_obj), 32u);
-        G32(nodes[i] + 0x10u) = rnd();
+        G32(nodes[i] + 0x10u) = rnd() % 4u ? key : rnd();
         G32(nodes[i]) = (i + 1u < n_nodes) ? nodes[i + 1u] : sentinel;
     }
     G32(sentinel) = sentinel;
@@ -3138,15 +3181,23 @@ static void make_vfs(start_state *s, int bench) {
         G32(g_vfs_src_empty + 4u) = 0u;
     }
 
-    hcap = kind == 10u ? 0u : (1u + rnd() % 4u);
+    /* The table: the key in no slot, in one or in a quarter of them (fills / 3), the empty key likewise (fills % 3); one in
+     * eight has up to 1600 slots, so that a probe goes over pages. */
+    hcap = kind == 10u ? 0u : 1u + rnd() % (rnd() % 8u == 0u ? 1600u : 6u);
     hslots = galloc((hcap ? hcap : 1u) * 8u + 8u);
     fill(hslots, (hcap ? hcap : 1u) * 8u + 8u, 0);
+    fills = rnd() % 9u;
+    for (i = 0u; i < hcap; ++i) {
+        if (fills / 3u == 2u && rnd() % 4u == 0u) G32(hslots + 8u * i) = key;
+        if (fills % 3u == 2u && rnd() % 4u == 0u) G32(hslots + 8u * i) = empty;
+    }
+    if (hcap != 0u && fills / 3u == 1u) G32(hslots + 8u * (rnd() % hcap)) = key;
+    if (hcap != 0u && fills % 3u == 1u) G32(hslots + 8u * (rnd() % hcap)) = empty;
     g_vfs_hashtbl = galloc(16u);
     G32(g_vfs_hashtbl) = hslots;
     G32(g_vfs_hashtbl + 4u) = hcap;
-    G32(g_vfs_hashtbl + 8u) = rnd();
+    G32(g_vfs_hashtbl + 8u) = empty;
     g_vfs_hash_ret = rnd();
-    g_vfs_eq_mask = rnd();
 
     obj24 = galloc(0x80u);
     fill(obj24, 0x80u, 0);
@@ -3168,7 +3219,7 @@ static void make_vfs(start_state *s, int bench) {
     G32(g_vfs_str_buf) = rnd();
 
     /* Consistent stack locals across resume sites */
-    G32(S + 0x10u) = rnd();
+    G32(S + 0x10u) = key;
     G32(S + 0x14u) = rnd() % 4u;
     G32(S + 0x18u) = s18_hdr;
     G32(S + 0x1cu) = tls_idx * 4u;
@@ -3181,7 +3232,7 @@ static void make_vfs(start_state *s, int bench) {
     if (start == 1u || start == 2u) s->r[LM_EAX] = g_vfs_arr;
     if (start == 2u) s->r[LM_EBX] = g_vfs_arr;
     if (start == 3u) { s->r[LM_EAX] = g_vfs_src_arr; s->r[LM_EBX] = g_vfs_arr; }
-    if (start == 4u) { s->r[LM_EAX] = new_buf; s->r[LM_EBX] = g_vfs_arr; G32(S + 0x24u) = old_buf; }
+    if (start == 4u) { s->r[LM_EAX] = new_buf; s->r[LM_EBX] = g_vfs_arr; s->r[LM_ESI] = G32(S + 0x24u) = old_buf; }
     if (start == 5u) {
         uint32_t idx = cnt ? rnd() % cnt : 0u;
         s->r[LM_EBX] = g_vfs_arr;
@@ -3203,9 +3254,62 @@ static void make_vfs(start_state *s, int bench) {
         s->r[LM_EBX] = pr;
         s->r[LM_EDI] = pr * 8u;
         s->r[LM_EAX] = rnd() % 2u;
+        if ((start & 1u) != 0u && rnd() % 8u != 0u) G32(S - 4u) = G32(hslots + 8u * pr); /* 0x1011fe30 has just copied it */
+    }
+    if (kind == 17u) s->r[LM_ESI] = UNMAPPED + 4u * (rnd() % 0x400u);
+    if (kind == 13u) { /* mapped slots, all zero, then the unmapped page */
+        uint32_t m = 1u + rnd() % 1500u, h = rnd() % m;
+        G32(g_vfs_hashtbl) = data_end - 8u * m;
+        G32(g_vfs_hashtbl + 4u) = m + 1u + rnd() % 8u;
+        s->r[LM_EAX] = h;
+    }
+    if (kind == 14u) { /* the hash's slot is at the stack region's start; from there to the end neither key; then as kind 13 */
+        uint32_t m = 1u + rnd() % 1500u, h = m + (STACK_LO - data_end) / 8u + rnd() % 64u;
+        G32(g_vfs_hashtbl) = data_end - 8u * m;
+        G32(g_vfs_hashtbl + 4u) = h + 1u + rnd() % 1500u;
+        s->r[LM_EAX] = h;
+    }
+    if (kind == 15u) {
+        uint32_t part = data_end - 16u * (rnd() % 4u) - 4u * (rnd() % 5u);
+        cnt = 4u + rnd() % 3u;
+        G32(g_vfs_arr + 4u) = cnt;
+        if (rnd() % 2u) {
+            s->r[LM_EAX] = part;
+        } else {
+            s->r[LM_ESI] = part;
+            s->r[LM_EAX] = galloc(cnt * 16u);
+            G32(S + 0x24u) = part;
+        }
+    }
+    if (kind == 16u) {
+        uint32_t at, n = 1u + rnd() % 12u;
+        s->r[LM_EAX] = rnd();
+        if (rnd() % 2u) { /* the last slot at [S - 4], [S - 8] or [S - 0xc]; nothing the function reads later lies in one */
+            G32(g_vfs_hashtbl) = S + 4u - 4u * (rnd() % 3u) - 8u * n;
+            G32(g_vfs_hashtbl + 4u) = n;
+            switch (rnd() % 8u) { /* the key or the empty key a word the loops store there: a count, an address, a return */
+            case 0u: G32(S + 0x10u) = G32(g_vfs_hashtbl + 4u); break;
+            case 1u: G32(S + 0x10u) = S - 8u; break;
+            case 2u: G32(S + 0x10u) = native_vfs_resume[16]; break;
+            case 3u: G32(S + 0x10u) = native_vfs_resume[20]; break;
+            case 4u: G32(g_vfs_hashtbl + 8u) = S + 0x10u; break;
+            case 5u: G32(g_vfs_hashtbl + 8u) = native_vfs_resume[18]; break;
+            case 6u: G32(g_vfs_hashtbl + 8u) = native_vfs_resume[22]; break;
+            default: break;
+            }
+        } else {
+            do { /* not with the slot count in a dword the loops store (they would run to the data region's end), nor over the
+                    return address [S + 0x8c] (the ret would run whatever the empty key is the address of) */
+                at = S - 0x18u + 4u * (rnd() % 0x27u);
+            } while (at + 4u >= S - 0xcu && at + 4u < S);
+            G32(at) = hslots;
+            G32(at + 4u) = hcap;
+            G32(at + 8u) = empty;
+            g_vfs_hashtbl = s->r[LM_ESI] = at;
+        }
     }
     if (start == 25u || start == 26u) s->r[LM_ESI] = g_vfs_hashtbl;
-    if (start >= 27u && start <= 32u) s->r[LM_ESI] = obj24;
+    if ((start >= 27u && start <= 32u) || start >= 51u) s->r[LM_ESI] = obj24;
     if (start == 42u) {
         uint32_t pr = hcap ? rnd() % hcap : 0u;
         s->r[LM_ESI] = g_vfs_hashtbl;
@@ -3228,6 +3332,8 @@ static int vfs_differential(int iterations, int *handed, uint64_t sr[2][5], uint
     *faulted = 0;
     *linked = 0u;
     memset(sr, 0, 2u * 5u * sizeof sr[0][0]);
+    memset(g_vfs_probes, 0, sizeof g_vfs_probes);
+    g_vfs_longest = 0u;
     g_vfs_mode = 1;
     for (i = 0; i < iterations; ++i) {
         start_state s;
@@ -3239,7 +3345,13 @@ static int vfs_differential(int iterations, int *handed, uint64_t sr[2][5], uint
         memcpy(bss_snap, GP(VFS_BSS_VEC), 0x1000u);
         memcpy(bss_snap + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
         memcpy(bss_snap + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
+        if (s.entry == 0x112da672u) {
+            restore();
+            vfs_count_probe(s.r[LM_ESI], G32(s.r[LM_ESP] + 0x10u), s.r[LM_EAX]);
+        }
+        g_vfs_count = 1;
         run_case(&s, 0, &a);
+        g_vfs_count = 0;
         memcpy(bss_a, GP(VFS_BSS_VEC), 0x1000u);
         memcpy(bss_a + 0x1000u, GP(VFS_BSS_TLS), 0x1000u);
         memcpy(bss_a + 0x2000u, GP(VFS_BSS_LO), 0x2000u);
@@ -4755,6 +4867,9 @@ int main(int argc, char **argv) {
                (unsigned long long)vr[0][2], (unsigned long long)vr[0][4], (unsigned long long)vr[1][0],
                (unsigned long long)vr[1][1], (unsigned long long)vr[1][2], (unsigned long long)vr[1][3],
                (unsigned long long)vr[1][4], linked);
+        printf("  0x112da500's probes: %d ended at the key, %d at the empty key, %d and %d at them after the wrap, %d found the "
+               "table full, %d ran into an unmapped page; the longest passed over %u slots\n", g_vfs_probes[0], g_vfs_probes[1],
+               g_vfs_probes[2], g_vfs_probes[3], g_vfs_probes[4], g_vfs_probes[5], g_vfs_longest);
         bad += bad19;
     }
     g_changed = 0;

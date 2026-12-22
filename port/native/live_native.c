@@ -35,7 +35,7 @@
  * callee's C function comes back there (docs/m5_hand_order.md, decision B).
  *
  * 0x112da500 (vfs_refresh.h) is stand-in 19 of NATIVE_N. It returns too (live_ops.NATIVE_RETURNS) and follows the
- * same segmented model across its 53 call sites.
+ * same segmented model at 38 of its 53 call sites; its core runs the calls of two leaves at the other 15 itself.
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -225,7 +225,8 @@ void live_native_counts(uint64_t out[2u * NATIVE_N]) {
 #define CAP_VFS_FIND_FIRST 256u
 #define CAP_VFS_FIND_EVERY 1024u
 #define CAP_VFS_FIRST 256u
-#define CAP_VFS_EVERY 1024u
+#define CAP_VFS_EVERY 128u
+#define CAP_VFS_LEAF_EVERY 0x400000u   /* 0x112da500's starts at a leaf's return: 800 million a run, stand-in off */
 #define CAP_NTBL_FIRST 256u            /* 0x112ddee0 (name_insert.h) */
 #define CAP_NTBL_EVERY 512u
 #define CAP_NTBL_BYTES 0x4000000ull    /* 64 MiB */
@@ -2932,7 +2933,8 @@ void live_native_112c1130(lift_ctx *c) {
 }
 
 /* ---- 0x112da500: VFS mount-table refresh (vfs_refresh.h) -------------------------------------------------
- * Segmented stand-in across 53 call sites (same protocol as live_native_10340da0; no x87 or SSE). */
+ * Segmented stand-in: it makes 38 of the function's 53 calls (same protocol as live_native_10340da0; no x87 or SSE), and
+ * the core runs the other 15, to two leaves. */
 static volatile __int64 vfs_stats[5];
 
 void live_native_vfs_stats(uint64_t out[5]) {
@@ -2958,10 +2960,65 @@ static void cap_vfs_tls(cap_case *k, uint8_t *const *pt, uint32_t fs_base, uint3
     }
 }
 
+/* What 0x112da616..0x112da62e read of the tree node (nothing of the list's end, [0x12032a34]): its key [node + 0x10] and
+ * [[[[node + 0x14] + 4]] + 0x10]. */
+static void cap_vfs_node(cap_case *k, uint8_t *const *pt, uint32_t node) {
+    static const uint32_t off[3] = {4u, 0u, 0x10u};
+    uint32_t at = node + 0x14u, j;
+    if (node == native_rd32(0x12032a34u) || !native_mapped(pt, node + 0x10u, 8u)) {
+        return;
+    }
+    cap_range(k, pt, node + 0x10u, 4u, 0u);
+    for (j = 0u; native_mapped(pt, at, 4u); ++j) {
+        cap_range(k, pt, at, 4u, 0u);
+        cap_ptr(k, NATIVE_PTR_MEM, at);
+        if (j == 3u) {
+            return;
+        }
+        at = native_rd32(at) + off[j];
+    }
+}
+
+/* The table at tbl (ESI) and the slots the probe loops read from slot i on, up to the first that holds the key [S + 0x10] or
+ * the table's empty key: i is in the second loop, which ends at slot hash, when second is not 0, else in the first, which ends
+ * at the table's end and is followed by the second. */
+static void cap_vfs_probe(cap_case *k, uint8_t *const *pt, uint32_t tbl, uint32_t S, uint32_t i, uint32_t hash, int second) {
+    uint32_t slots, count, empty, key, lo, end, v;
+    cap_range(k, pt, tbl, 12u, 0u);
+    cap_ptr(k, NATIVE_PTR_REG, LM_ESI);
+    cap_ptr(k, NATIVE_PTR_MEM, tbl);
+    if (k->bad) {
+        return;
+    }
+    slots = native_rd32(tbl);
+    count = native_rd32(tbl + 4u);
+    empty = native_rd32(tbl + 8u);
+    key = native_rd32(S + 0x10u);
+    for (;; i = 0u, second = 1) {
+        end = second ? hash : count;
+        for (lo = i; i < end; ++i) {
+            if (!native_mapped(pt, slots + 8u * i, 8u)) {
+                k->bad = 1;
+                return;
+            }
+            v = native_rd32(slots + 8u * i);
+            if (v == key || v == empty) {
+                cap_range(k, pt, slots + 8u * lo, 8ull * (i - lo + 1u), 0u);
+                return;
+            }
+        }
+        cap_range(k, pt, slots + 8u * lo, 8ull * (end > lo ? end - lo : 0u), 0u);
+        if (second) {
+            return;
+        }
+    }
+}
+
+/* A start's record holds what its segment reads and writes: vfs_refresh.h has the segments. */
 static void cap_112da500(lift_ctx *c) {
     uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[19]) - 1u;
     const uint32_t eip = c->eip, esp = c->r[LM_ESP], eax = c->r[LM_EAX], ebx = c->r[LM_EBX], esi = c->r[LM_ESI];
-    uint32_t S = 0u, idx = 0u, k_i;
+    uint32_t S = 0u, k_i;
     cap_case k;
     if (!cap_wanted(19u, call)) {
         return;
@@ -2971,10 +3028,10 @@ static void cap_112da500(lift_ctx *c) {
     } else {
         for (k_i = 0u; k_i < NATIVE_VFS_N_SITES && native_vfs_resume[k_i] != eip; ++k_i) {
         }
-        if (k_i == NATIVE_VFS_N_SITES) {
+        if (k_i == NATIVE_VFS_N_SITES ||
+            (native_vfs_leaf_site(k_i) && call >= CAP_VFS_FIRST && call % CAP_VFS_LEAF_EVERY != 0u)) {
             return;
         }
-        idx = k_i + 1u;
         S = esp - (uint32_t)native_vfs_s_off[k_i];
     }
     cap_init(&k);
@@ -3015,27 +3072,22 @@ static void cap_112da500(lift_ctx *c) {
             }
         }
         break;
-    case 0x112da54au:
+    case 0x112da54au: /* the copy loop, from the old array [S + 0x24] to the new one */
     case 0x112da581u:
         cap_range(&k, c->pt, ebx, 12u, 0u);
         cap_ptr(&k, NATIVE_PTR_REG, LM_EBX);
-        if (native_mapped(c->pt, ebx, 12u)) {
-            uint32_t cnt = native_rd32(ebx + 4u), buf = native_rd32(ebx + 8u), old = native_rd32(S + 0x24u);
-            if (buf != 0u && cnt != 0u && native_mapped(c->pt, buf, 16ull * cnt)) {
-                cap_range(&k, c->pt, buf, 16ull * cnt, 0u);
-                cap_ptr(&k, NATIVE_PTR_MEM, ebx + 8u);
-            }
-            if (old != 0u && cnt != 0u && native_mapped(c->pt, old, 16ull * cnt)) {
-                cap_range(&k, c->pt, old, 16ull * cnt, 0u);
-                cap_ptr(&k, NATIVE_PTR_MEM, S + 0x24u);
-            }
-        }
-        if (eip == 0x112da581u) {
-            cap_ptr(&k, NATIVE_PTR_REG, LM_EDI);
-            cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+        cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+        cap_ptr(&k, NATIVE_PTR_REG, eip == 0x112da54au ? LM_EAX : LM_EDI);
+        cap_ptr(&k, NATIVE_PTR_MEM, ebx + 8u);
+        cap_ptr(&k, NATIVE_PTR_MEM, S + 0x24u);
+        if (!k.bad) {
+            uint64_t len = 16ull * native_rd32(ebx + 4u);
+            cap_range(&k, c->pt, native_rd32(S + 0x24u), len, 0u);
+            cap_range(&k, c->pt, eip == 0x112da54au ? eax : native_rd32(ebx + 8u), len, 0u);
         }
         break;
     case 0x112da5d2u:
+        cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(0x12125644u) * 4u);
         if (native_mapped(c->pt, eax, 4u)) {
             uint32_t p = native_rd32(eax);
             cap_range(&k, c->pt, eax, 4u, 0u);
@@ -3043,46 +3095,45 @@ static void cap_112da500(lift_ctx *c) {
             if (native_mapped(c->pt, p, 4u)) {
                 cap_range(&k, c->pt, p, 4u, 0u);
                 cap_ptr(&k, NATIVE_PTR_MEM, eax);
-                cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(0x12125644u) * 4u);
+                cap_ptr(&k, NATIVE_PTR_MEM, p);
+                cap_vfs_node(&k, c->pt, native_rd32(p));
             }
         }
+        break;
+    case 0x112da8b2u:
+        cap_vfs_tls(&k, c->pt, c->env.fs_base, native_rd32(S + 0x1cu));
+        cap_ptr(&k, NATIVE_PTR_MEM, S + 0x28u);
+        cap_vfs_node(&k, c->pt, native_rd32(S + 0x28u));
         break;
     case 0x112da623u:
-        cap_range(&k, c->pt, esi + 0x14u, 4u, 0u);
+    case 0x112da907u:
+    case 0x112da935u:
         cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
-        if (native_mapped(c->pt, esi + 0x14u, 4u)) {
-            uint32_t a = native_rd32(esi + 0x14u);
-            cap_ptr(&k, NATIVE_PTR_MEM, esi + 0x14u);
-            if (native_mapped(c->pt, a + 4u, 4u)) {
-                uint32_t b = native_rd32(a + 4u);
-                cap_range(&k, c->pt, a + 4u, 4u, 0u);
-                cap_ptr(&k, NATIVE_PTR_MEM, a + 4u);
-                if (native_mapped(c->pt, b, 4u)) {
-                    uint32_t d = native_rd32(b);
-                    cap_range(&k, c->pt, b, 4u, 0u);
-                    cap_ptr(&k, NATIVE_PTR_MEM, b);
-                    cap_range(&k, c->pt, d + 0x10u, 4u, 0u);
-                    cap_ptr(&k, NATIVE_PTR_MEM, d + 0x10u);
-                }
-            }
-        }
+        cap_vfs_node(&k, c->pt, esi);
         break;
     case 0x112da672u:
+    case 0x112da699u:
     case 0x112da6a2u:
+    case 0x112da6b7u:
     case 0x112da6bfu:
+    case 0x112da6f4u:
     case 0x112da6fdu:
+    case 0x112da712u:
     case 0x112da71au:
     case 0x112da8d8u:
-        cap_range(&k, c->pt, esi, 12u, 0u);
-        cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
-        if (native_mapped(c->pt, esi, 8u)) {
-            uint32_t arr = native_rd32(esi), cap = native_rd32(esi + 4u);
-            if (cap != 0u && cap <= 0x100000u && native_mapped(c->pt, arr, 8ull * cap)) {
-                cap_range(&k, c->pt, arr, 8ull * cap, 0u);
-                cap_ptr(&k, NATIVE_PTR_MEM, esi);
-            }
+        if (eip == 0x112da672u) {
+            uint32_t count = native_mapped(c->pt, esi + 4u, 4u) ? native_rd32(esi + 4u) : 0u;
+            uint32_t hash = count != 0u ? eax % count : 0u;
+            cap_vfs_probe(&k, c->pt, esi, S, hash, hash, 0);
+        } else if (eip != 0x112da8d8u) {
+            cap_vfs_probe(&k, c->pt, esi, S, ebx, native_rd32(S + 0x20u), eip >= 0x112da6f4u);
+        } else if (native_mapped(c->pt, esi, 4u)) { /* the slot the key went to; its value is still to be written */
+            cap_range(&k, c->pt, esi, 4u, 0u);
+            cap_range(&k, c->pt, native_rd32(esi) + c->r[LM_EDI], 8u, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+            cap_ptr(&k, NATIVE_PTR_MEM, esi);
         }
-        /* fall through: 0x112da8d8 and l_8e7 jump to 0x112da74c (r_25), which reads [S+0x18] and [S+0x24] */
+        /* fall through: a probe that finds a slot goes on at 0x112da74c (r_25), which reads [S+0x18] */
     case 0x112da74cu:
     case 0x112da947u:
     case 0x112da76au:
@@ -3092,8 +3143,6 @@ static void cap_112da500(lift_ctx *c) {
     case 0x112da7f7u:
     case 0x112da80fu:
     case 0x112da816u:
-    case 0x112da8b2u:
-    case 0x112da935u:
     case 0x112da990u:
     case 0x112da9e4u: {
         uint32_t s18 = native_rd32(S + 0x18u), s24 = native_rd32(S + 0x24u);
@@ -3123,7 +3172,7 @@ static void cap_112da500(lift_ctx *c) {
                 }
             }
         }
-        if (eip == 0x112da7f7u || eip == 0x112da80fu) {
+        if (eip == 0x112da7f7u || eip == 0x112da80fu || eip == 0x112da9a2u || eip == 0x112da9e4u) {
             if (native_mapped(c->pt, esi, 0x18u)) {
                 uint32_t vt = native_rd32(esi);
                 cap_range(&k, c->pt, esi, 0x18u, 0u);
@@ -3140,7 +3189,6 @@ static void cap_112da500(lift_ctx *c) {
     default:
         break;
     }
-    (void)idx;
     cap_write(c, 19u, call, &k);
 }
 

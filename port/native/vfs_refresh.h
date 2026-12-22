@@ -3,9 +3,13 @@
  * Creative Assembly VFS mount-table refresh / rebuild, called by 0x112b3230 and 0x112cf920).
  * Start-up spends 4.329 s own time in it (docs/m5_hand_order.md Wave 2, rank 11; port/lifted_live/startup_sections.tsv:17,
  * ~50% of m_vfs.load_mods). cdecl, no stack argument (`ret`). It makes 53 calls (50 direct, 3 virtual) and uses no x87 or SSE,
- * so it follows steer_blend.h's segmented model (NATIVE_RETURNS): the core runs one segment from the entry or the return of
- * any of its 53 calls to the next call, the `ret`, or an instruction it hands back at, and live_native.c makes each call a
- * linked call (live_link_call / live_link_icall).
+ * so it follows steer_blend.h's segmented model (NATIVE_RETURNS). Fifteen of the calls go to two leaves, which the core runs
+ * itself (NV_COPY, NV_EQ: their registers, flags, stores and the return address each call leaves in the dead stack):
+ *   0x1011fe30  mov eax, [esp+4]; mov eax, [eax]; mov [ecx], eax; mov eax, ecx; ret 4    (sites 4 9 12 16 18 20 22 33 34 36 41)
+ *   0x101206e0  mov eax, [ecx]; cmp eax, [esp+4]; sete al; ret 4                         (sites 17 19 21 23)
+ * So a segment runs from the entry or the return of any of the 53 calls to the next of the other 38, the `ret`, or an
+ * instruction the core hands back at, and live_native.c makes each of the 38 a linked call (live_link_call / live_link_icall).
+ * The returns of the 15 stay starts: the lifted form, which goes on after a hand-back, calls the leaves.
  *
  * What the bytes show (0x112da500..0x112da9eb, 339 instructions, 1260 bytes; each line below cites the instruction it follows).
  * E = ESP at entry; S = E - 0x8c (sub esp, 0x80; push ebx; push esi; push edi). Frame + scratch pushes + return address lie
@@ -32,6 +36,11 @@
  *                   key == [S+0x10] (0x101206e0 -> match updates [slot+4] = [S+0x14] at 0x112da8e7) then key == [ESI+8]
  *                   (0x101206e0 -> empty writes key & [S+0x14] via site 41 at 0x112da8c3..0x112da8e2). If table full,
  *                   rehash 0x112dc030(2*cap+1) (site 24) and insert 0x112ddd70(&[S+0x10], &[S+0x14]) (site 25).
+ *                   An iteration that finds neither key leaves nothing the next one does not set again but EBX, EDX (its
+ *                   slot) and, in the second loop, ECX (ESI+8): the next one's first call writes its return address over
+ *                   the one left at [S-0xc]. So at the head of each loop native_vfs_skip looks for the first slot that
+ *                   holds either key, or the last slot, and the core sets those three and runs the loop's own code from
+ *                   there.
  *           25..28  0x112da74c..0x112da7ad: TLS check on [0x12032b00] (jg -> cold init 0x112da93d..0x112da993, sites 46..49:
  *                   0x119e1224 vec alloc 0x124f80 via 0x100fcc80). Then 0x100ff8c0(ECX=[[S+0x18]]+8, &[S+0x38]) (site 26);
  *                   ESI = [[S+0x24]]; vcall [ESI]->+4(&[S+0x4c]) (site 27, ret 4); push_back 0x112d7dc0(ECX=0x119e1224,
@@ -50,7 +59,8 @@
  * The core declines (0, nothing written) unless eip is the entry or one of the 53 resume addresses and the frame
  * [S - 0x14, S + 0x90) is mapped. Every other memory read/write (including fs_base+0x2c, TLS slots, .bss globals, objects,
  * vtables) is checked at the instruction that uses it; if unmapped (or ecx == 0 at `div ecx`), the core hands back at
- * that instruction (NATIVE_VFS_END_HAND) with exact registers, memory, and flags.
+ * that instruction (NATIVE_VFS_END_HAND) with exact registers, memory, and flags. For an operand of one of the two leaves, and
+ * for a copy over its own return address, that instruction is the leaf's call, with nothing of the call done.
  */
 #ifndef ROME2_NATIVE_VFS_REFRESH_H
 #define ROME2_NATIVE_VFS_REFRESH_H
@@ -141,7 +151,7 @@ enum {
 typedef struct native_vfs_out {
     uint32_t end;    /* NATIVE_VFS_END_* */
     uint32_t eip;    /* CALL: target; RET: return address; HAND: faulting/unmapped instruction */
-    uint32_t site;   /* CALL: 0..52 */
+    uint32_t site;   /* CALL: 0..52, never one of the 15 leaf calls */
     uint32_t direct; /* CALL: 1 direct, 0 indirect */
     uint32_t r[8];   /* EAX..EDI at the stop */
     uint32_t fl_kind, fl_a, fl_b;
@@ -160,12 +170,53 @@ static __inline int native_vfs_start(uint32_t eip) {
     return 0;
 }
 
+/* The 15 sites whose leaf the core runs itself: no segment ends there. */
+static __inline int native_vfs_leaf_site(uint32_t k) {
+    return k == 4u || k == 9u || k == 12u || (k >= 16u && k <= 23u) || k == 33u || k == 34u || k == 36u || k == 41u;
+}
+
 static __inline uint32_t native_vfs_rd8(uint32_t addr) {
     return *NATIVE_GP(addr);
 }
 
 static __inline void native_vfs_wr8(uint32_t addr, uint32_t v) {
     *NATIVE_GP(addr) = (uint8_t)v;
+}
+
+/* The probe loops, at slot i <= last of the table at tbl: the first slot of [i, last) whose key is the key [S + 0x10] or the
+ * table's empty key [tbl + 8], else last; a slot before that one when its page is unmapped (the loop's own code then hands back
+ * there). i, no skip, when the table's header is unmapped, its slots are not dword-aligned or run past 4 GiB, or either shares a
+ * byte with the frame, where the loop stores. */
+static uint32_t native_vfs_skip(uint8_t *const *pt, uint32_t tbl, uint32_t S, uint32_t i, uint32_t last) {
+    uint32_t slots, key, empty;
+    if (i >= last || !native_mapped(pt, tbl, 12u) || native_overlap(tbl, 12u, S - 0x14u, 0xa4u)) {
+        return i;
+    }
+    slots = native_rd32(tbl);
+    empty = native_rd32(tbl + 8u);
+    key = native_rd32(S + 0x10u);
+    if ((slots & 3u) != 0u || (uint64_t)slots + 8ull * last + 8u > 0x100000000ull ||
+        native_overlap(slots + 8u * i, 8ull * (last - i + 1ull), S - 0x14u, 0xa4u)) {
+        return i;
+    }
+    while (i < last) {
+        const uint32_t a = slots + 8u * i;
+        const uint32_t *p = (const uint32_t *)NATIVE_GP(a);
+        uint32_t n = (0x1000u - (a & 0xfffu) + 7u) / 8u, j; /* the slots whose key is in a's page */
+        if (pt != NULL && pt[a >> 12] == NULL) {
+            return i;
+        }
+        if (n > last - i) {
+            n = last - i;
+        }
+        for (j = 0u; j < n; ++j) {
+            if (p[2u * j] == key || p[2u * j] == empty) {
+                return i + j;
+            }
+        }
+        i += n;
+    }
+    return last;
 }
 
 static int native_vfs_run(uint8_t *const *pt, uint32_t fs_base, uint32_t eip, const uint32_t r[8], native_vfs_out *o) {
@@ -195,6 +246,29 @@ static int native_vfs_run(uint8_t *const *pt, uint32_t fs_base, uint32_t eip, co
         o->site = (k_);                      \
         o->direct = (direct_);               \
         goto stop;                           \
+    } while (0)
+/* The call of 0x1011fe30 at `at` (site k_): the leaf's five instructions; it sets no flag. */
+#define NV_COPY(k_, at)                                         \
+    do {                                                        \
+        v = native_rd32(esp);                                   \
+        NV_NEED(v, 4u, at);                                     \
+        NV_NEED(ecx, 4u, at);                                   \
+        if (native_overlap(ecx, 4u, esp - 4u, 4u)) NV_HAND(at); \
+        native_wr32(esp - 4u, native_vfs_resume[k_]);           \
+        native_wr32(ecx, native_rd32(v));                       \
+        eax = ecx;                                              \
+        esp += 4u;                                              \
+    } while (0)
+/* The call of 0x101206e0 at `at` (site k_): the leaf's four instructions; the flags are its cmp's. */
+#define NV_EQ(k_, at)                                 \
+    do {                                              \
+        NV_NEED(ecx, 4u, at);                         \
+        native_wr32(esp - 4u, native_vfs_resume[k_]); \
+        eax = native_rd32(ecx);                       \
+        v = native_rd32(esp);                         \
+        NV_FLAGS(NATIVE_VFS_FL_SUB32, eax, v);        \
+        eax = (eax & ~0xffu) | (uint32_t)(eax == v);  \
+        esp += 4u;                                    \
     } while (0)
 
     if (eip == NATIVE_VFS_ENTRY) {
@@ -339,7 +413,7 @@ l_570: /* 0x112da570 */
     eax = edi - 8u;                    /* 0x112da576 lea eax, [edi-8] */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da579 push eax */
     ecx = esi;                         /* 0x112da57a mov ecx, esi */
-    NV_CALL(4u, 0x1011fe30u, 1u);      /* 0x112da57c call 0x1011fe30 */
+    NV_COPY(4u, 0x112da57cu);          /* 0x112da57c call 0x1011fe30 */
 
 r_4: /* 0x112da581 */
     NV_NEED(edi - 4u, 4u, 0x112da581u);
@@ -428,7 +502,7 @@ l_60a: /* 0x112da60a */
     eax = esi + 0x10u;                 /* 0x112da616 lea eax, [esi+0x10] */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da619 push eax */
     ecx = esp + 0x14u;                 /* 0x112da61a lea ecx, [esp+0x14] */
-    NV_CALL(9u, 0x1011fe30u, 1u);      /* 0x112da61e call 0x1011fe30 */
+    NV_COPY(9u, 0x112da61eu);          /* 0x112da61e call 0x1011fe30 */
 
 r_9: /* 0x112da623 */
     NV_NEED(esi + 0x14u, 4u, 0x112da623u);
@@ -454,7 +528,7 @@ r_11: /* 0x112da648 */
     ecx = esp + 0x2cu;                 /* 0x112da64a lea ecx, [esp+0x2c] */
     eax = esp + 0x10u;                 /* 0x112da64e lea eax, [esp+0x10] */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da652 push eax */
-    NV_CALL(12u, 0x1011fe30u, 1u);     /* 0x112da653 call 0x1011fe30 */
+    NV_COPY(12u, 0x112da653u);         /* 0x112da653 call 0x1011fe30 */
 
 r_12: /* 0x112da658 */
     ecx = esp + 0x2cu;                 /* 0x112da658 lea ecx, [esp+0x2c] */
@@ -482,7 +556,12 @@ r_15: /* 0x112da672 */
     NV_FLAGS(NATIVE_VFS_FL_SUB32, eax, ecx); /* 0x112da681 cmp eax, ecx */
     if (eax >= ecx) goto l_6d3;        /* 0x112da683 jae 0x112da6d3 */
 
-l_685: /* 0x112da685 */
+l_685: /* 0x112da685; ecx = [esi+4] > ebx */
+    k = native_vfs_skip(pt, esi, S, ebx, ecx - 1u);
+    if (k != ebx) {
+        ebx = k;
+        edx = native_rd32(esi) + 8u * (k - 1u);
+    }
     NV_NEED(esi, 4u, 0x112da685u);
     eax = native_rd32(esi);            /* 0x112da685 mov eax, [esi] */
     edi = ebx * 8u;                    /* 0x112da687 lea edi, [ebx*8] */
@@ -491,11 +570,11 @@ l_685: /* 0x112da685 */
     eax += edi;
     ecx = esp;                         /* 0x112da691 mov ecx, esp */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da693 push eax */
-    NV_CALL(16u, 0x1011fe30u, 1u);     /* 0x112da694 call 0x1011fe30 */
+    NV_COPY(16u, 0x112da694u);         /* 0x112da694 call 0x1011fe30 */
 
 r_16: /* 0x112da699 */
     ecx = esp + 0x14u;                 /* 0x112da699 lea ecx, [esp+0x14] */
-    NV_CALL(17u, 0x101206e0u, 1u);     /* 0x112da69d call 0x101206e0 */
+    NV_EQ(17u, 0x112da69du);           /* 0x112da69d call 0x101206e0 */
 
 r_17: /* 0x112da6a2 */
     NV_NEED(esi, 4u, 0x112da6a2u);
@@ -507,11 +586,11 @@ r_17: /* 0x112da6a2 */
     esp -= 4u; native_wr32(esp, ecx);  /* 0x112da6ae push ecx */
     ecx = esp;                         /* 0x112da6af mov ecx, esp */
     esp -= 4u; native_wr32(esp, edx);  /* 0x112da6b1 push edx */
-    NV_CALL(18u, 0x1011fe30u, 1u);     /* 0x112da6b2 call 0x1011fe30 */
+    NV_COPY(18u, 0x112da6b2u);         /* 0x112da6b2 call 0x1011fe30 */
 
 r_18: /* 0x112da6b7 */
     ecx = esi + 8u;                    /* 0x112da6b7 lea ecx, [esi+8] */
-    NV_CALL(19u, 0x101206e0u, 1u);     /* 0x112da6ba call 0x101206e0 */
+    NV_EQ(19u, 0x112da6bau);           /* 0x112da6ba call 0x101206e0 */
 
 r_19: /* 0x112da6bf */
     NV_FLAGS(NATIVE_VFS_FL_LOGIC8, eax & 0xffu, 0u); /* 0x112da6bf test al, al */
@@ -529,7 +608,13 @@ l_6d3: /* 0x112da6d3 */
     NV_FLAGS(NATIVE_VFS_FL_LOGIC32, eax, 0u); /* 0x112da6d5 test eax, eax */
     if (eax == 0u) goto l_72c;         /* 0x112da6d7 je 0x112da72c */
 
-l_6e0: /* 0x112da6e0 */
+l_6e0: /* 0x112da6e0; [esp+0x20] > ebx */
+    k = native_vfs_skip(pt, esi, S, ebx, native_rd32(esp + 0x20u) - 1u);
+    if (k != ebx) {
+        ebx = k;
+        ecx = esi + 8u;
+        edx = native_rd32(esi) + 8u * (k - 1u);
+    }
     NV_NEED(esi, 4u, 0x112da6e0u);
     eax = native_rd32(esi);            /* 0x112da6e0 mov eax, [esi] */
     edi = ebx * 8u;                    /* 0x112da6e2 lea edi, [ebx*8] */
@@ -538,11 +623,11 @@ l_6e0: /* 0x112da6e0 */
     eax += edi;
     ecx = esp;                         /* 0x112da6ec mov ecx, esp */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da6ee push eax */
-    NV_CALL(20u, 0x1011fe30u, 1u);     /* 0x112da6ef call 0x1011fe30 */
+    NV_COPY(20u, 0x112da6efu);         /* 0x112da6ef call 0x1011fe30 */
 
 r_20: /* 0x112da6f4 */
     ecx = esp + 0x14u;                 /* 0x112da6f4 lea ecx, [esp+0x14] */
-    NV_CALL(21u, 0x101206e0u, 1u);     /* 0x112da6f8 call 0x101206e0 */
+    NV_EQ(21u, 0x112da6f8u);           /* 0x112da6f8 call 0x101206e0 */
 
 r_21: /* 0x112da6fd */
     NV_NEED(esi, 4u, 0x112da6fdu);
@@ -554,11 +639,11 @@ r_21: /* 0x112da6fd */
     esp -= 4u; native_wr32(esp, ecx);  /* 0x112da709 push ecx */
     ecx = esp;                         /* 0x112da70a mov ecx, esp */
     esp -= 4u; native_wr32(esp, edx);  /* 0x112da70c push edx */
-    NV_CALL(22u, 0x1011fe30u, 1u);     /* 0x112da70d call 0x1011fe30 */
+    NV_COPY(22u, 0x112da70du);         /* 0x112da70d call 0x1011fe30 */
 
 r_22: /* 0x112da712 */
     ecx = esi + 8u;                    /* 0x112da712 lea ecx, [esi+8] */
-    NV_CALL(23u, 0x101206e0u, 1u);     /* 0x112da715 call 0x101206e0 */
+    NV_EQ(23u, 0x112da715u);           /* 0x112da715 call 0x101206e0 */
 
 r_23: /* 0x112da71a */
     NV_FLAGS(NATIVE_VFS_FL_LOGIC8, eax & 0xffu, 0u); /* 0x112da71a test al, al */
@@ -693,13 +778,13 @@ r_32: /* 0x112da829 */
     eax = esp + 0x10u;                 /* 0x112da829 lea eax, [esp+0x10] */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da82d push eax */
     ecx = esp + 0x34u;                 /* 0x112da82e lea ecx, [esp+0x34] */
-    NV_CALL(33u, 0x1011fe30u, 1u);     /* 0x112da832 call 0x1011fe30 */
+    NV_COPY(33u, 0x112da832u);         /* 0x112da832 call 0x1011fe30 */
 
 r_33: /* 0x112da837 */
     eax = esp + 0x30u;                 /* 0x112da837 lea eax, [esp+0x30] */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da83b push eax */
     ecx = esp + 0x60u;                 /* 0x112da83c lea ecx, [esp+0x60] */
-    NV_CALL(34u, 0x1011fe30u, 1u);     /* 0x112da840 call 0x1011fe30 */
+    NV_COPY(34u, 0x112da840u);         /* 0x112da840 call 0x1011fe30 */
 
 r_34: /* 0x112da845 */
     eax = esp + 0x40u;                 /* 0x112da845 lea eax, [esp+0x40] */
@@ -717,7 +802,7 @@ r_35: /* 0x112da857 */
     native_vfs_wr8(esp + 0x74u, 0u);   /* 0x112da86b mov byte [esp+0x74], 0 */
     native_wr32(esp + 0x78u, edi);     /* 0x112da870 mov [esp+0x78], edi */
     native_wr32(esp + 0x7cu, ebx);     /* 0x112da874 mov [esp+0x7c], ebx */
-    NV_CALL(36u, 0x1011fe30u, 1u);     /* 0x112da878 call 0x1011fe30 */
+    NV_COPY(36u, 0x112da878u);         /* 0x112da878 call 0x1011fe30 */
 
 r_36: /* 0x112da87d */
     eax = native_rd32(esp + 0x20u);    /* 0x112da87d mov eax, [esp+0x20] */
@@ -756,7 +841,7 @@ l_8c3: /* 0x112da8c3 */
     esp -= 4u; native_wr32(esp, eax);  /* 0x112da8d0 push eax */
     NV_FLAGS(NATIVE_VFS_FL_ADD32, ecx, edi); /* 0x112da8d1 add ecx, edi */
     ecx += edi;
-    NV_CALL(41u, 0x1011fe30u, 1u);     /* 0x112da8d3 call 0x1011fe30 */
+    NV_COPY(41u, 0x112da8d3u);         /* 0x112da8d3 call 0x1011fe30 */
 
 r_41: /* 0x112da8d8 */
     NV_NEED(esi, 4u, 0x112da8d8u);
@@ -877,6 +962,8 @@ stop:
 #undef NV_NEED
 #undef NV_NEED_FS
 #undef NV_CALL
+#undef NV_COPY
+#undef NV_EQ
 }
 
 #endif /* ROME2_NATIVE_VFS_REFRESH_H */
