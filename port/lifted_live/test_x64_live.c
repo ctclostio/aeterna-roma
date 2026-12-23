@@ -238,6 +238,15 @@ static DWORD WINAPI fault_thread(LPVOID unused) {
     *(volatile uint32_t *)(uintptr_t)16u = 1u;
     return 0u;
 }
+/* Faults while the first fault's files are being written: it must not end the process before they are. */
+static DWORD WINAPI second_fault_thread(LPVOID unused) {
+    (void)unused;
+    while (g_crashed == 0) {
+        YieldProcessor();
+    }
+    *(volatile uint32_t *)(uintptr_t)32u = 1u;
+    return 0u;
+}
 static uint32_t deeper(volatile uint32_t *below) {
     volatile uint32_t frame[1024];
     frame[0] = *below + 1u;
@@ -257,7 +266,9 @@ static void host_crash(int overflow) {
         g_imp[k].sh = &overflow_shim;
         call(F_ERRNO, 0u);
     } else {
-        HANDLE t = CreateThread(NULL, 0u, fault_thread, NULL, 0u, NULL);
+        HANDLE t;
+        CloseHandle(CreateThread(NULL, 0u, second_fault_thread, NULL, 0u, NULL));
+        t = CreateThread(NULL, 0u, fault_thread, NULL, 0u, NULL);
         WaitForSingleObject(t, 20000u);
     }
     printf("[t] the process went on after a host crash\n");

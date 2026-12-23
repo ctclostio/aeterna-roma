@@ -5465,6 +5465,7 @@ static char g_crash_dir[MAX_PATH];
 static __declspec(thread) uint32_t g_last_imp[CRASH_IMPORTS], g_last_imp_n; /* import numbers, oldest overwritten first */
 static HANDLE g_crash_ask, g_crash_done;
 static volatile LONG g_crashed;
+static DWORD g_crash_writer_tid;
 static struct {
     EXCEPTION_POINTERS *ep;
     DWORD tid;
@@ -5551,9 +5552,16 @@ static DWORD WINAPI crash_writer(LPVOID unused) {
     return 0u;
 }
 
-/* Has the crash of the calling thread written, and waits for it. */
+/* Has the crash of the calling thread written, and waits for it. Only the first crash is written; a later one waits
+ * too, or its thread would end the process in the middle of the files. */
 static void crash_write(EXCEPTION_POINTERS *ep) {
-    if (g_crash_ask == NULL || _InterlockedExchange(&g_crashed, 1) != 0) {
+    if (g_crash_ask == NULL) {
+        return;
+    }
+    if (_InterlockedExchange(&g_crashed, 1) != 0) {
+        if (GetCurrentThreadId() != g_crash_writer_tid) { /* the writer's own fault: nothing would set g_crash_done */
+            WaitForSingleObject(g_crash_done, 30000u);
+        }
         return;
     }
     g_crash.ep = ep;
@@ -5593,7 +5601,7 @@ static void crash_init(void) {
     }
     g_crash_ask = CreateEventA(NULL, TRUE, FALSE, NULL);
     g_crash_done = CreateEventA(NULL, TRUE, FALSE, NULL);
-    writer = CreateThread(NULL, 0u, crash_writer, NULL, 0u, NULL);
+    writer = CreateThread(NULL, 0u, crash_writer, NULL, 0u, &g_crash_writer_tid);
     if (g_crash_ask == NULL || g_crash_done == NULL || writer == NULL) {
         die("cannot start the crash writer");
     }
