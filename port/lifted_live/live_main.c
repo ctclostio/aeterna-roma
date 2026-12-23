@@ -3023,6 +3023,8 @@ static com_iface g_ifaces[] = {
     {"IDirect3D9", {0x81bdcbaau, 0x64d4u, 0x426du, {0xaeu, 0x8du, 0xadu, 0x01u, 0x47u, 0xf4u, 0x27u, 0x5cu}}, 17u, 0u},
     {"IDirectInput8W", {0xbf798031u, 0x483au, 0x4da2u, {0xaau, 0x99u, 0x5du, 0x64u, 0xedu, 0x36u, 0x97u, 0x00u}}, 11u, 0u},
     {"IDirectInputDevice8W", {0x54d41081u, 0xdc15u, 0x4833u, {0xa4u, 0x1bu, 0x74u, 0x8fu, 0x73u, 0xa3u, 0x81u, 0x79u}}, 32u, 0u},
+    {"IStream", {0x0000000cu, 0x0000u, 0x0000u, {0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}}, 14u, 0u},
+    {"IPicture", {0x7bf80980u, 0xbf32u, 0x101au, {0x8bu, 0xbbu, 0x00u, 0xaau, 0x00u, 0x30u, 0x0cu, 0xabu}}, 17u, 0u},
 };
 static struct {
     uint32_t guest; /* guest object: one dword, the vtable pointer */
@@ -4723,6 +4725,231 @@ SHIM(BinkGetError) {
     return g_bink_err;
 }
 
+/* ---- shims: what only an unusual session reaches --------------------------------------------- */
+
+/* The window of the suspicious-pack question (procedure 0x11302f30, pictures 0x11302d70) and what follows its answer
+ * (0x11303a90). */
+SHIM(DrawTextW) { (void)c; return (uint32_t)DrawTextW(H32(HDC, a[0]), PTR(a[1]), (int)a[2], PTR(a[3]), a[4]); }
+/* A bitmap (BITMAP is 24 bytes to the guest, its pixel pointer 0: host memory) or a font (LOGFONTW is the same). */
+SHIM(GetObjectW) {
+    HGDIOBJ object = H32(HGDIOBJ, a[0]);
+    BITMAP b;
+    (void)c;
+    if (GetObjectType(object) == OBJ_FONT) {
+        return (uint32_t)GetObjectW(object, (int)a[1], PTR(a[2]));
+    }
+    if (GetObjectType(object) != OBJ_BITMAP || (a[2] != 0u && a[1] < 24u)) {
+        return 0u;
+    }
+    if (a[2] == 0u) {
+        return 24u;
+    }
+    if (GetObjectW(object, sizeof b, &b) == 0) {
+        return 0u;
+    }
+    memcpy(GP(a[2]), &b, 20u);
+    wr32(a[2] + 20u, 0u);
+    return 24u;
+}
+/* The pixels are host memory the guest cannot address: it is given 0. Its caller (0x11302eb5) draws into the bitmap
+ * with GDI and does not read the pointer. */
+SHIM(CreateDIBSection) {
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(H32(HDC, a[0]), PTR(a[1]), a[2], &bits, a[4] != 0u ? H(a[4]) : NULL, a[5]);
+    (void)c;
+    LAST_ERROR();
+    if (a[3] != 0u) {
+        wr32(a[3], 0u);
+    }
+    return (uint32_t)(uintptr_t)bitmap;
+}
+/* The guest's block is copied to a host one, which the stream owns; with fDeleteOnRelease the guest's is freed here. */
+SHIM(CreateStreamOnHGlobal) {
+    const uint32_t size = a[0] != 0u && blk_class(a[0], "CreateStreamOnHGlobal") != 0u ? rd32(a[0] - 8u) : 0u;
+    HGLOBAL host = GlobalAlloc(GMEM_MOVEABLE, size);
+    IStream *stream = NULL;
+    void *to;
+    uint32_t guest;
+    HRESULT hr;
+    (void)c;
+    wr32(a[2], 0u);
+    if (host == NULL || (to = GlobalLock(host)) == NULL) {
+        return (uint32_t)E_OUTOFMEMORY;
+    }
+    if (size != 0u) {
+        memcpy(to, GP(a[0]), size);
+    }
+    GlobalUnlock(host);
+    if (FAILED(hr = CreateStreamOnHGlobal(host, TRUE, &stream))) {
+        GlobalFree(host);
+        return (uint32_t)hr;
+    }
+    if ((guest = com_wrap((IUnknown *)stream, &IID_IStream)) == 0u) {
+        IStream_Release(stream);
+        return (uint32_t)E_OUTOFMEMORY;
+    }
+    wr32(a[2], guest);
+    if (a[1] != 0u && size != 0u) {
+        gfree(a[0]);
+    }
+    return (uint32_t)S_OK;
+}
+/* OLEAUT32 #418, OleLoadPicture(stream, size, run mode, IID, out). */
+SHIM(OleLoadPicture) {
+    const int i = com_index(a[0]);
+    IUnknown *picture = NULL;
+    HRESULT hr;
+    (void)c;
+    wr32(a[4], 0u);
+    if (i < 0) {
+        return (uint32_t)E_FAIL;
+    }
+    hr = OleLoadPicture((IStream *)g_proxy[i].host, (LONG)a[1], (BOOL)a[2], (const IID *)GP(a[3]), (void **)&picture);
+    if (SUCCEEDED(hr)) {
+        wr32(a[4], com_wrap(picture, (const GUID *)GP(a[3])));
+        if (rd32(a[4]) == 0u) {
+            IUnknown_Release(picture);
+            hr = E_NOINTERFACE;
+        }
+    }
+    return (uint32_t)hr;
+}
+SHIM(IPicture_get_Handle) {
+    const int i = com_index(a[0]);
+    OLE_HANDLE handle = 0u;
+    HRESULT hr;
+    (void)c;
+    if (i < 0) {
+        return (uint32_t)E_FAIL;
+    }
+    hr = IPicture_get_Handle((IPicture *)g_proxy[i].host, &handle);
+    wr32(a[1], (uint32_t)handle);
+    return (uint32_t)hr;
+}
+/* After the answer the game asks which program started it (ntdll's NtQueryInformationProcess, then the parent's file
+ * name) to tell its launcher to start over. No process is opened: the game takes its branch for another parent. */
+SHIM(NtQueryInformationProcess) {
+    (void)c;
+    if (a[2] != 0u) {
+        memset(GP(a[2]), 0, a[3]);
+    }
+    return 0xc0000001u; /* STATUS_UNSUCCESSFUL */
+}
+SHIM(OpenProcess) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+SHIM(K32GetModuleFileNameExW) {
+    if (a[3] != 0u) {
+        *(wchar_t *)GP(a[2]) = L'\0';
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+    (void)c;
+    return 0u;
+}
+/* The runner starts no process (the guest's: Lua's os.execute and io.popen, and the launcher's registry program). */
+SHIM(CreateProcessW) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+SHIM(CreatePipe) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+
+/* Twitch (twitchsdk_32_release.dll, cdecl): every call that returns a TTV_ErrorCode returns one above 0, which its
+ * sites (0x10c76940-0x10c7d065: test eax, eax; jle) take as failure, or ignore. #34 is the code's text. */
+SHIM(ttv_fail) { return 1u; }
+SHIM(ttv_error_text) {
+    static uint32_t text = 0u;
+    (void)c, (void)a;
+    if (text == 0u) {
+        static const char said[] = "Twitch is not available";
+        const uint32_t p = gdup(said, sizeof said);
+        if (_InterlockedCompareExchange((volatile long *)&text, (long)p, 0) != 0) {
+            gfree(p);
+        }
+    }
+    return text;
+}
+
+/* The CRT's date and time formats where it has no Ex form, and the Twitch stream's picture of the mouse pointer. */
+SHIM(GetDateFormatW) {
+    uint32_t r = (uint32_t)GetDateFormatW(a[0], a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5]);
+    (void)c;
+    LAST_ERROR();
+    return r;
+}
+SHIM(GetTimeFormatW) {
+    uint32_t r = (uint32_t)GetTimeFormatW(a[0], a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5]);
+    (void)c;
+    LAST_ERROR();
+    return r;
+}
+SHIM(GetCursorInfo) {
+    CURSORINFO info = {sizeof info, 0u, NULL, {0, 0}};
+    BOOL ok = GetCursorInfo(&info);
+    (void)c;
+    LAST_ERROR();
+    if (ok) {
+        wr32(a[0] + 4u, info.flags);
+        wr32(a[0] + 8u, (uint32_t)(uintptr_t)info.hCursor);
+        wr32(a[0] + 12u, (uint32_t)info.ptScreenPos.x);
+        wr32(a[0] + 16u, (uint32_t)info.ptScreenPos.y);
+    }
+    return (uint32_t)ok;
+}
+SHIM(GetIconInfo) {
+    ICONINFO info;
+    BOOL ok = GetIconInfo(H32(HICON, a[0]), &info);
+    (void)c;
+    LAST_ERROR();
+    if (ok) {
+        wr32(a[1], (uint32_t)info.fIcon);
+        wr32(a[1] + 4u, info.xHotspot);
+        wr32(a[1] + 8u, info.yHotspot);
+        wr32(a[1] + 12u, (uint32_t)(uintptr_t)info.hbmMask);
+        wr32(a[1] + 16u, (uint32_t)(uintptr_t)info.hbmColor);
+    }
+    return (uint32_t)ok;
+}
+SHIM(GetDIBits) {
+    (void)c;
+    return (uint32_t)GetDIBits(H32(HDC, a[0]), H32(HBITMAP, a[1]), a[2], a[3], PTR(a[4]), PTR(a[5]), a[6]);
+}
+/* A taskbar button flashes only for a person who plays. */
+SHIM(FlashWindowEx) {
+    FLASHWINFO f = {sizeof f, H32(HWND, rd32(a[0] + 4u)), rd32(a[0] + 8u), rd32(a[0] + 12u), rd32(a[0] + 16u)};
+    (void)c;
+    return g_player ? (uint32_t)FlashWindowEx(&f) : 0u;
+}
+
+/* A standard handle is never a console to the CRT, which then reads and writes it as a file. */
+SHIM(GetConsoleMode) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE); return 0u; }
+SHIM(SetStdHandle) { return 1u; }
+/* The developer's environment and lighting file boxes: cancelled. */
+SHIM(GetOpenFileNameW) { return 0u; }
+SHIM(GetSaveFileNameW) { return 0u; }
+/* The CRT's last word before it ends a process that cannot go on: the run ends and says from where. */
+SHIM(UnhandledExceptionFilter) {
+    stop("the guest ends on a fatal error: UnhandledExceptionFilter from %08x (exception %08x)", a[-1], rd32(rd32(a[0])));
+    return 1u;
+}
+/* InitOnceExecuteOnce(once, function, parameter, context): std::call_once. The guest's INIT_ONCE is one dword, 2 once
+ * the function has succeeded. */
+static CRITICAL_SECTION g_once_lock;
+static INIT_ONCE g_once_made = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK once_lock_make(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once, (void)param, (void)context;
+    InitializeCriticalSection(&g_once_lock);
+    return TRUE;
+}
+SHIM(InitOnceExecuteOnce) {
+    const uint32_t args[3] = {a[0], a[2], a[3]};
+    uint32_t done = 1u;
+    InitOnceExecuteOnce(&g_once_made, once_lock_make, NULL, NULL);
+    EnterCriticalSection(&g_once_lock);
+    if (rd32(a[0]) != 2u) {
+        done = guest_call(a[1], 3u, args) == 0 && c->r[LM_EAX] != 0u;
+        if (done != 0u) {
+            wr32(a[0], 2u);
+        }
+    }
+    LeaveCriticalSection(&g_once_lock);
+    return done;
+}
+
 #define S(name, nargs) {NULL, #name, nargs, sh_##name, 0u}
 #define SF(name, nargs) {NULL, #name, nargs, sh_##name, SH_FREE}
 #define SD(dll, name, nargs) {dll, #name, nargs, sh_##name, 0u}
@@ -4920,6 +5147,29 @@ static const shim g_shims[] = {
     {"binkw32.dll", "_BinkGetError@0", 0, sh_BinkGetError, SH_FREE},
     SF(AppPolicyGetThreadInitializationType, 2), SF(AppPolicyGetProcessTerminationMethod, 2),
     SF(AppPolicyGetWindowingModel, 2), SF(AppPolicyGetShowDeveloperDiagnostic, 2),
+    /* what only an unusual session reaches */
+    SF(DrawTextW, 5), SF(GetObjectW, 3), SF(CreateDIBSection, 6), S(CreateStreamOnHGlobal, 3),
+    {"OLEAUT32.dll", "#418", 5, sh_OleLoadPicture, 0u}, {"com", "IStream#2", 1, sh_com_Release, 0u},
+    {"com", "IPicture#2", 1, sh_com_Release, 0u}, {"com", "IPicture#3", 2, sh_IPicture_get_Handle, 0u},
+    SDF("ntdll.dll", NtQueryInformationProcess, 5), SF(OpenProcess, 3), SF(K32GetModuleFileNameExW, 4),
+    SF(CreateProcessW, 10), SF(CreatePipe, 4), SF(GetDateFormatW, 6), SF(GetTimeFormatW, 6), SF(GetCursorInfo, 1),
+    SF(GetIconInfo, 2), SF(GetDIBits, 7), SF(FlashWindowEx, 1), SF(GetConsoleMode, 2), SF(SetStdHandle, 2),
+    SF(GetOpenFileNameW, 1), SF(GetSaveFileNameW, 1), SF(UnhandledExceptionFilter, 1), SF(InitOnceExecuteOnce, 4),
+    {"twitchsdk_32_release.dll", "#3", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#5", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#7", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#9", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#10", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#11", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#12", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#13", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#14", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#15", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#17", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#18", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#19", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#20", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#22", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#23", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#24", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#25", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#26", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#27", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#28", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#31", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#32", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#33", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#36", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#60", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#65", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#70", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#34", 0, sh_ttv_error_text, SH_FREE},
     LIVE_SHIM_MODULE_ROWS
 };
 

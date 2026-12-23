@@ -195,6 +195,42 @@ static void crash(void) {
            g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
 }
 
+/* The shims of the suspicious-pack window's pictures (0x11302d70) on a 2 by 1 bitmap, and InitOnceExecuteOnce, whose
+ * function here is an import of this test, run twice for one dword. */
+static uint32_t g_once_calls;
+SHIM(once_function) {
+    (void)c, (void)a;
+    ++g_once_calls;
+    return 1u;
+}
+static void shims(void) {
+    static const uint8_t bmp[] = {'B', 'M', 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+                                  0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0};
+    static const shim once_shim = {NULL, "once_function", 3u, sh_once_function, SH_FREE};
+    const uint32_t function = import_addr("test", "once_function", 0u), block = gdup(bmp, sizeof bmp), out = galloc(4u, 1),
+                   iid = gdup(&g_ifaces[5].iid, sizeof(GUID)), info = galloc(24u, 1), once = galloc(4u, 1);
+    uint32_t a[5], stream, picture, hr, size, first, second;
+    g_imp[(function - IMPORT_BASE) / IMPORT_STEP].sh = &once_shim;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    a[0] = block, a[1] = 1u, a[2] = out;
+    hr = sh_CreateStreamOnHGlobal(g_c, a);
+    stream = rd32(out);
+    a[0] = stream, a[1] = 0u, a[2] = 0u, a[3] = iid, a[4] = out;
+    printf("[t] stream %08x, picture %08x", hr, sh_OleLoadPicture(g_c, a));
+    picture = rd32(out);
+    a[0] = picture, a[1] = out;
+    printf(", handle %08x", sh_IPicture_get_Handle(g_c, a));
+    a[0] = rd32(out), a[1] = 24u, a[2] = info;
+    size = sh_GetObjectW(g_c, a);
+    printf(", bitmap %u: %u by %u, pixels %08x", size, rd32(info + 4u), rd32(info + 8u), rd32(info + 20u));
+    a[0] = stream;
+    printf(", stream released %u\n", sh_com_Release(g_c, a));
+    a[0] = once, a[1] = function, a[2] = 0u, a[3] = 0u;
+    first = sh_InitOnceExecuteOnce(g_c, a);
+    second = sh_InitOnceExecuteOnce(g_c, a);
+    printf("[t] InitOnceExecuteOnce %u %u, its function ran %u times\n", first, second, g_once_calls);
+}
+
 /* The host crashes of live_main.c: a fault on a thread that runs no guest code, and a stack overflow in a shim. Each
  * ends the process; check_x64.py reads the report it leaves. */
 static DWORD WINAPI fault_thread(LPVOID unused) {
@@ -354,6 +390,7 @@ static int test_body(void) {
     }
     if (what != NULL && strcmp(what, "player") == 0) {
         player_writes();
+        shims();
         fflush(stdout);
         return 0;
     }
