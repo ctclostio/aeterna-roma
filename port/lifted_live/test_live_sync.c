@@ -2518,10 +2518,11 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < 4u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
+    for (k = 0u; k < 5u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
         /* The second round: the scenarios that wait on kernel objects, with --one-wait 1; then those of the semaphores
-         * with a spin before they sleep, and with Windows' semaphores. */
-        static const char *const MODE[4] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)"};
+         * with a spin before they sleep, with Windows' semaphores, and with every wake-up made by the waker
+         * (--sem-waker 1 --sem-waker-own 0). */
+        static const char *const MODE[5] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)", " (--sem-waker 1)"};
         const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]), mode = k / (sizeof SCENARIOS / sizeof SCENARIOS[0]);
         const int one_wait = mode == 1u;
         char name[96];
@@ -2542,7 +2543,10 @@ int main(int argc, char **argv) {
         g_one_wait = one_wait;
         g_sem_spin = mode == 2u ? 20000u : 0u;
         g_fast_sem = mode != 3u;
+        g_sem_waker = mode == 4u;
+        g_sem_waker_own = mode == 4u ? 0u : 1u;
         run_on((intptr_t)sc, &SHIMS, &s);
+        g_sem_waker = 0;
         g_one_wait = 0;
         g_sem_spin = 0u;
         g_fast_sem = 1;
@@ -2588,6 +2592,16 @@ int main(int argc, char **argv) {
     if (only == NULL || strcmp(only, "private") == 0) {
         failed += shim_private_name_check();
         ++ran;
+    }
+    if (only == NULL || strstr("semaphore", only) != NULL) { /* the round of --sem-waker 1 went through the waker */
+        int tries = 0, bad;
+        while (g_waker_head != g_waker_tail && tries++ < 200) {
+            Sleep(10u);
+        }
+        bad = g_waker_n[0] <= 0 || g_waker_head != g_waker_tail || g_waker_n[0] + 0 != g_waker_tail;
+        printf("%s --sem-waker 1: %lld wake-ups handed to the waker, %lld made by it, it was woken %lld times, %lld made for a full ring\n",
+               bad ? "FAILED  " : "ok      ", (long long)g_waker_n[0], (long long)g_waker_head, (long long)g_waker_n[1], (long long)g_waker_n[2]);
+        failed += bad;
     }
     printf("test_live_sync: %d scenarios, %d values compared with Windows, %d notes, %s\n", ran, values, notes,
            failed ? "FAILED" : "passed");

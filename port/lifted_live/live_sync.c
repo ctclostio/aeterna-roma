@@ -400,6 +400,93 @@ static psem g_psem[PSEM_N];
 static volatile LONG g_psem_top;       /* places ever used */
 static volatile LONG64 g_psem_free;    /* the first free place's number + 1, and above it a count of the changes */
 
+
+/* --sem-waker 1: a thread that serves several sleepers in a row (0x11386330 releases the semaphore of each of the pool's
+ * 23 threads, one after another, before the dispatcher starts on the loop's jobs itself) makes the first
+ * --sem-waker-own posts of the row and hands the others to the waker, a host thread that makes them. A row: posts by
+ * one thread less than PSEM_ROW time-stamp ticks apart. The count is given at once, as without it; only the sleeper's
+ * wake-up comes from another thread and a little later. A served sleeper keeps its place from being used again until
+ * it has its post (state), and the host semaphore stays with the place, so a late post finds the right sleeper.
+ *
+ * The ring: a producer takes its places by moving g_waker_tail (never more than WAKER_RING ahead of the posts made)
+ * and then writes them; the waker empties a place before it counts it as made, and waits for a place taken and not yet
+ * written. g_waker_awake is 0 while the waker sleeps or is about to: it clears it and then looks at the ring once
+ * more, a producer writes and then looks at it, so one of the two sees the other. */
+#define PSEM_ROW 100000u
+#define WAKER_RING 4096
+static int g_sem_waker;                 /* --sem-waker */
+static uint32_t g_sem_waker_own = 1u;   /* --sem-waker-own */
+static volatile LONG64 g_waker_tail;    /* places taken */
+static volatile LONG64 g_waker_head;    /* posts made: the waker alone writes it */
+static HANDLE volatile g_waker_post[WAKER_RING];
+static volatile LONG g_waker_awake;
+static INIT_ONCE g_waker_once = INIT_ONCE_STATIC_INIT;
+static volatile LONG64 g_waker_n[3];    /* posts handed over; times the waker was woken; posts made by the thread for a full ring */
+static __declspec(thread) uint64_t t_post_at;
+static __declspec(thread) uint32_t t_post_row;
+
+static DWORD WINAPI waker_thread(void *unused) {
+    LONG64 head = 0;
+    (void)unused;
+    for (;;) {
+        LONG zero = 0;
+        while (head != g_waker_tail) {
+            void *volatile *place = (void *volatile *)&g_waker_post[head % WAKER_RING];
+            HANDLE h;
+            while ((h = _InterlockedExchangePointer(place, NULL)) == NULL) {
+                _mm_pause();
+            }
+            ReleaseSemaphore(h, 1, NULL);
+            g_waker_head = ++head;
+        }
+        _InterlockedExchange(&g_waker_awake, 0);
+        if (head != g_waker_tail) {
+            _InterlockedExchange(&g_waker_awake, 1);
+            continue;
+        }
+        WaitOnAddress(&g_waker_awake, &zero, sizeof zero, INFINITE);
+    }
+}
+static BOOL CALLBACK waker_start(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    HANDLE t = CreateThread(NULL, 0u, waker_thread, NULL, 0u, NULL);
+    (void)once; (void)parameter; (void)context;
+    if (t == NULL) {
+        return FALSE;
+    }
+    CloseHandle(t);
+    return TRUE;
+}
+/* A post for each of the k sleepers of p that a release has just served. */
+static void psem_post(psem *p, LONG k) {
+    if (g_sem_waker) {
+        const uint64_t now = __rdtsc();
+        t_post_row = now - t_post_at < PSEM_ROW ? t_post_row + 1u : 0u;
+        t_post_at = now;
+        if (t_post_row >= g_sem_waker_own && InitOnceExecuteOnce(&g_waker_once, waker_start, NULL, NULL)) {
+            LONG64 at = g_waker_tail, seen;
+            LONG i;
+            while (at + k - g_waker_head <= WAKER_RING) {
+                seen = _InterlockedCompareExchange64(&g_waker_tail, at + k, at);
+                if (seen != at) {
+                    at = seen;
+                    continue;
+                }
+                for (i = 0; i < k; ++i) {
+                    _InterlockedExchangePointer((void *volatile *)&g_waker_post[(at + i) % WAKER_RING], p->host);
+                }
+                _InterlockedExchangeAdd64(&g_waker_n[0], k);
+                if (g_waker_awake == 0 && _InterlockedExchange(&g_waker_awake, 1) == 0) {
+                    _InterlockedIncrement64(&g_waker_n[1]);
+                    WakeByAddressSingle((void *)&g_waker_awake);
+                }
+                return;
+            }
+            _InterlockedExchangeAdd64(&g_waker_n[2], k);
+        }
+    }
+    ReleaseSemaphore(p->host, k, NULL);
+}
+
 static int psem_handle(uint32_t h) { return h - PSEM_LO < PSEM_N * 4u; }
 static psem *psem_of(uint32_t h) {
     psem *p = &g_psem[(h - PSEM_LO) >> 2];
@@ -480,7 +567,7 @@ static uint32_t psem_release(uint32_t h, LONG n, LONG *previous) {
         }
     }
     if (old < 0) {
-        ReleaseSemaphore(p->host, n < -old ? n : -old, NULL);
+        psem_post(p, n < -old ? n : -old);
     }
     if (previous != NULL) {
         *previous = old > 0 ? old : 0;
