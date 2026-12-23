@@ -640,7 +640,7 @@ def same_records(folder: Path) -> int:
 
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
-    with a guest call nested in every import, with --import-fast 0, the end by _exit and by a shim that crashes both ways, and with a record that
+    with a guest call nested in every import, with --one-wait 1 and with --import-fast 0, the end by _exit and by a shim that crashes both ways, and with a record that
     ends at a guest address, twice each. They run side by side."""
     import os
     import shutil
@@ -649,6 +649,7 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
+            **{f"{name}, one wait": (x64, "", ["--one-wait", "1"]) for name, x64 in (("lifted", "0"), ("x64", "1"))},
             "x64, shared counts": ("1", "", ["--import-fast", "0"]),
             **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0

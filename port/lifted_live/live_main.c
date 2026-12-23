@@ -298,6 +298,8 @@ static void guest_interrupt(volatile long *flag, long value) {
     }
 }
 
+static void stop_waits(void); /* live_sync.c: ends the waits of the guest threads */
+
 static void stop(const char *fmt, ...) {
     va_list ap;
     uint32_t i;
@@ -315,9 +317,7 @@ static void stop(const char *fmt, ...) {
             g_stop_ring[i] = g_ring[i];
         }
         guest_interrupt(&g_stopping, 1);
-        if (g_stop_event != NULL) {
-            SetEvent(g_stop_event);
-        }
+        stop_waits();
     }
     LeaveCriticalSection(&g_stop_lock);
     va_end(ap);
@@ -796,7 +796,7 @@ static DWORD WINAPI stop_after_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_event_stop_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -2516,6 +2516,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     }
 
     counts_leave();
+    wait_thread_ended();
     worker_track(g_c, 0); /* its steps go to g_other_steps */
     _InterlockedExchangeAdd64(&g_other_transfers, (LONG64)g_thread_transfers);
     if (g_stopping == 0) {
@@ -5824,9 +5825,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
             _InterlockedExchange(&g_frame_limit_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            if (g_stop_event != NULL) {
-                SetEvent(g_stop_event);
-            }
+            stop_waits();
         }
     }
     if (g_stopping != 0) {
@@ -6645,7 +6644,7 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_time_limit_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -6665,7 +6664,7 @@ static DWORD WINAPI stop_file_thread(LPVOID unused) {
             last_frame_first();
             _InterlockedExchange(&g_stop_file_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            SetEvent(g_stop_event);
+            stop_waits();
             break;
         }
     }
@@ -7363,6 +7362,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--import-fast") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--import-fast: 0 (off) or 1 (on, the default)");
             g_import_fast = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--one-wait") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--one-wait: 0 (off, the default) or 1 (on)");
+            g_one_wait = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--x64-file") == 0) {
             snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--lua-native") == 0) {
@@ -7473,6 +7475,8 @@ int main(int argc, char **argv) {
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
             "  --import-fast 0|1      import calls counted per thread and CloseHandle without the runner's lock (1, the\n"
             "                        default), or one shared counter and the lock (0)\n"
+            "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
+            "                        stop wakes it with an APC (1); or for it and the stop event (0, the default)\n"
             "  --x64-file <path>      that translation (default ..\\x64\\game_x64.bin beside live.exe's folder)\n"
             "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
             "                        the default): port/lifted_live/lua_bind.c\n"

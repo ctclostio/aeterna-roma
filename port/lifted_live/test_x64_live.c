@@ -302,10 +302,71 @@ static void closes(void) {
     }
 }
 
-/* Four threads run _atoi over 64 MB of spaces; the guest is stopped 5 ms after the last started. */
+/* One thread blocked in each kind of wait the shims have, for stop_now to end. */
+#define BLOCKED 11u
+static uint32_t g_block_event, g_block_sem, g_block_two, g_block_cs, g_block_srw, g_block_cv, g_block_cv_cs;
+static volatile long g_blocked_in, g_blocked_out;
+SHIM(blocked) {
+    uint32_t w[4] = {g_block_event, INFINITE, 0u, 0u};
+    _InterlockedIncrement(&g_blocked_in);
+    switch (a[0]) {
+    case 0: sh_WaitForSingleObject(c, w); break;
+    case 1: w[0] = g_block_sem; sh_WaitForSingleObject(c, w); break;
+    case 2: w[2] = 1u; sh_WaitForSingleObjectEx(c, w); break;
+    case 3:
+    case 4: w[0] = 2u, w[1] = g_block_two, w[2] = a[0] == 4u, w[3] = INFINITE; sh_WaitForMultipleObjects(c, w); break;
+    case 5: w[0] = INFINITE; sh_Sleep(c, w); break;
+    case 6: w[0] = INFINITE, w[1] = 1u; sh_SleepEx(c, w); break;
+    case 7: sh_EnterCriticalSection(c, &g_block_cs); break;
+    case 8: sh_AcquireSRWLock(c, &g_block_srw); break;
+    case 9:
+        sh_EnterCriticalSection(c, &g_block_cv_cs);
+        w[0] = g_block_cv, w[1] = g_block_cv_cs, w[2] = INFINITE;
+        sh_SleepConditionVariableCS(c, w);
+        break;
+    default: w[1] = 60000u; sh_WaitForSingleObject(c, w); break;
+    }
+    _InterlockedIncrement(&g_blocked_out);
+    return 0u;
+}
+static void block_all(void) {
+    static const shim blocked_shim = {NULL, "blocked", 1u, sh_blocked, SH_FREE};
+    const uint32_t at = test_import(&blocked_shim), create = kernel("CreateThread");
+    uint32_t i, listed = 0u;
+    g_block_event = call(kernel("CreateEventW"), 4u, 0u, 1u, 0u, 0u);
+    g_block_sem = call(kernel("CreateSemaphoreA"), 4u, 0u, 0u, 1u, 0u);
+    g_block_two = galloc(8u, 1);
+    wr32(g_block_two, g_block_event);
+    wr32(g_block_two + 4u, g_block_sem);
+    g_block_cs = galloc(24u, 1);
+    g_block_cv_cs = galloc(24u, 1);
+    g_block_srw = galloc(4u, 1);
+    g_block_cv = galloc(4u, 1);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cs);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cv_cs);
+    call(kernel("EnterCriticalSection"), 1u, g_block_cs);
+    call(kernel("AcquireSRWLockExclusive"), 1u, g_block_srw);
+    for (i = 0u; i < BLOCKED; ++i) {
+        CloseHandle(H32(HANDLE, call(create, 6u, 0u, 0u, at, i, 0u, 0u)));
+    }
+    for (i = 0u; g_blocked_in != (long)BLOCKED && i < 5000u; ++i) {
+        Sleep(1u);
+    }
+    Sleep(50u);
+    for (i = 0u; i < ONE_WAITERS; ++i) {
+        listed += g_waiter[i] != NULL;
+    }
+    /* --one-wait 1 lists the two INFINITE waits on one object that are not alertable */
+    printf("[t] stop: %ld of %u threads in their waits, %ld back, the listed ones as --one-wait says: %d\n", g_blocked_in, BLOCKED,
+           g_blocked_out, listed == (g_one_wait ? 2u : 0u));
+}
+
+/* Threads blocked in each kind of wait and four that run _atoi over 64 MB of spaces; the guest is stopped 5 ms after
+ * the last started. */
 static void stop_now(void) {
     uint32_t len = 64u << 20, s = vm_alloc(0u, len + LM_PAGE, MEM_RESERVE | MEM_COMMIT), tid = galloc(4u, 1), i, at_stop, left;
     LARGE_INTEGER t0;
+    block_all();
     memset(PTR(s), ' ', len);
     for (i = 0u; i < 4u; ++i) {
         CloseHandle(H32(HANDLE, call(F_BEGINTHREADEX, 6u, 0u, 0x20000u, F_ATOI, s, 0u, tid)));
@@ -314,13 +375,14 @@ static void stop_now(void) {
     at_stop = g_nworkers;
     QueryPerformanceCounter(&t0);
     guest_interrupt(&g_stopping, 1);
+    stop_waits();
     while (g_nworkers != 0u && ms_since(t0) < 5000.0) {
         Sleep(1u);
     }
     left = g_nworkers;
-    printf("[t] stop: %u threads left running, the next guest_call says stopped: %d\n", left,
+    printf("[t] stop: %ld waits ended, %u threads left running, the next guest_call says stopped: %d\n", g_blocked_out, left,
            guest_call(0x100e81a0u, 0u, NULL));
-    printf("[ms] stop: %u of 4 threads ran at it, all out after %.1f ms\n", at_stop, ms_since(t0));
+    printf("[ms] stop: %u of %u threads ran at it, all out after %.1f ms\n", at_stop, BLOCKED + 4u, ms_since(t0));
 }
 
 static int test_body(void) {

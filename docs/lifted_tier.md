@@ -2463,6 +2463,13 @@ About 130 cycles of each x64 call are the way in and out, which calls between tr
 647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
 to frames, ticks and loading is not known until it runs in the game.
 
+Two switches change how the runner answers the game's calls, in both modes, and neither has been measured in the game:
+`--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
+`CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
+Windows for the one object of an `INFINITE` wait that is not alertable, alertably, instead of for it and the stop event;
+the stop wakes such a thread with an APC (`live_sync.c`, `stop_waits`). A user APC that something else queues to it
+runs during that wait, which it would not on Windows.
+
 Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
 `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
