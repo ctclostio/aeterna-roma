@@ -99,24 +99,135 @@ SHIM(FlsSetValue) { if (a[0] >= TLS_SLOTS) { return 0u; } g_tls[a[0]] = a[1]; re
 #define CS_COUNT(cs) ((volatile long *)GP((cs) + 4u))
 #define CS_WAKES(cs) ((volatile long *)GP((cs) + 16u))
 
-static void cs_enter(uint32_t cs) {
-    uint32_t self = GetCurrentThreadId();
-    if (_InterlockedIncrement(CS_COUNT(cs)) != 0) {
-        if (rd32(cs + 12u) == self) {
-            wr32(cs + 8u, rd32(cs + 8u) + 1u);
-            return;
+/* A thread that finds a section taken by another spins before it sleeps, as Windows does: --cs-spin 1 for the section's
+ * own count (the low 24 bits of the dword at +20; 2000 after InitializeCriticalSection, taken here as a fixed number
+ * of _mm_pause rounds, not adjusted), 0 never, N > 1 at most N, and N where the section's count is 0. A spinner is not
+ * registered. It takes a free section (LockCount -1 to 0), or, when it sees a wake-up that no waiter has taken yet, it
+ * stops spinning, registers and takes it as any waiter would (another may be first; then it sleeps).
+ *
+ *   - LockCount is the owner's depth plus the registered waiters, less 1. A free section with waiters is not -1, so
+ *     only a registered thread can take it, by taking the wake-up.
+ *   - LockSemaphore is 1 from just after a Leave that leaves waiters until one of them takes it, else 0: only the owner
+ *     adds one, once, and only by taking it or by LockCount -1 to 0 does a thread become the owner.
+ *   - A thread sleeps only registered and only while it sees LockSemaphore 0, so every release with waiters reaches one:
+ *     WaitOnAddress does not sleep on a value that has changed, and the thread woken, or whichever took the wake-up
+ *     before it, becomes the owner and adds the next one at its Leave.
+ *   - A thread that ends its wait because the run stops takes nothing. */
+static int g_cs_spin = 1; /* --cs-spin */
+
+/* Slow path only: entries that found the section taken, those that then got it without sleeping after a spin, and those
+ * that slept; the same per section for the first ones seen. */
+#define CS_HOT 256u
+#define CS_HOT_PROBES 16u
+typedef struct cs_hot_row {
+    volatile long cs;
+    uint32_t spin; /* its SpinCount when first contended */
+    volatile LONG64 entries, slept;
+} cs_hot_row;
+static cs_hot_row g_cs_hot[CS_HOT];
+static volatile LONG64 g_cs_contended, g_cs_spun, g_cs_slept, g_cs_untracked;
+
+/* The guest's main thread (sync_main_thread): its sleeps, [0] in semaphore waits and [1] in critical sections, and the
+ * time-stamp ticks in them. It alone writes them. */
+static __declspec(thread) int t_sync_main;
+static struct {
+    uint64_t n, ticks;
+} g_main_sleep[2];
+static uint64_t g_sync_tsc0;
+static LARGE_INTEGER g_sync_qpc0;
+static void sync_main_thread(void) {
+    t_sync_main = 1;
+    QueryPerformanceCounter(&g_sync_qpc0);
+    g_sync_tsc0 = __rdtsc();
+}
+static void main_slept(int kind, uint64_t t0) {
+    if (t_sync_main) {
+        ++g_main_sleep[kind].n;
+        g_main_sleep[kind].ticks += __rdtsc() - t0;
+    }
+}
+
+static uint32_t cs_spins(uint32_t cs) {
+    const uint32_t own = rd32(cs + 20u) & 0xffffffu, cap = (uint32_t)g_cs_spin;
+    if (cap <= 1u) {
+        return cap != 0u ? own : 0u;
+    }
+    return own != 0u && own < cap ? own : cap;
+}
+static cs_hot_row *cs_hot_of(uint32_t cs) {
+    uint32_t i = (cs * 0x9e3779b1u) >> 24, k;
+    for (k = 0u; k < CS_HOT_PROBES; ++k, i = (i + 1u) % CS_HOT) {
+        long seen = g_cs_hot[i].cs;
+        if (seen == 0) {
+            seen = _InterlockedCompareExchange(&g_cs_hot[i].cs, (long)cs, 0);
+            if (seen == 0) {
+                g_cs_hot[i].spin = rd32(cs + 20u);
+                return &g_cs_hot[i];
+            }
         }
+        if (seen == (long)cs) {
+            return &g_cs_hot[i];
+        }
+    }
+    return NULL;
+}
+/* The section is another thread's, or has waiters. Returns 1 once this thread has it, 0 when the run stops. */
+static int cs_contended(uint32_t cs) {
+    const uint32_t spins = cs_spins(cs);
+    cs_hot_row *hot = cs_hot_of(cs);
+    uint32_t i;
+    int slept = 0;
+    _InterlockedIncrement64(&g_cs_contended);
+    _InterlockedIncrement64(hot != NULL ? &hot->entries : &g_cs_untracked);
+    for (i = 0u; i < spins; ++i) {
+        if (g_stopping != 0) {
+            return 0;
+        }
+        if (*CS_COUNT(cs) == -1 && _InterlockedCompareExchange(CS_COUNT(cs), 0, -1) == -1) {
+            _InterlockedIncrement64(&g_cs_spun);
+            return 1;
+        }
+        if (*CS_WAKES(cs) > 0) {
+            break;
+        }
+        _mm_pause();
+    }
+    if (_InterlockedIncrement(CS_COUNT(cs)) != 0) {
         for (;;) { /* take one wake-up */
             long wakes = *CS_WAKES(cs);
             if (g_stopping != 0) {
-                return;
+                return 0;
             }
             if (wakes <= 0) {
+                const uint64_t t0 = __rdtsc();
+                if (!slept) {
+                    slept = 1;
+                    _InterlockedIncrement64(&g_cs_slept);
+                    if (hot != NULL) {
+                        _InterlockedIncrement64(&hot->slept);
+                    }
+                }
                 WaitOnAddress(CS_WAKES(cs), &wakes, sizeof wakes, 50u);
+                main_slept(1, t0);
             } else if (_InterlockedCompareExchange(CS_WAKES(cs), wakes - 1, wakes) == wakes) {
                 break;
             }
         }
+    }
+    if (!slept && spins != 0u) {
+        _InterlockedIncrement64(&g_cs_spun);
+    }
+    return 1;
+}
+static void cs_enter(uint32_t cs) {
+    uint32_t self = GetCurrentThreadId();
+    if (rd32(cs + 12u) == self) {
+        _InterlockedIncrement(CS_COUNT(cs));
+        wr32(cs + 8u, rd32(cs + 8u) + 1u);
+        return;
+    }
+    if (_InterlockedCompareExchange(CS_COUNT(cs), 0, -1) != -1 && !cs_contended(cs)) {
+        return;
     }
     wr32(cs + 12u, self);
     wr32(cs + 8u, 1u);
@@ -396,6 +507,7 @@ typedef struct __declspec(align(64)) psem {
 } psem;
 static int g_fast_sem = 1;             /* --fast-sem */
 static uint64_t g_sem_spin;            /* --sem-spin: time-stamp ticks an INFINITE wait looks for a count before it sleeps */
+static uint64_t g_sem_spin_main;       /* --sem-spin-main: the main thread's, in place of g_sem_spin when not 0 */
 static psem g_psem[PSEM_N];
 static volatile LONG g_psem_top;       /* places ever used */
 static volatile LONG64 g_psem_free;    /* the first free place's number + 1, and above it a count of the changes */
@@ -518,14 +630,17 @@ static uint32_t psem_wait(uint32_t h, uint32_t ms, uint32_t alertable) {
     if (ms == 0u && !alertable) {
         return WAIT_TIMEOUT;
     }
-    if (ms == INFINITE && !alertable && g_sem_spin != 0u) {
-        const uint64_t t0 = __rdtsc();
-        do {
-            _mm_pause();
-            if (p->count > 0 && psem_take(p)) {
-                return WAIT_OBJECT_0;
-            }
-        } while (__rdtsc() - t0 < g_sem_spin);
+    if (ms == INFINITE && !alertable) {
+        const uint64_t spin = t_sync_main && g_sem_spin_main != 0u ? g_sem_spin_main : g_sem_spin;
+        if (spin != 0u) {
+            const uint64_t t0 = __rdtsc();
+            do {
+                _mm_pause();
+                if (p->count > 0 && psem_take(p)) {
+                    return WAIT_OBJECT_0;
+                }
+            } while (__rdtsc() - t0 < spin);
+        }
     }
     for (old = p->state;; old = seen) {
         if ((old & PSEM_OPEN) == 0) {
@@ -552,7 +667,13 @@ static uint32_t psem_wait(uint32_t h, uint32_t ms, uint32_t alertable) {
         psem_awake(p);
         return WAIT_OBJECT_0;
     }
-    r = wait_host(p->host, ms, alertable);
+    {
+        const uint64_t t0 = __rdtsc();
+        r = wait_host(p->host, ms, alertable);
+        if (ms != 0u) {
+            main_slept(0, t0);
+        }
+    }
     if (r == WAIT_TIMEOUT || r == WAIT_IO_COMPLETION) {
         uint32_t post;
         do {
@@ -696,4 +817,43 @@ SHIM(WaitForMultipleObjectsEx) {
 SHIM(WaitForMultipleObjects) {
     uint32_t ex_args[5] = {a[0], a[1], a[2], a[3], 0u};
     return sh_WaitForMultipleObjectsEx(c, ex_args);
+}
+
+/* The run's report: the critical sections that were contended, and the main thread's sleeps. */
+static void sync_report(void) {
+    LARGE_INTEGER t, f;
+    double per_ms = 0.0;
+    uint32_t i, k, top[5], n = 0u;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    if (t.QuadPart > g_sync_qpc0.QuadPart) {
+        per_ms = (double)(__rdtsc() - g_sync_tsc0) * (double)f.QuadPart / ((double)(t.QuadPart - g_sync_qpc0.QuadPart) * 1000.0);
+    }
+    printf("critical sections:            %lld entries found the section taken, %lld got it after a spin without sleeping, "
+           "%lld slept (--cs-spin %d)\n", g_cs_contended, g_cs_spun, g_cs_slept, g_cs_spin);
+    for (i = 0u; i < CS_HOT; ++i) { /* the five with the most entries */
+        if (g_cs_hot[i].cs == 0) {
+            continue;
+        }
+        for (k = n; k > 0u && g_cs_hot[top[k - 1u]].entries < g_cs_hot[i].entries; --k) {
+            if (k < 5u) {
+                top[k] = top[k - 1u];
+            }
+        }
+        if (k < 5u) {
+            top[k] = i;
+            n += n < 5u;
+        }
+    }
+    printf("most contended sections:     ");
+    for (i = 0u; i < n; ++i) {
+        const cs_hot_row *h = &g_cs_hot[top[i]];
+        printf("%s %08lx (SpinCount %08x) %lld entries, %lld slept", i != 0u ? ";" : "", (unsigned long)h->cs, h->spin,
+               h->entries, h->slept);
+    }
+    printf("%s; %lld entries of sections not in the table\n", n == 0u ? " none" : "", g_cs_untracked);
+    printf("main thread slept:            %llu times, %.1f ms in semaphore waits; %llu times, %.1f ms in critical sections "
+           "(--sem-spin-main %llu)\n", (unsigned long long)g_main_sleep[0].n,
+           per_ms > 0.0 ? (double)g_main_sleep[0].ticks / per_ms : 0.0, (unsigned long long)g_main_sleep[1].n,
+           per_ms > 0.0 ? (double)g_main_sleep[1].ticks / per_ms : 0.0, (unsigned long long)g_sem_spin_main);
 }

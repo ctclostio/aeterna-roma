@@ -20,7 +20,8 @@
  * the runner's own: every wait ends once the run stops.
  *
  *     python scripts/lift/check_sync.py         builds this with live.exe's flags and runs it
- *     test_live_sync.exe [--long] [scenario]    --long: ten times the stress iterations
+ *     test_live_sync.exe [--long] [scenario]    --long: ten times the stress iterations; "spin": the shim-only
+ *                                               checks of --cs-spin and --sem-spin-main
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -881,6 +882,79 @@ static void sc_cs_handoff(void) { handoff(0); }
 static void sc_srw_handoff(void) { handoff(1); }
 static void sc_cv_handoff(void) { handoff(2); }
 static void sc_cv_srw_handoff(void) { handoff(3); }
+
+/* Many threads on three sections (SpinCount 4000, 0 and InitializeCriticalSection's), entered by Enter or TryEnter,
+ * up to three deep, held for no time to a few hundred pauses. */
+#define CONTEND_THREADS 16
+static struct {
+    obj cs[3];
+    volatile long inside[3], violations, bad_fields, tried;
+    long counter[3];
+    int iters;
+} C;
+static DWORD WINAPI cs_contend_thread(void *p) {
+    uint32_t x = 0x9e3779b9u * (uint32_t)((intptr_t)p + 1), f[6];
+    int i, d, k;
+    for (i = 0; i < C.iters; ++i) {
+        const int s = (int)((x >> 8) % 3u), depth = 1 + (int)((x >> 12) % 3u), hold = (int)((x >> 16) % 8u);
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        for (d = 0; d < depth; ++d) {
+            if (((x >> d) & 3u) == 0u) {
+                while (!O->cs_try(C.cs[s])) {
+                    _InterlockedIncrement(&C.tried);
+                    if (d != 0) { /* TryEnter by the owner never fails */
+                        _InterlockedIncrement(&C.bad_fields);
+                    }
+                    SwitchToThread();
+                }
+            } else {
+                O->cs_enter(C.cs[s]);
+            }
+            O->cs_fields(C.cs[s], f);
+            if (f[3] != GetCurrentThreadId() || f[2] != (uint32_t)d + 1u) {
+                _InterlockedIncrement(&C.bad_fields);
+            }
+        }
+        if (_InterlockedIncrement(&C.inside[s]) != 1) {
+            _InterlockedIncrement(&C.violations);
+        }
+        C.counter[s] += 1;
+        for (k = 0; k < hold * hold * 8; ++k) {
+            _mm_pause();
+        }
+        _InterlockedDecrement(&C.inside[s]);
+        for (d = 0; d < depth; ++d) {
+            O->cs_leave(C.cs[s]);
+        }
+    }
+    return 0;
+}
+static void sc_cs_contention(void) {
+    HANDLE t[CONTEND_THREADS];
+    uint32_t f[6];
+    int i;
+    memset(&C, 0, sizeof C);
+    C.iters = 3000 * g_scale;
+    C.cs[0] = O->cs_new(1, 4000u, 0u);
+    C.cs[1] = O->cs_new(1, 0u, 0u);
+    C.cs[2] = O->cs_new(0, 0u, 0u);
+    for (i = 0; i < CONTEND_THREADS; ++i) {
+        t[i] = spawn(cs_contend_thread, (void *)(intptr_t)i);
+    }
+    join_all(t, CONTEND_THREADS);
+    check("every entry counted", C.counter[0] + C.counter[1] + C.counter[2] == (long)CONTEND_THREADS * C.iters);
+    check("never two owners", C.violations == 0);
+    check("owner and depth are right while held", C.bad_fields == 0);
+    for (i = 0; i < 3; ++i) {
+        O->cs_fields(C.cs[i], f);
+        putf(f[1], "section %d at rest: LockCount", i);
+        putf(f[2], "section %d at rest: RecursionCount", i);
+        putf(f[3], "section %d at rest: OwningThread", i);
+        check("no wake-up is left over", O != &SHIMS || f[4] == 0u);
+    }
+}
 
 /* ---- condition variables ------------------------------------------------------------------------------------ */
 
@@ -2404,6 +2478,190 @@ static int shim_stop_check(int one_wait) {
     return bad != 0u;
 }
 
+/* ---- the spin ----------------------------------------------------------------------------------------------- */
+
+#define SPIN_LONG 0x00ffffffu /* the largest SpinCount: a fraction of a second of pauses, far past the 5 ms looked at here */
+typedef struct spin_x {
+    uint32_t cs, owner_seen, depth_seen;
+    volatile long started, back, leave;
+} spin_x;
+static DWORD WINAPI spin_enter_thread(void *p) {
+    spin_x *x = p;
+    _InterlockedIncrement(&x->started);
+    cs_enter(x->cs);
+    x->owner_seen = rd32(x->cs + 12u) == GetCurrentThreadId();
+    x->depth_seen = rd32(x->cs + 8u);
+    x->back = 1;
+    if (x->owner_seen) {
+        while (!x->leave) {
+            SwitchToThread();
+        }
+        cs_leave(x->cs);
+    }
+    return 0;
+}
+/* A thread that never gets its section would be joined for ever: the test fails instead. */
+static void spin_reach_back(spin_x *x, const char *what) {
+    if (!reach(&x->back, 1, 5000u)) {
+        printf("FAILED   %s: the thread did not come back from EnterCriticalSection\n", what);
+        TerminateProcess(GetCurrentProcess(), 1u);
+    }
+}
+static void spin_wait_ms(double ms) {
+    double end = now_ms() + ms;
+    while (now_ms() < end) {
+        SwitchToThread();
+    }
+}
+/* A thread enters a section this one holds, with --cs-spin cap: does it spin (unregistered) or sleep (registered), and
+ * does it get the section once it is left. */
+static int spin_case(const char *what, int cap, uint32_t count, int spins) {
+    spin_x x = {0};
+    HANDLE t;
+    const LONG64 c0 = g_cs_contended, p0 = g_cs_spun, s0 = g_cs_slept;
+    int bad;
+    g_cs_spin = cap;
+    x.cs = galloc(24u);
+    sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, count));
+    cs_enter(x.cs);
+    t = spawn(spin_enter_thread, &x);
+    reach(&x.started, 1, 5000u);
+    spin_wait_ms(5.0);
+    bad = x.back != 0 || *CS_COUNT(x.cs) != (spins ? 0 : 1) || *CS_WAKES(x.cs) != 0;
+    cs_leave(x.cs);
+    spin_reach_back(&x, what);
+    bad |= x.back != 1 || x.owner_seen != 1u || x.depth_seen != 1u || *CS_COUNT(x.cs) != 0 || *CS_WAKES(x.cs) != 0;
+    x.leave = 1;
+    join(t);
+    bad |= *CS_COUNT(x.cs) != -1 || *CS_WAKES(x.cs) != 0 || rd32(x.cs + 8u) != 0u || rd32(x.cs + 12u) != 0u;
+    bad |= g_cs_contended - c0 != 1 || g_cs_spun - p0 != (spins ? 1 : 0) || g_cs_slept - s0 != (spins ? 0 : 1);
+    g_cs_spin = 1;
+    printf("%s --cs-spin %d, SpinCount %u: %s\n", bad ? "FAILED  " : "same    ", cap, count, what);
+    return bad;
+}
+/* A section free but for a registered waiter whose wake-up nobody has taken yet: an entering thread registers and takes
+ * it, without sleeping, and leaves one for that waiter. */
+static int spin_token_case(void) {
+    spin_x x = {0};
+    HANDLE t;
+    const LONG64 p0 = g_cs_spun, s0 = g_cs_slept;
+    int bad;
+    x.cs = galloc(24u);
+    sh_InitializeCriticalSection(NULL, A(x.cs));
+    *CS_COUNT(x.cs) = 0; /* one registered waiter, not yet back */
+    *CS_WAKES(x.cs) = 1;
+    t = spawn(spin_enter_thread, &x);
+    reach(&x.back, 1, 2000u);
+    bad = x.back != 1 || x.owner_seen != 1u || x.depth_seen != 1u || *CS_COUNT(x.cs) != 1 || *CS_WAKES(x.cs) != 0;
+    bad |= g_cs_spun - p0 != 1 || g_cs_slept != s0;
+    x.leave = 1;
+    if (x.back == 1) {
+        join(t);
+        bad |= *CS_COUNT(x.cs) != 0 || *CS_WAKES(x.cs) != 1;
+    }
+    printf("%s a wake-up nobody has taken is taken by a registered spinner\n", bad ? "FAILED  " : "same    ");
+    return bad;
+}
+/* The run stops while a thread spins: it returns from the spin, without registering. */
+static int spin_stop_case(void) {
+    spin_x x = {0};
+    HANDLE t;
+    int bad;
+    x.cs = galloc(24u);
+    sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, SPIN_LONG));
+    cs_enter(x.cs);
+    t = spawn(spin_enter_thread, &x);
+    reach(&x.started, 1, 5000u);
+    spin_wait_ms(5.0);
+    _InterlockedExchange(&g_stopping, 1);
+    bad = WaitForSingleObject(t, 3000u) != WAIT_OBJECT_0 || x.owner_seen != 0u || *CS_COUNT(x.cs) != 0;
+    _InterlockedExchange(&g_stopping, 0);
+    cs_leave(x.cs);
+    printf("%s the run's stop ends a spin\n", bad ? "FAILED  " : "same    ");
+    return bad;
+}
+typedef struct main_x {
+    uint32_t sem, r, state;
+    int main_thread;
+    volatile long started;
+} main_x;
+static DWORD WINAPI main_wait_thread(void *p) {
+    main_x *x = p;
+    if (x->main_thread) {
+        sync_main_thread();
+    }
+    _InterlockedIncrement(&x->started);
+    x->r = psem_wait(x->sem, INFINITE, 0u);
+    return 0;
+}
+/* --sem-spin-main: only the thread sync_main_thread named looks before it sleeps, and only its sleeps are counted. */
+static int sem_main_case(void) {
+    int bad = 0, k;
+    O = &SHIMS;
+    for (k = 0; k < 3; ++k) { /* the main thread with a long look, another thread, the main thread without one */
+        main_x x = {0};
+        HANDLE t;
+        psem *p;
+        const uint64_t n0 = g_main_sleep[0].n, ticks0 = g_main_sleep[0].ticks;
+        x.sem = O->sem_new(0, 1, NULL);
+        x.main_thread = k != 1;
+        p = psem_of(x.sem);
+        g_sem_spin_main = k != 2 ? 1000000000u : 0u;
+        t = spawn(main_wait_thread, &x);
+        reach(&x.started, 1, 5000u);
+        spin_wait_ms(5.0);
+        bad |= p->state != (k == 0 ? PSEM_OPEN : PSEM_OPEN + PSEM_SLEEPER);
+        psem_release(x.sem, 1, NULL);
+        bad |= WaitForSingleObject(t, 3000u) != WAIT_OBJECT_0 || x.r != WAIT_OBJECT_0;
+        CloseHandle(t);
+        bad |= g_main_sleep[0].n - n0 != (k == 2 ? 1u : 0u) || (g_main_sleep[0].ticks != ticks0) != (k == 2);
+        O->close_sem(x.sem);
+    }
+    g_sem_spin_main = 0u;
+    printf("%s --sem-spin-main: the main thread alone looks first, and its sleeps are counted\n", bad ? "FAILED  " : "same    ");
+    return bad;
+}
+/* The main thread's sleep on a held section is counted. */
+static DWORD WINAPI main_cs_thread(void *p) {
+    sync_main_thread();
+    return spin_enter_thread(p);
+}
+static int cs_main_case(void) {
+    spin_x x = {0};
+    HANDLE t;
+    const uint64_t n0 = g_main_sleep[1].n, ticks0 = g_main_sleep[1].ticks;
+    int bad;
+    x.cs = galloc(24u);
+    sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, 0u));
+    cs_enter(x.cs);
+    x.leave = 1;
+    t = spawn(main_cs_thread, &x);
+    reach(&x.started, 1, 5000u);
+    spin_wait_ms(5.0);
+    cs_leave(x.cs);
+    spin_reach_back(&x, "the main thread on a held section");
+    join(t);
+    bad = g_main_sleep[1].n == n0 || g_main_sleep[1].ticks == ticks0 || x.owner_seen != 1u;
+    printf("%s the main thread's sleeps on a section are counted\n", bad ? "FAILED  " : "same    ");
+    return bad;
+}
+static int shim_spin_check(void) {
+    int bad = 0;
+    bad |= spin_case("spins and takes the section once it is free", 1, SPIN_LONG, 1);
+    bad |= spin_case("the top byte is not part of the count", 1, 0xff000000u, 0);
+    bad |= spin_case("a section without a count sleeps at once", 1, 0u, 0);
+    bad |= spin_case("never spins", 0, SPIN_LONG, 0);
+    bad |= spin_case("a section without a count spins N", 1000000000, 0u, 1);
+    bad |= spin_case("at most N: then it sleeps", 2, SPIN_LONG, 0);
+    bad |= spin_case("at most the section's count under a larger N: then it sleeps", 1000000000, 2u, 0);
+    bad |= spin_token_case();
+    bad |= spin_stop_case();
+    bad |= sem_main_case();
+    bad |= cs_main_case();
+    sync_report();
+    return bad;
+}
+
 /* ---- the scenarios ------------------------------------------------------------------------------------------ */
 
 static const struct {
@@ -2416,6 +2674,7 @@ static const struct {
     {"critical section, owner ends holding it", sc_cs_exit_holding},
     {"critical section stress", sc_cs_stress},
     {"critical section queued waiters", sc_cs_handoff},
+    {"critical section contention", sc_cs_contention},
     {"condition variable", sc_cv_basic},
     {"condition variable wake counts", sc_cv_wake_counts},
     {"condition variable, section entered twice", sc_cv_recursive},
@@ -2518,16 +2777,22 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < 4u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
+    for (k = 0u; k < 6u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
         /* The second round: the scenarios that wait on kernel objects, with --one-wait 1; then those of the semaphores
-         * with a spin before they sleep, and with Windows' semaphores. */
-        static const char *const MODE[4] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)"};
+         * with a spin before they sleep, and with Windows' semaphores; then those of the critical sections that never
+         * spin, and that spin long (the first round spins each section's own count). */
+        static const char *const MODE[6] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)",
+                                            " (--cs-spin 0)", " (--cs-spin 200000)"};
         const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]), mode = k / (sizeof SCENARIOS / sizeof SCENARIOS[0]);
         const int one_wait = mode == 1u;
         char name[96];
         int bad = 0, differ = 0, j;
         snprintf(name, sizeof name, "%s%s", SCENARIOS[sc].name, MODE[mode]);
-        if (mode > 1u && strstr(SCENARIOS[sc].name, "semaphore") == NULL) {
+        if (mode > 1u && mode < 4u && strstr(SCENARIOS[sc].name, "semaphore") == NULL) {
+            continue;
+        }
+        if (mode >= 4u && (strstr(SCENARIOS[sc].name, "critical section") == NULL && strstr(SCENARIOS[sc].name, "condition variable") == NULL
+                           && strstr(SCENARIOS[sc].name, "fixed order") == NULL || strstr(SCENARIOS[sc].name, "slim") != NULL)) {
             continue;
         }
         if (only != NULL && strstr(SCENARIOS[sc].name, only) == NULL) {
@@ -2542,7 +2807,9 @@ int main(int argc, char **argv) {
         g_one_wait = one_wait;
         g_sem_spin = mode == 2u ? 20000u : 0u;
         g_fast_sem = mode != 3u;
+        g_cs_spin = mode == 4u ? 0 : mode == 5u ? 200000 : 1;
         run_on((intptr_t)sc, &SHIMS, &s);
+        g_cs_spin = 1;
         g_one_wait = 0;
         g_sem_spin = 0u;
         g_fast_sem = 1;
@@ -2578,6 +2845,11 @@ int main(int argc, char **argv) {
     }
     if (only == NULL || strstr("semaphore", only) != NULL) {
         failed += shim_sem_handover_check();
+        ++ran;
+    }
+    if (only == NULL || strcmp(only, "spin") == 0) {
+        O = &SHIMS;
+        failed += shim_spin_check();
         ++ran;
     }
     if (only == NULL || strcmp(only, "stop") == 0) {

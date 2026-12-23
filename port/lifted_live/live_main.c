@@ -7739,6 +7739,7 @@ static void report(int stopped) {
     printf("frames in the background:     %llu of them made while the game's window was not the foreground one\n",
            (unsigned long long)g_present_background);
     report_frame_times();
+    sync_report();
     if (g_client_first.right > 0) {
         RECT now = {0, 0, 0, 0};
         if (g_main_hwnd != NULL) GetClientRect(g_main_hwnd, &now);
@@ -8076,6 +8077,16 @@ int main(int argc, char **argv) {
             const unsigned long v = strtoul(argv[i + 1], &end, 10);
             if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9' || *end != '\0' || v > 1000000ul) die("--sem-spin: 0 to 1000000 ticks");
             g_sem_spin = v;
+        } else if (strcmp(argv[i], "--sem-spin-main") == 0) {
+            char *end = NULL;
+            unsigned long v = strtoul(argv[i + 1], &end, 10);
+            if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9' || *end != '\0' || v > 1000000ul) die("--sem-spin-main: 0 to 1000000 ticks");
+            g_sem_spin_main = v;
+        } else if (strcmp(argv[i], "--cs-spin") == 0) {
+            char *end = NULL;
+            unsigned long v = strtoul(argv[i + 1], &end, 10);
+            if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9' || *end != '\0' || v > 1000000ul) die("--cs-spin: 0 to 1000000");
+            g_cs_spin = (int)v;
         } else if (strcmp(argv[i], "--one-wait") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--one-wait: 0 (off, the default) or 1 (on)");
             g_one_wait = argv[i + 1][0] == '1';
@@ -8206,6 +8217,9 @@ int main(int argc, char **argv) {
             "                        sleeps (1, the default), or are Windows' (0): port/lifted_live/live_sync.c\n"
             "  --sem-spin N           with --fast-sem 1, the time-stamp ticks an INFINITE wait on one looks for a count before\n"
             "                        it sleeps (0, the default, to 1000000)\n"
+            "  --sem-spin-main N      the same for the main thread alone, in place of --sem-spin when not 0 (0, the default)\n"
+            "  --cs-spin N            a critical section another thread holds is spun on before the sleep: never (0), for the\n"
+            "                        section's own SpinCount (1, the default), or N > 1: at most N, and N where that is 0\n"
             "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
             "                        stop wakes it with an APC (1), or for it and the stop event (0, the default)\n"
             "  --x64-native 0|1       with --x64 1, the texel loop of 0x1156d710 runs as native C (1, the default) or\n"
@@ -8351,6 +8365,7 @@ int main(int argc, char **argv) {
     printf("native stand-ins: %s%s%s\n", g_native_on ? "on" : "off (--native 0)",
            g_native_capture[0] != '\0' ? "; recording calls at their entries to " : "", g_native_capture);
     printf("[thread] host thread %lu is the main thread\n", GetCurrentThreadId());
+    sync_main_thread();
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);
         if ((g_rec = fopen(path, "wb")) == NULL) {
