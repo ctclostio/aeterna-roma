@@ -200,10 +200,12 @@ uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max);
  * the frame d3d11_bridge.c reads above b11_frame_site. Call before the first Map. */
 void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
 
-/* What the Unmap of a WRITE_NO_OVERWRITE map of a mirrored buffer made at those sites copies back:
- * _OFF (live.exe's default) what every other Unmap does (the pages written, or the whole shadow);
- * _ON exactly the offset and size the wrapper was given, when they lie in the buffer and the size is
- *     not 0. It takes that the game writes nothing outside them;
+/* What the Unmap of a write map of a mirrored buffer or texture copies back:
+ * _OFF the pages written since the last Unmap of a WRITE_NO_OVERWRITE map, the whole shadow of any other;
+ * _ON (live.exe's default) for a WRITE_NO_OVERWRITE map made at those sites, only what lies in the range the wrapper
+ *     was given, when that lies in the buffer and is not empty: all of a short one, the pages written of a longer one.
+ *     It takes that the game writes nothing outside it. For a WRITE_DISCARD map only the pages written: the rest is
+ *     undefined, as it is for the original (d3d11_bridge_check_unmaps fills it with 0xcc and does not compare it);
  * _CHECK what _OFF does, and the run stops, with the call sites, when the bytes it would have copied outside the
  *     range differ from what the buffer held: the bridge keeps a second copy of every mirror to compare with.
  * Call before the first Map. d3d11_bridge_range_stats: [0] Unmaps with a range compared by _CHECK, [1] of them

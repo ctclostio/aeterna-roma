@@ -3108,9 +3108,21 @@ static int b11_wrapper_site(uint32_t site) { return site != 0u && (site == b11_s
  * does, so the range the game locked is all there is to copy, if the game writes only inside it. Direct3D would
  * take a write outside it; here it would stay in the shadow until a later Unmap that copies more. _CHECK looks
  * for one. The range is taken only at the wrappers' sites, for a buffer with a mirror, when the frame's type is
- * the Map's and the size lies in the buffer and is not 0. No page is listed for such an Unmap, so the record of
- * written pages stays a superset and a later Unmap without a range still copies every page that may differ. */
-static int b11_range_mode = D3D11_BRIDGE_RANGE_ON;
+ * the Map's and the size lies in the buffer and is not 0.
+ *
+ * A range of up to B11_RANGE_WHOLE bytes, or of a buffer without a record of written pages, is copied as it is: no page
+ * is listed, so the record stays a superset. Of a longer one, which the game seldom fills, the pages written are listed,
+ * reset and copied whole, and what lies in the pages the shadow shares with its neighbours is copied. So a later Unmap
+ * without a range still copies every page that may differ. No region of the buffer closes for either.
+ *
+ * After a WRITE_DISCARD map what the game did not write is undefined (the original writes into the driver's memory and
+ * leaves the rest as it finds it), so its Unmap copies no more than that, and from then on the resource holds what the
+ * shadow does only where something was written since. Of a buffer the locked range is copied as it is: in the Pydna
+ * battle the game writes nearly all of it, and listing a page makes the next write to it fault. Of a texture, or without
+ * a range, the pages written are listed: the game writes 1% of the 5.6 MB texture it discards once a frame. */
+#define B11_RANGE_WHOLE (16u << 10)
+static int b11_range_mode = D3D11_BRIDGE_RANGE_OFF;
+static int b11_check; /* checked Unmaps (d3d11_bridge.h) */
 static volatile LONG64 b11_range_n[D3D11_BRIDGE_RANGE_STATS];
 void d3d11_bridge_exact_range(int mode) { b11_range_mode = mode; }
 void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]) {
@@ -3233,6 +3245,7 @@ typedef struct b11_mirror {
     uint32_t nreg, nclosed;
     uint8_t *closed, *idle, *written;
     ID3D11Buffer *check; /* checked Unmaps: the staging buffer the resource is read back through */
+    uint8_t *defined;    /* and, once a WRITE_DISCARD Unmap left bytes undefined, 1 for each byte written since */
 } b11_mirror;
 /* Guest heap the shadows hold, in the sizes asked of galloc (d3d11_bridge_shadows): the mirrors', each for its
  * resource's lifetime, and the other maps', each until its Unmap; now and at most. */
@@ -3573,6 +3586,7 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
         }
         free(m->pages);
         free(m->seen);
+        free(m->defined);
         if (m->check != NULL) {
             ID3D11Buffer_Release(m->check);
         }
@@ -3696,6 +3710,9 @@ static void b11_put(const b11_mirror *m, uint32_t shadow, void *host, size_t fro
         }
         memcpy(m->seen + from, src + from, n);
     }
+    if (m != NULL && m->defined != NULL) {
+        memset(m->defined + from, 1, n);
+    }
     memcpy((uint8_t *)host + from, src + from, n);
 }
 
@@ -3737,6 +3754,40 @@ static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch, size_t *by
     }
     *bytes = (in_lo - lo) + (hi - in_hi) + (size_t)count * B11_PAGE;
     b11_count_copy(2u, *bytes);
+    return 1;
+}
+
+/* An Unmap of a watched mirror whose range [at, at + len) the game locked: b11_copy_written of the pages that hold the
+ * range, and no other. */
+static int b11_copy_range(b11_mirror *m, void *host, size_t at, size_t len, LONG64 *watch, size_t *bytes) {
+    const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), in_lo = (uintptr_t)m->page0, in_hi = in_lo + m->span;
+    const uintptr_t a = lo + at, b = a + len;
+    uintptr_t from = a & ~(uintptr_t)(B11_PAGE - 1u), to = (b + B11_PAGE - 1u) & ~(uintptr_t)(B11_PAGE - 1u);
+    ULONG_PTR count = 0u, i, j;
+    const LONG64 t0 = b11_qpc();
+    from = from < in_lo ? in_lo : from;
+    to = to > in_hi ? in_hi : to;
+    if (from < to && !b11_list(from, to - from, m->pages, &count)) {
+        return 0;
+    }
+    *watch = b11_qpc() - t0;
+    *bytes = (size_t)count * B11_PAGE;
+    if (a < in_lo) {
+        const size_t n = (b < in_lo ? b : in_lo) - a;
+        b11_put(m, m->shadow, host, at, n, NULL);
+        *bytes += n;
+    }
+    if (b > in_hi) {
+        const uintptr_t s = a > in_hi ? a : in_hi;
+        b11_put(m, m->shadow, host, s - lo, b - s, NULL);
+        *bytes += b - s;
+    }
+    for (i = 0u; i < count; i = j) {
+        const uintptr_t p = (uintptr_t)m->pages[i];
+        for (j = i + 1u; j < count && (uintptr_t)m->pages[j] == p + (j - i) * B11_PAGE; ++j) {
+        }
+        b11_put(m, m->shadow, host, p - lo, (j - i) * B11_PAGE, NULL);
+    }
     return 1;
 }
 static b11_mapping *b11_maps;
@@ -3948,7 +3999,7 @@ B11_FN(ID3D11DeviceContext, Map) {
         }
     }
     map->at = map->len = map->site = map->caller = 0u;
-    if (b11_range_mode != D3D11_BRIDGE_RANGE_OFF && a[3] == D3D11_MAP_WRITE_NO_OVERWRITE && mir != NULL &&
+    if (b11_range_mode != D3D11_BRIDGE_RANGE_OFF && mir != NULL &&
         facts.dim == D3D11_RESOURCE_DIMENSION_BUFFER && b11_wrapper_site(b11_frame_site(a[5])) && b11_rd32(a[5] + 0x48u) == a[3]) {
         const uint32_t at = b11_rd32(a[5] + 0x40u), len = b11_rd32(a[5] + 0x44u);
         if (len != 0u && at <= size && len <= size - at) {
@@ -3986,7 +4037,6 @@ B11_FN(ID3D11DeviceContext, Map) {
 /* Checked Unmaps (d3d11_bridge.h): after the host's Unmap, the resource behind a mirror is read back through a
  * staging buffer of its size and compared with the mirror's shadow. */
 #define B11_CHECK_LINES 16
-static int b11_check;
 static volatile LONG64 b11_checked[D3D11_BRIDGE_CHECK_STATS];
 void d3d11_bridge_check_unmaps(int on) { b11_check = on; }
 void d3d11_bridge_check_stats(uint64_t out[D3D11_BRIDGE_CHECK_STATS]) {
@@ -4028,9 +4078,9 @@ static void b11_check_unmap(ID3D11DeviceContext *ctx, ID3D11Resource *res, b11_m
         return;
     }
     got = r.pData;
-    if (memcmp(got, want, m->size) != 0) {
+    if (m->defined != NULL || memcmp(got, want, m->size) != 0) {
         for (i = 0u; i < m->size; ++i) {
-            if (got[i] != want[i] && differ++ == 0u) {
+            if (got[i] != want[i] && (m->defined == NULL || m->defined[i]) && differ++ == 0u) {
                 first = i;
             }
         }
@@ -4088,10 +4138,23 @@ B11_FN(ID3D11DeviceContext, Unmap) {
                 of = map->size;
                 check = &range;
             }
-            if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_ON) {
-                b11_put(map->mirror, map->shadow, map->host, map->at, map->len, NULL);
+            const int discard = map->type == D3D11_MAP_WRITE_DISCARD && map->mirror != NULL;
+            if (discard && b11_check && b11_range_mode == D3D11_BRIDGE_RANGE_ON &&
+                (map->mirror->defined != NULL || (map->mirror->defined = malloc(map->size)) != NULL)) {
+                memset(map->mirror->defined, 0, map->size);
+                memset(map->host, 0xcc, map->size); /* what a draw that reads the undefined part shows */
+            }
+            if (discard && map->len == 0u && b11_range_mode == D3D11_BRIDGE_RANGE_ON && map->mirror->pages != NULL &&
+                b11_copy_range(map->mirror, map->host, 0u, map->size, &watch, &bytes)) {
                 kind = 3u;
-                bytes = map->len;
+                b11_count_copy(kind, bytes);
+            } else if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_ON) {
+                if (map->len <= B11_RANGE_WHOLE || map->written == NULL || map->written->pages == NULL ||
+                    !b11_copy_range(map->mirror, map->host, map->at, map->len, &watch, &bytes)) {
+                    b11_put(map->mirror, map->shadow, map->host, map->at, map->len, NULL);
+                    bytes = map->len;
+                }
+                kind = 3u;
                 b11_count_copy(kind, bytes);
             } else if (map->written == NULL || map->written->pages == NULL ||
                        !b11_copy_written(map->written, map->host, &watch, &bytes, check)) {

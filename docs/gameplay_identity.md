@@ -265,3 +265,7 @@ save after the AI's turns (none is written).
 
 `t2_end_turn` and `t4_next_turn` (build `2b35d78`) agree on observables 3 (to `t2`'s end, 1112 lines) and 4 with
 these rules: the alternation 3 times, the date and the string once each.
+
+`--x64 1` (2026-12-22): the route run lifted and translated agrees on all four: 116 turn checksums, 355 campaign events,
+1,157 lines of the log and the autosave (20 MB). So do two translated runs, before and after the four changes for speed.
+This holds the translated build to the lifted one; no campaign has been compared with the original.

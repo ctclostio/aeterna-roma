@@ -14,9 +14,10 @@
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
  * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
  * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
- * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only the range
- * they locked (1), every page written as elsewhere (0, the default: in the Pydna battle 1 cost the main thread 7% more
- * cycles a frame), or as 0 with writes outside the range stopping the run (check; d3d11_bridge.h).
+ * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only what it
+ * wrote of the range they locked, and a WRITE_DISCARD Unmap only what was written (1, the default), or the first every
+ * page written anywhere and the second everything (0), or as 0 with writes outside the range stopping the run (check;
+ * d3d11_bridge.h).
  * --d3d11-speed N: the mask of what the bridge's Map does for speed, 7 (all, the default): 1 aligned shadows, 2 cached
  * resource facts, 4 streaming-load fills (d3d11_bridge.h).
  *
@@ -140,7 +141,7 @@ static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
-static int g_d3d11_range = 0; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
+static int g_d3d11_range = 1; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h), _ON */
 static unsigned g_d3d11_speed = 7u; /* --d3d11-speed: a mask of D3D11_BRIDGE_SPEED_ (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
@@ -294,6 +295,7 @@ static volatile LONG64 g_other_steps, g_other_transfers;
 static int g_x64;        /* --x64 0|1: the game's code runs translated to x64 (x64_rt.h) */
 static int g_player;     /* --player 0|1: a person plays (scripts/lift/play.py), so the game may move the pointer, use the
                           * clipboard and open web pages; in every other run those are the user's, who is doing something else */
+static int g_view_read = 1; /* --view-read 0|1 (map_view) */
 static int g_import_fast = 1; /* --import-fast 0|1: import calls counted per thread (imp_calls), and CloseHandle takes g_lock only
                                  * for a mapping pseudo-handle */
 static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
@@ -2253,7 +2255,7 @@ SHIM(PeekMessageA) {
 
 static struct {
     int in_use;
-    HANDLE hmap;
+    HANDLE hmap, file; /* file: the runner's own handle of a file mapped for reading (--view-read), or NULL */
     uint64_t size;
     int writable;
 } g_maps[256];
@@ -2295,6 +2297,11 @@ static uint32_t map_create(HANDLE hfile, uint32_t protect, uint32_t max_hi, uint
         if (!g_maps[i].in_use) {
             g_maps[i].in_use = 1;
             g_maps[i].hmap = hmap;
+            g_maps[i].file = NULL;
+            if (g_view_read && hmap != NULL && !writable) { /* its own file position, and it outlives the guest's handle */
+                HANDLE f = ReOpenFile(hfile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0u);
+                g_maps[i].file = f != INVALID_HANDLE_VALUE ? f : NULL;
+            }
             g_maps[i].size = size;
             g_maps[i].writable = writable;
             wr32(FS_BASE + TEB_LAST_ERROR, 0u);
@@ -2309,6 +2316,14 @@ static uint32_t map_create(HANDLE hfile, uint32_t protect, uint32_t max_hi, uint
 }
 SHIM(CreateFileMappingA) { return map_create(H(a[0]), a[2], a[3], a[4], 0, a[5]); }
 SHIM(CreateFileMappingW) { return map_create(H(a[0]), a[2], a[3], a[4], 1, a[5]); }
+/* 1: the view's bytes are in guest memory, read from the file; 0: none that count, the mapping has them. */
+static int view_read(HANDLE file, uint64_t off, uint32_t guest, uint32_t size) {
+    OVERLAPPED at = {0};
+    DWORD got = 0u;
+    at.Offset = (DWORD)off;
+    at.OffsetHigh = (DWORD)(off >> 32);
+    return file != NULL && ReadFile(file, GP(guest), size, &got, &at) && got == size;
+}
 static uint32_t map_view(const uint32_t *a) {
     uint32_t i = (a[0] - 0x00e00000u) >> 2, size, guest;
     uint64_t off = ((uint64_t)a[2] << 32) | a[3], size64 = a[4];
@@ -2342,17 +2357,18 @@ static uint32_t map_view(const uint32_t *a) {
         uint64_t base_off = off & ~0xffffull;
         uint32_t delta = (uint32_t)(off - base_off);
         LARGE_INTEGER t0, t1;
-        void *view;
         QueryPerformanceCounter(&t0);
-        view = MapViewOfFile(g_maps[i].hmap, FILE_MAP_READ, (DWORD)(base_off >> 32), (DWORD)base_off,
-                             (SIZE_T)delta + (SIZE_T)size);
-        if (view == NULL) {
-            LAST_ERROR();
-            vm_free(guest, 0u, MEM_RELEASE);
-            return 0u;
+        if (!view_read(g_maps[i].file, off, guest, size)) {
+            void *view = MapViewOfFile(g_maps[i].hmap, FILE_MAP_READ, (DWORD)(base_off >> 32), (DWORD)base_off,
+                                       (SIZE_T)delta + (SIZE_T)size);
+            if (view == NULL) {
+                LAST_ERROR();
+                vm_free(guest, 0u, MEM_RELEASE);
+                return 0u;
+            }
+            memcpy(GP(guest), (const uint8_t *)view + delta, size);
+            UnmapViewOfFile(view);
         }
-        memcpy(GP(guest), (const uint8_t *)view + delta, size);
-        UnmapViewOfFile(view);
         QueryPerformanceCounter(&t1);
         g_view_copy_ticks += (uint64_t)(t1.QuadPart - t0.QuadPart);
         g_view_copied += size;
@@ -2413,6 +2429,10 @@ SHIM(CloseHandle) {
         uint32_t i = (a[0] - 0x00e00000u) >> 2;
         if (g_maps[i].hmap != NULL) {
             CloseHandle(g_maps[i].hmap);
+        }
+        if (g_maps[i].file != NULL) {
+            CloseHandle(g_maps[i].file);
+            g_maps[i].file = NULL;
         }
         g_maps[i].in_use = 0;
         g_maps[i].hmap = NULL;
@@ -8027,6 +8047,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--x64") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64: 0 (off, the default) or 1 (on)");
             g_x64 = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--view-read") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--view-read: 0 (off) or 1 (on, the default)");
+            g_view_read = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--import-fast") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--import-fast: 0 (off) or 1 (on, the default)");
             g_import_fast = argv[i + 1][0] == '1';
@@ -8074,7 +8097,7 @@ int main(int argc, char **argv) {
             d3d11_bridge_check_unmaps(g_d3d11_check);
         } else if (strcmp(argv[i], "--d3d11-exact-range") == 0) {
             const char *v = argv[i + 1];
-            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0 (the default), 1 or check");
+            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0, 1 (the default) or check");
             g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
         } else if (strcmp(argv[i], "--d3d11-speed") == 0) {
             g_d3d11_speed = (unsigned)atoi(argv[i + 1]);
@@ -8152,6 +8175,8 @@ int main(int argc, char **argv) {
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
             "  --x64 0|1              run the game's code translated to x64 machine code (1) or as lifted functions (0, the\n"
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
+            "  --view-read 0|1        a view of a file mapped for reading is read from the file into guest memory (1, the\n"
+            "                        default), or mapped by the host and copied (0)\n"
             "  --import-fast 0|1      import calls counted per thread and CloseHandle without the runner's lock (1, the\n"
             "                        default), or one shared counter and the lock (0)\n"
             "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
@@ -8170,9 +8195,10 @@ int main(int argc, char **argv) {
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
             "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
             "  --import-times-at A:N  time import calls from the N-th hit of the probe at A (with --probe-trace) to the report\n"
-            "  --d3d11-exact-range V  a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies the range they locked\n"
-            "                         (1), as every other Unmap (0, the default), or as 0 and stops where the game wrote\n"
-            "                         outside the range (check): port/lifted_live/d3d11_bridge.h\n"
+            "  --d3d11-exact-range V  an Unmap copies what was written of the range the game's buffer wrappers locked, and after a\n"
+            "                         WRITE_DISCARD map only what was written (1, the default); every written page and the\n"
+            "                         whole buffer (0); or as 0 and stops where the game wrote outside the range (check):\n"
+            "                         port/lifted_live/d3d11_bridge.h\n"
             "  --d3d11-speed N        what the bridge's Map does for speed, a mask: 1 shadows aligned to 64 bytes, 2\n"
             "                         resource facts kept, 4 shadows filled with streaming loads (7, the default)\n"
             "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
