@@ -2526,7 +2526,19 @@ Two more, later the same day, both on by default and in both modes:
 
 Then two for what the profile of that build showed, 1,037 samples of the main thread in the battle: 20% in
 ReleaseSemaphore, CreateSemaphoreA and CloseHandle, 7.5% in listing the pages written of the 30 MB vertex ring.
-**Neither has run in the game yet; what they save there is owed.**
+Both ran in the game on 2026-12-23 (`526de1f`): 388 ticks the original's in each of 20 runs. The ring's length was
+used by 165,806 of 286,802 Unmaps, `--d3d11-exact-range check` found 0 written outside a range, and
+`--d3d11-check-unmaps 1` found no byte that differs in 41,583 Unmaps. The main thread, behind another window, ticks
+285-385, three runs each in turns:
+
+| `--x64 1` with | main thread, million cycles a frame | whole process |
+|---|---|---|
+| neither (the build before) | 24.6 (24.4-24.7) | 77 |
+| the ring's length (`--fast-sem 0`) | 22.3 (22.1-22.5) | 75 |
+| both | 21.3 (21.2-21.4) | 72 |
+| both, `--sem-spin 5000` / `20000` / `60000` | 21.3 / 21.1 / 21.0 | 77 / 85 / 101 |
+
+So `--sem-spin` stays 0: what the main thread gains is within 1.4%, and the workers burn up to 40% more.
 
 - The vertex ring says itself how much was written. `0x1139a1a0` makes it (vtable `0x118b5698`, the buffer's wrapper at
   +0x10, 30 MiB at +0x14, the offset of the next write at +0x1c), and the 37 places that write to it add count times
