@@ -290,13 +290,13 @@ static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args) {
 }
 
 /* The runner's rule for files the guest writes: it stops the run at one it does not allow. */
-static int write_allowed(const char *what, const char *path_a, const wchar_t *path_w) {
-    (void)path_w;
-    if (_strnicmp(path_a, g_tmp, strlen(g_tmp)) == 0) {
-        return 1;
+static const char *write_path_a(const char *what, const char *path, char out[MAX_PATH]) {
+    (void)out;
+    if (_strnicmp(path, g_tmp, strlen(g_tmp)) == 0) {
+        return path;
     }
-    stop("%s wants to write %s", what, path_a);
-    return 0;
+    stop("%s wants to write %s", what, path);
+    return NULL;
 }
 
 #define D3D11_BRIDGE_LIVE
@@ -328,9 +328,9 @@ static uint32_t call_guest(struct lift_ctx *c, uint32_t entry, uint32_t nargs, c
     MUST(c == &g_cpu); /* the state the D3DCompile call was entered with */
     return guest_code(entry, nargs, args);
 }
-static int may_write(const char *path) {
+static const char *may_write(const char *path) {
     MUST(g_in_bridge);
-    return _strnicmp(path, g_tmp, strlen(g_tmp)) == 0;
+    return _strnicmp(path, g_tmp, strlen(g_tmp)) == 0 ? path : NULL;
 }
 
 #endif

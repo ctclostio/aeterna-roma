@@ -14,7 +14,7 @@
  *
  * In live_main.c. live.exe is built from that one source, so the bridge is
  * included into it; d3d11_bridge.c then supplies the callbacks itself, from
- * the runner's galloc, gfree, stop, import_addr, guest_call and write_allowed:
+ * the runner's galloc, gfree, stop, import_addr, guest_call and write_path_a:
  *
  *     #define D3D11_BRIDGE_LIVE
  *     #include "d3d11_bridge.c"         above g_shims
@@ -104,9 +104,9 @@ typedef struct d3d11_bridge_host {
     /* Optional: makes v the calling guest thread's x87 st(0), where a 32-bit caller takes a FLOAT result from.
      * Only ID3D11DeviceContext::GetResourceMinLOD needs it; without it that call stops the run. */
     void (*return_float)(struct lift_ctx *c, float v);
-    /* Optional: may the guest write this file of the host's? Nonzero allows it. Only
-     * D3DX11SaveTextureToFileA asks; without it that call stops the run. */
-    int (*may_write)(const char *path);
+    /* Optional: where the guest's write of this file of the host's goes: the path to write, or NULL to refuse it.
+     * Only D3DX11SaveTextureToFileA asks; without it that call stops the run. */
+    const char *(*may_write)(const char *path);
 } d3d11_bridge_host_t;
 
 /* Call once, before any other function. The struct is copied. Included into live_main.c the bridge calls

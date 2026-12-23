@@ -2622,45 +2622,122 @@ SHIM(GetExitCodeThread) {
 }
 
 /* ---- shims: files ------------------------------------------------------------------------------
- * Files are the host's. Opening for write, creating and deleting stop the
- * run unless --allow-writes is given, so a fault in the port cannot damage
- * the installed game or its saved settings while it is being brought up. */
+ * Files are the host's. Opening for write, creating and deleting outside
+ * --profile stop the run unless --allow-writes is given, so a fault in the
+ * port cannot damage the installed game or its saved settings while it is
+ * being brought up. With --player 1 they do not stop it (write_target). */
 
 static int g_allow_writes;
 static char g_profile[MAX_PATH]; /* stands for the user's application-data folders; writes below it are allowed */
 static HANDLE g_find[256];
 
-static int write_allowed(const char *what, const char *path_a, const wchar_t *path_w) {
-    char narrow_path[MAX_PATH] = "", full[MAX_PATH] = "";
+/* Whether the guest may write path where it says: below --profile, or anywhere with --allow-writes 1. full is the path
+ * it names. */
+static int write_inside(const char *path_a, const wchar_t *path_w, char full[MAX_PATH]) {
+    char narrow_path[MAX_PATH] = "";
+    full[0] = '\0';
     if (path_a == NULL) {
         WideCharToMultiByte(CP_ACP, 0, path_w, -1, narrow_path, sizeof narrow_path, NULL, NULL);
         path_a = narrow_path;
     }
-    GetFullPathNameA(path_a, sizeof full, full, NULL);
-    if (g_allow_writes || (g_profile[0] != '\0' && _strnicmp(full, g_profile, strlen(g_profile)) == 0)) {
+    GetFullPathNameA(path_a, MAX_PATH, full, NULL);
+    return g_allow_writes || (g_profile[0] != '\0' && _strnicmp(full, g_profile, strlen(g_profile)) == 0);
+}
+
+/* Where the guest's write to path goes. Inside (write_inside): path. Else without --player 1 the run stops. With it the
+ * run goes on: a path below the game's folder, which is where a relative one goes, is the same path below
+ * <profile>\game_folder (in to, its directories made); any other is NULL with ERROR_ACCESS_DENIED. Nothing is written
+ * in the game's folder. A file written this way is not found again at the path the guest named. */
+static const wchar_t *write_target(const char *what, const wchar_t *path, wchar_t to[MAX_PATH]) {
+    char full_a[MAX_PATH];
+    wchar_t full[MAX_PATH], game[MAX_PATH], profile[MAX_PATH], *slash;
+    DWORD n, g;
+    if (write_inside(NULL, path, full_a)) {
+        return path;
+    }
+    if (!g_player) {
+        stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full_a);
+        return NULL;
+    }
+    n = path != NULL ? GetFullPathNameW(path, MAX_PATH, full, NULL) : 0u;
+    g = MultiByteToWideChar(CP_ACP, 0, g_game_dir, -1, profile, MAX_PATH) > 1 ? GetFullPathNameW(profile, MAX_PATH, game, NULL) : 0u;
+    while (g != 0u && g < MAX_PATH && game[g - 1u] == L'\\') {
+        game[--g] = L'\0';
+    }
+    if (n != 0u && n < MAX_PATH && g != 0u && g < MAX_PATH && _wcsnicmp(full, game, g) == 0
+        && (full[g] == L'\\' || full[g] == L'\0')
+        && MultiByteToWideChar(CP_ACP, 0, g_profile, -1, profile, MAX_PATH) > 1
+        && _snwprintf_s(to, MAX_PATH, _TRUNCATE, L"%ls\\game_folder%ls", profile, full + g) > 0) {
+        wchar_t parent[MAX_PATH];
+        wcscpy_s(parent, MAX_PATH, to);
+        if ((slash = wcsrchr(parent, L'\\')) != NULL) {
+            *slash = L'\0';
+            SHCreateDirectoryExW(NULL, parent, NULL);
+        }
+        printf("[write] %s %s goes to %ls\n", what, full_a, to);
+        return to;
+    }
+    printf("[write] %s %s refused: outside the profile\n", what, full_a);
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+    return NULL;
+}
+/* For a caller that can only write the path as it is (lua_bind.c): 0 when the path is not inside. */
+static int write_allowed(const char *what, const char *path_a, const wchar_t *path_w) {
+    char full[MAX_PATH];
+    if (write_inside(path_a, path_w, full)) {
         return 1;
     }
-    stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full);
+    if (!g_player) {
+        stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full);
+    } else {
+        printf("[write] %s %s refused: outside the profile\n", what, full);
+    }
     return 0;
+}
+/* write_target for the bridge's file (d3d11_bridge.c, D3DX11SaveTextureToFileA: the screenshot): the path to write, or
+ * NULL. D3DX makes no directory, so with --player 1 the path's directories are made here. */
+static const char *write_path_a(const char *what, const char *path, char out[MAX_PATH]) {
+    wchar_t wide[MAX_PATH] = L"", to[MAX_PATH], full[MAX_PATH], *slash;
+    const wchar_t *target;
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH);
+    if ((target = write_target(what, wide, to)) == NULL) {
+        return NULL;
+    }
+    if (g_player && GetFullPathNameW(target, MAX_PATH, full, NULL) - 1u < MAX_PATH - 1u && (slash = wcsrchr(full, L'\\')) != NULL) {
+        *slash = L'\0';
+        SHCreateDirectoryExW(NULL, full, NULL);
+    }
+    if (target == wide) {
+        return path;
+    }
+    return WideCharToMultiByte(CP_ACP, 0, target, -1, out, MAX_PATH, NULL, NULL) != 0 ? out : NULL;
 }
 static int is_write(uint32_t access, uint32_t disposition) {
     return (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) != 0u || disposition != OPEN_EXISTING;
 }
 SHIM(CreateFileA) {
     uint32_t r;
-    if (is_write(a[1], a[4]) && !write_allowed("CreateFileA", PTR(a[0]), NULL)) {
-        return 0xffffffffu;
+    wchar_t wide[MAX_PATH] = L"", to[MAX_PATH];
+    const wchar_t *target = wide;
+    if (is_write(a[1], a[4])) {
+        MultiByteToWideChar(CP_ACP, 0, PTR(a[0]), -1, wide, MAX_PATH);
+        if ((target = write_target("CreateFileA", wide, to)) == NULL) {
+            return 0xffffffffu;
+        }
     }
-    r = HANDLE32(CreateFileA(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
+    r = HANDLE32(target != wide ? CreateFileW(target, a[1], a[2], NULL, a[4], a[5], NULL)
+                                : CreateFileA(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
     LAST_ERROR();
     return r;
 }
 SHIM(CreateFileW) {
     uint32_t r;
-    if (is_write(a[1], a[4]) && !write_allowed("CreateFileW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = PTR(a[0]);
+    if (is_write(a[1], a[4]) && (target = write_target("CreateFileW", target, to)) == NULL) {
         return 0xffffffffu;
     }
-    r = HANDLE32(CreateFileW(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
+    r = HANDLE32(CreateFileW(target, a[1], a[2], NULL, a[4], a[5], NULL));
     LAST_ERROR();
     return r;
 }
@@ -2834,50 +2911,59 @@ SHIM(GetFileInformationByHandle) {
 SHIM(SetEndOfFile) { uint32_t r = (uint32_t)SetEndOfFile(H(a[0])); LAST_ERROR(); return r; }
 SHIM(FlushFileBuffers) { uint32_t r = (uint32_t)FlushFileBuffers(H(a[0])); LAST_ERROR(); return r; }
 SHIM(CreateDirectoryW) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target;
     DWORD attrs = GetFileAttributesW(PTR(a[0]));
     if (attrs != INVALID_FILE_ATTRIBUTES) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ALREADY_EXISTS);
         return 0u;
     }
-    if (!write_allowed("CreateDirectoryW", NULL, PTR(a[0]))) {
+    if ((target = write_target("CreateDirectoryW", PTR(a[0]), to)) == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)CreateDirectoryW(PTR(a[0]), NULL);
+        uint32_t r = (uint32_t)CreateDirectoryW(target, NULL);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(DeleteFileW) {
-    if (!write_allowed("DeleteFileW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = write_target("DeleteFileW", PTR(a[0]), to);
+    if (target == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)DeleteFileW(PTR(a[0]));
+        uint32_t r = (uint32_t)DeleteFileW(target);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(MoveFileExW) {
-    if (!write_allowed("MoveFileExW(src)", NULL, PTR(a[0])) || !write_allowed("MoveFileExW(dst)", NULL, PTR(a[1]))) {
+    wchar_t to_src[MAX_PATH], to_dst[MAX_PATH];
+    const wchar_t *src = write_target("MoveFileExW(src)", PTR(a[0]), to_src);
+    const wchar_t *dst = src != NULL && a[1] != 0u ? write_target("MoveFileExW(dst)", PTR(a[1]), to_dst) : NULL;
+    if (src == NULL || (a[1] != 0u && dst == NULL)) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)MoveFileExW(PTR(a[0]), PTR(a[1]), a[2]);
+        uint32_t r = (uint32_t)MoveFileExW(src, dst, a[2]);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(SetFileAttributesW) {
-    if (!write_allowed("SetFileAttributesW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = write_target("SetFileAttributesW", PTR(a[0]), to);
+    if (target == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)SetFileAttributesW(PTR(a[0]), a[1]);
+        uint32_t r = (uint32_t)SetFileAttributesW(target, a[1]);
         LAST_ERROR();
         return r;
     }
@@ -2902,12 +2988,14 @@ SHIM(GetTempPathW) {
     }
 }
 SHIM(GetTempFileNameW) {
-    if (a[2] == 0u && !write_allowed("GetTempFileNameW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *dir = PTR(a[0]);
+    if (a[2] == 0u && (dir = write_target("GetTempFileNameW", dir, to)) == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = GetTempFileNameW(PTR(a[0]), PTR(a[1]), a[2], PTR(a[3]));
+        uint32_t r = GetTempFileNameW(dir, PTR(a[1]), a[2], PTR(a[3]));
         LAST_ERROR();
         return r;
     }
@@ -3358,8 +3446,11 @@ SHIM(SHCreateDirectoryExW) {
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
         return (uint32_t)ERROR_ALREADY_EXISTS; /* what the call answers for an existing directory; nothing is written */
     }
-    return write_allowed("SHCreateDirectoryExW", NULL, PTR(a[1])) ? (uint32_t)SHCreateDirectoryExW(NULL, PTR(a[1]), NULL)
-                                                                   : (uint32_t)ERROR_ACCESS_DENIED;
+    {
+        wchar_t to[MAX_PATH];
+        const wchar_t *target = write_target("SHCreateDirectoryExW", PTR(a[1]), to);
+        return target != NULL ? (uint32_t)SHCreateDirectoryExW(NULL, target, NULL) : (uint32_t)ERROR_ACCESS_DENIED;
+    }
 }
 SHIM(PathAppendW) { return (uint32_t)PathAppendW(PTR(a[0]), PTR(a[1])); }
 

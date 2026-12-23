@@ -22,7 +22,7 @@
  *     slots as {"com", "<interface>#<slot>", ...}.
  *   - It uses the runner through a short list of names it states at the top
  *     (the bridge: stop, galloc, gfree, import_addr, guest_call,
- *     write_allowed), never the runner's other statics. The same list is what
+ *     write_path_a), never the runner's other statics. The same list is what
  *     its test supplies.
  *   - It has a test of its own that includes it the way the runner does, with
  *     stand-ins for those names (test_d3d11_bridge.c and test_audio_bridge.c,

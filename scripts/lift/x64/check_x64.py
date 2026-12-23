@@ -649,7 +649,7 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
-            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
+            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash", "player") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
     for name in ("l1", "l2", "x1", "x2"):
         runs[f"{'x64' if name[0] == 'x' else 'lifted'}, record {name[1]}"] = (str(int(name[0] == "x")), "record", ["--record", str(folder / name)])
@@ -671,7 +671,7 @@ def live(build: bool) -> int:
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
-        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
+        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "player": "lifted, player", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
                 bad += 1

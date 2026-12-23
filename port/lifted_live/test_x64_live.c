@@ -195,6 +195,26 @@ static void crash(void) {
            g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
 }
 
+/* With --player 1 a write outside the profile does not end the run (live_main.c write_target): a relative one, made in
+ * the game's folder, goes below <profile>\game_folder, and another is refused. */
+static void player_writes(void) {
+    uint32_t file = galloc(4u, 1), mode = text("wb"), r;
+    char path[2 * MAX_PATH];
+    int inside, outside;
+    g_player = 1;
+    r = call(F_FOPEN_S, 3u, file, text("play_test\\relative.txt"), mode);
+    if (rd32(file) != 0u) call(F_FCLOSE, 1u, rd32(file));
+    snprintf(path, sizeof path, "%s\\game_folder\\play_test\\relative.txt", g_profile);
+    inside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    snprintf(path, sizeof path, "%s\\play_test", g_game_dir);
+    outside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    printf("[t] player: a relative write: fopen_s %u, the file in the profile %d, in the game folder %d\n", r, inside, outside);
+    snprintf(path, sizeof path, "%s\\..\\outside.txt", g_profile);
+    r = call(F_FOPEN_S, 3u, file, text(path), mode);
+    printf("[t] player: a write elsewhere: fopen_s %u, the file %d, stopping %ld\n", r,
+           GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES, g_stopping);
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -292,6 +312,11 @@ static int test_body(void) {
     }
     if (what != NULL && strcmp(what, "busy") == 0) {
         busy();
+        return 0;
+    }
+    if (what != NULL && strcmp(what, "player") == 0) {
+        player_writes();
+        fflush(stdout);
         return 0;
     }
     if (what != NULL && strcmp(what, "crash") == 0) {
