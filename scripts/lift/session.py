@@ -72,6 +72,7 @@ hit traced. Rome's first turn is ended (End Turn, then the tick of the end-turn 
 SavingGame writes the autosave; every faction's turn runs (FactionTurnEnd 0x107b34ba, the turn advance's sync-logger
 call 0x10774150 once per faction turn: b17af8d); the game's line rom_politics_rome_julia after Carthage's is Rome's
 second turn, and a mouse move 150 frames later ends the run (--stop-on-line), as lane m-campaign's t4_next_turn did.
+x64_endturn_3 (--x64 1): whole in 94 s, "***ROUND TIME for AI was 7.2".
 live.exe --probe-trace writes every probe hit with the guest registers to probe_trace.tsv in the run's folder, for
 scripts/lift/campaign_identity.py, which compares two such runs on the engine's own observables.
 
@@ -343,13 +344,13 @@ ROUTES: dict[str, Route] = {
               "second turn begun; every probe hit traced (live.exe --probe-trace) for scripts/lift/campaign_identity.py",
         mode="campaign", mode_arg="main_rome", force_exit=False, ticks=None,
         steps=(
-            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
-                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
-                 "rom_politics_rome_council (commit b17af8d: t1_end_turn frame 537)"),
-            Step("end turn", (f"250:click:3723,2123{CLIENT}",),
+            Step("objective dialog", ("on:rom_politics_rome_council", "wait:45", f"0:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog (commit b17af8d: t1_end_turn frame 537), which comes up "
+                 "after the opening camera pan, 30 to 40 s after the game's line rom_politics_rome_council (x64_camp_time)"),
+            Step("end turn", (f"50:click:3723,2123{CLIENT}",),
                  "End Turn at the bottom right (b17af8d: t1_end_turn frame 587); the end-turn warning dialog comes up "
                  "(probe 111b2a4a; t1_end_turn frame 625)"),
-            Step("warning's tick", (f"300:click:1883,1038{CLIENT}",),
+            Step("warning's tick", (f"150:click:1883,1038{CLIENT}",),
                  "the warning dialog's tick, measured on t1_end_turn's frame 625 (b17af8d: t2_end_turn); the turn "
                  "ends: the autosave (SavingGame), then the factions' turns (t2_end_turn, t4_next_turn)"),
             Step("carthage", ("on:rom_politics_carthage_council",),

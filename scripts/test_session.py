@@ -188,8 +188,8 @@ class RouteTests(unittest.TestCase):
     def test_campaign_end_turn(self) -> None:
         route = session.ROUTES["campaign_end_turn"]
         events = session.events_of(route).split(";")
-        self.assertEqual(events, ["on:rom_politics_rome_council", f"200:click:1920,1298{session.CLIENT}",
-                                  f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}",
+        self.assertEqual(events, ["on:rom_politics_rome_council", "wait:45", f"0:click:1920,1298{session.CLIENT}",
+                                  f"50:click:3723,2123{session.CLIENT}", f"150:click:1883,1038{session.CLIENT}",
                                   "on:rom_politics_carthage_council", "on:rom_politics_rome_julia",
                                   f"150:move:100,100{session.CLIENT}"])
         args = session.command("s", route)

@@ -70,7 +70,10 @@
     "      on:TEXT           the events after it wait until a line the game logs (OutputDebugString) contains\n" \
     "                        TEXT; their F then counts from the frame that line came in (each on: waits for the\n" \
     "                        one before it)\n" \
-    "    F is a number of presented frames (the event is due once F frames have been presented). X,Y are pixels\n" \
+    "      wait:S            the events after it wait until S seconds after the on: or wait: before it (or the\n" \
+    "                        start) came; their F then counts from there\n" \
+    "    F is a number of presented frames (the event is due once F frames have been presented), of which at most\n" \
+    "    30 a second count: F frames are at least F/30 seconds, however fast the frames come. X,Y are pixels\n" \
     "    of the game window's client area as live.exe sees it, 0,0 its top-left corner (the window's position on\n" \
     "    the screen is added when the message is made). X,Y@WxH gives them in a client area of W by H pixels,\n" \
     "    scaled to the real one then: Windows scales a live.exe that is not DPI aware, so a 3840x2160 window at\n" \
@@ -108,6 +111,8 @@ typedef struct inp_state {
     uint32_t ntrig;
     volatile LONG fired;                /* on: entries whose line has come */
     uint64_t start[INP_TRIGGERS + 1u];  /* the frame each group started at */
+    uint64_t start_ms[INP_TRIGGERS + 1u]; /* and the time (GetTickCount64) */
+    uint32_t wait_ms[INP_TRIGGERS];     /* a wait: entry's time; 0 for an on: entry */
     int x, y;                           /* where the script put the mouse */
     uint8_t buttons;                    /* bit 0 left, 1 right, 2 middle */
     uint8_t keys[256];                  /* by DIK code: 0x80 held */
@@ -233,6 +238,18 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
             group = s->ntrig;
             continue;
         }
+        if (strncmp(tok, "wait:", 5u) == 0) {
+            unsigned long secs = strtoul(tok + 5, &end, 10);
+            if (tok[5] < '0' || tok[5] > '9' || *end != '\0' || secs == 0u || secs > 86400u) {
+                err = "wait: needs seconds, 1 to 86400";
+                break;
+            }
+            if (s->ntrig >= INP_TRIGGERS) { err = "more than 32 on: entries"; break; }
+            snprintf(s->trigger[s->ntrig], INP_TEXT, "%s", tok);
+            s->wait_ms[s->ntrig++] = (uint32_t)secs * 1000u;
+            group = s->ntrig;
+            continue;
+        }
         if (*tok < '0' || *tok > '9') { err = "an event starts with its frame"; break; }
         frame = strtoull(tok, &end, 10);
         if (*end != ':') { err = "an event starts with its frame"; break; }
@@ -297,14 +314,29 @@ static void inp_mods(const inp_state *s, const inp_event *e, int *shift, int *ct
     *alt = ((k[DIK_LMENU] | k[DIK_RMENU]) & 0x80u) != 0u;
 }
 
-/* A line of the game's log came at frame cur: when it holds the next on: text, the events after that on: count from
- * cur. 1 if it did. */
-static int inp_log(inp_state *s, const char *text, uint64_t cur) {
-    uint32_t k = (uint32_t)s->fired;
-    if (k >= s->ntrig || strstr(text, s->trigger[k]) == NULL) return 0;
+static int inp_fire(inp_state *s, uint32_t k, uint64_t cur, uint64_t ms) {
     s->start[k + 1u] = cur;
+    s->start_ms[k + 1u] = ms;
     s->fired = (LONG)(k + 1u);
     return 1;
+}
+
+/* A line of the game's log came at frame cur and time ms: when it holds the next on: text, the events after that on:
+ * count from cur. 1 if it did. */
+static int inp_log(inp_state *s, const char *text, uint64_t cur, uint64_t ms) {
+    uint32_t k = (uint32_t)s->fired;
+    if (k >= s->ntrig || s->wait_ms[k] != 0u || strstr(text, s->trigger[k]) == NULL) return 0;
+    return inp_fire(s, k, cur, ms);
+}
+
+/* It is frame cur and time ms: 1 if the next entry is a wait: whose time has come, now the one the events after it
+ * count from. */
+static int inp_wait(inp_state *s, uint64_t cur, uint64_t ms) {
+    uint32_t k = (uint32_t)s->fired;
+    if (k >= s->ntrig || s->wait_ms[k] == 0u) return 0;
+    if (k == 0u && s->start_ms[0] == 0u) s->start_ms[0] = ms; /* from the first look */
+    if (ms - s->start_ms[k] < s->wait_ms[k]) return 0;
+    return inp_fire(s, k, cur, ms);
 }
 
 /* live.exe --stop-after SPEC[+SECONDS] (live_main.c): the run ends SECONDS (default 0, at most 86400) after the first

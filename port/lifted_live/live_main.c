@@ -152,6 +152,26 @@ static volatile LONG g_d3d_fail_logged = 0;
 static HWND g_main_hwnd = NULL;
 #include "live_input.c"
 static inp_state g_inp; /* --input; read and changed under g_win_lock */
+/* The frame --input's events and --screenshots' onK+F count: presented frames, but at most SCRIPT_FPS of them a
+ * second. The game's dialogs and screens come up in seconds; a script written at 30 frames a second or fewer must
+ * not click before them when the frames come faster (a loading screen presents thousands a second). Lines that name a
+ * frame print g_present_count. */
+#define SCRIPT_FPS 30
+static volatile LONG64 g_script_frame = 0;
+static void script_frame_presented(void) { /* the thread that presents */
+    static LONGLONG next, period;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (period == 0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        period = f.QuadPart / SCRIPT_FPS;
+        next = now.QuadPart;
+    }
+    if (now.QuadPart < next) return;
+    next = now.QuadPart - next > period ? now.QuadPart + period : next + period;
+    _InterlockedIncrement64(&g_script_frame);
+}
 /* --stop-after (live_input.c, inp_parse_stop_after): armed once, by the first hit of its probe or the first game log
  * line holding its text; a host thread then ends the run its seconds later, as --max-seconds does. */
 static inp_stop_after g_stop_after;
@@ -782,7 +802,7 @@ static void input_log(const char *text) {
         uint64_t cur = (uint64_t)g_present_count;
         int fired;
         EnterCriticalSection(&g_win_lock);
-        fired = inp_log(&g_inp, text, cur);
+        fired = inp_log(&g_inp, text, (uint64_t)g_script_frame, GetTickCount64());
         LeaveCriticalSection(&g_win_lock);
         if (fired) {
             printf("[input] on:%s came at frame %llu\n", g_inp.trigger[g_inp.fired - 1], (unsigned long long)cur);
@@ -2047,7 +2067,10 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
     ClientToScreen(g_main_hwnd, &origin);
     GetClientRect(g_main_hwnd, &client);
     EnterCriticalSection(&g_win_lock);
-    found = inp_next(&g_inp, cur, wmin, wmax, (flags & PM_REMOVE) != 0u, origin,
+    if (inp_wait(&g_inp, (uint64_t)g_script_frame, GetTickCount64())) {
+        printf("[input] %s was over at frame %llu\n", g_inp.trigger[g_inp.fired - 1], (unsigned long long)cur);
+    }
+    found = inp_next(&g_inp, (uint64_t)g_script_frame, wmin, wmax, (flags & PM_REMOVE) != 0u, origin,
                      (SIZE){client.right - client.left, client.bottom - client.top}, out);
     LeaveCriticalSection(&g_win_lock);
     if (found) {
@@ -5644,7 +5667,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         for (uint32_t si = 0u; si < g_shot_n; ++si) {
             const uint32_t k = g_shots[si].group;
             if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
-                                       : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
+                                       : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= (uint64_t)g_script_frame + 1ull)) {
                 g_shots[si].taken = 1;
                 capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
             }
@@ -5716,6 +5739,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
     }
     if (im->is_present) {
         LONGLONG n = _InterlockedIncrement64(&g_present_count);
+        script_frame_presented();
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         if ((uint64_t)n <= FRAME_STAMPS) {
