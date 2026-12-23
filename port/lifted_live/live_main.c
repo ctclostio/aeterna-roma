@@ -50,6 +50,7 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <olectl.h>
 #include <psapi.h>
 #include <gameux.h>
 #include <rpc.h>
