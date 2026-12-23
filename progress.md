@@ -1306,8 +1306,8 @@ evidence: `port/lifted_live/milestones.json`.
     176.193 s; 540 frames; the display mode the same before and after.
   - Not measured yet: `verify_native.py measure` of the 18 stand-ins follows
     the push (`measured.json`).
-- [ ] Twenty-three stand-ins on `lane/t-integ` (2026-12-21), not landed: the
-  runs that start the game are owed (last point). From `origin/main`
+- [x] Twenty-three stand-ins from `lane/t-integ` (2026-12-21), landed
+  2026-12-23 (last point). From `origin/main`
   `97a0a60`:
   - Merged on 2026-12-15 and 16 (`c6b48f9`, `0eb9d57`, `4c9cb4d`,
     `6048ac9`): index 18 `0x112c1130` (`vfs_name_find.h`, u-w2a), 19
@@ -1368,9 +1368,16 @@ evidence: `port/lifted_live/milestones.json`.
     `m_vfs.load_mods` 1.32 to 1.38 s with it on and 22.6 to 23.5 s with it
     off, against main's 8.86 s, so it stays; the first frame at 130 to 134 s
     against 151 to 155 s. Behind another window, all six.
-  - Owed: the Pydna ticks against the original's run `20261201_212129` and a
-    watched run to the menu for the new build, and `gate.py --record`, which
-    this lane has not passed.
+  - Landed 2026-12-23 with the vertex ring's length and the semaphores in the
+    process merged (`2110ed5`): br_windowed, 388 of 388 ticks the original's
+    of run `20261201_212129` (`d79188e`); a watched run to the menu in the
+    original's conditions, first frame at 81 s (lifted); `gate.py --record` at
+    `d79188e` passed every step (run log `20261223-094105-d79188ec42`), 8 of 9
+    rungs compared, first Present reached and not compared.
+  - The two speed changes took the main thread of `--x64 1` from 24.6 to 21.3
+    million cycles a frame in the Pydna battle (three runs each, behind another
+    window), the 388 ticks the original's in each of 20 runs
+    (`docs/lifted_tier.md`, "In the game").
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
