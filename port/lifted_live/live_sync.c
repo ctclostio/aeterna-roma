@@ -380,9 +380,9 @@ SHIM(ReleaseMutex) { uint32_t r = (uint32_t)ReleaseMutex(H(a[0])); if (r == 0u) 
  * state: 1 while the handle is open, and 2 for each thread that sleeps or is about to. A place is used again only when
  * both are gone, so no post meant for one semaphore's sleeper can wake one of the next in the same place.
  *
- * Only this file and CloseHandle know these handles. The image's two WaitForMultipleObjects(Ex) users (0x10f36900,
- * 0x1167c9e0) wait on events, and its one DuplicateHandle is the CRT's, for files: with a semaphore of this kind they
- * stop the run. With a name, with counts Windows refuses, or with every place taken, the semaphore is Windows'. */
+ * Only this file and CloseHandle know these handles. The image's two WaitForMultipleObjects(Ex) users wait on the
+ * standard input and libcurl's socket event (0x10f36900) and on events 0x1167cb10 makes (0x1167c9e0), and its one
+ * DuplicateHandle is the CRT's, for files: with a semaphore of this kind they stop the run. With a name, with counts Windows refuses, or with every place taken, the semaphore is Windows'. */
 #define PSEM_LO 0x00c00000u /* below live_main.c's other handles of its own; a host handle there would be the three-millionth */
 #define PSEM_N 0x10000u
 #define PSEM_OPEN 1L

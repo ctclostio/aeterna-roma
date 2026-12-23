@@ -2541,7 +2541,8 @@ ReleaseSemaphore, CreateSemaphoreA and CloseHandle, 7.5% in listing the pages wr
   one for every worker thread whether it sleeps or not (`0x11386330`). Now only a release that finds a thread asleep,
   and the sleep itself, call Windows. `--sem-spin N` lets an INFINITE wait look for a count for N time-stamp ticks before it
   sleeps (0, the default). `WaitForMultipleObjects` and `DuplicateHandle` of such a semaphore stop the run; the image
-  waits on several events only (`0x10f36900`, `0x1167c9e0`) and duplicates only the CRT's files. `check_sync.py` runs
+  waits on several objects in two places, for the standard input with libcurl's socket event (`0x10f36900`) and for events
+  (`0x1167c9e0`), and duplicates only the CRT's files. `check_sync.py` runs
   them beside Windows' own, the loop pattern and a close under a sleeper among the cases: 1,110 values the same, 11
   deliberate errors all caught.
 
