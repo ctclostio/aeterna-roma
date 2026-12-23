@@ -4961,10 +4961,10 @@ static uint32_t b11_x_D3DX11SaveTextureToFileA(struct lift_ctx *c, const uint32_
         b11_host.stop("D3DX11SaveTextureToFileA(\"%s\") writes a file: it needs d3d11_bridge_host_t.may_write", (const char *)B11_P(3));
         return (uint32_t)E_NOTIMPL;
     }
-    if (!b11_host.may_write(B11_P(3))) {
-        return (uint32_t)E_ACCESSDENIED;
+    {
+        const char *path = b11_host.may_write(B11_P(3));
+        return path != NULL ? (uint32_t)fn(context, texture, a[2], path) : (uint32_t)E_ACCESSDENIED;
     }
-    return (uint32_t)fn(context, texture, a[2], B11_P(3));
 }
 
 static uint32_t b11_x_D3DX11CompileFromFileW(struct lift_ctx *c, const uint32_t *a) {
@@ -5020,7 +5020,7 @@ const uint32_t d3d11_bridge_export_count = sizeof d3d11_bridge_exports / sizeof 
  *
  *     #define D3D11_BRIDGE_LIVE
  *     #include "d3d11_bridge.c"         above g_shims; uses stop, galloc, gfree, import_addr, guest_call,
- *                                       write_allowed
+ *                                       write_path_a
  *
  *     static const shim g_shims[] = {
  *         ...
@@ -5066,8 +5066,11 @@ static void b11_live_return_float(struct lift_ctx *c, float v) {
     ((void (*)(const float *))(uintptr_t)b11_live_fld)(&v);
 }
 
-/* The runner's rule for files the guest writes; it stops the run itself when the answer is no. */
-static int b11_live_may_write(const char *path) { return write_allowed("D3DX11SaveTextureToFileA", path, NULL); }
+/* The runner's rule for files the guest writes (live_main.c write_target). */
+static const char *b11_live_may_write(const char *path) {
+    static __declspec(thread) char to[MAX_PATH];
+    return write_path_a("D3DX11SaveTextureToFileA", path, to);
+}
 
 static BOOL CALLBACK b11_live_once(PINIT_ONCE once, PVOID param, PVOID *context) {
     static const d3d11_bridge_host_t host = {galloc, gfree,           b11_live_register,     stop,

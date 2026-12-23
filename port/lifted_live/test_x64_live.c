@@ -195,6 +195,105 @@ static void crash(void) {
            g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
 }
 
+/* The shims of the suspicious-pack window's pictures (0x11302d70) on a 2 by 1 bitmap, and InitOnceExecuteOnce, whose
+ * function here is an import of this test, run twice for one dword. */
+static uint32_t g_once_calls;
+SHIM(once_function) {
+    (void)c, (void)a;
+    ++g_once_calls;
+    return 1u;
+}
+static void shims(void) {
+    static const uint8_t bmp[] = {'B', 'M', 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+                                  0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0};
+    static const shim once_shim = {NULL, "once_function", 3u, sh_once_function, SH_FREE};
+    const uint32_t function = import_addr("test", "once_function", 0u), block = gdup(bmp, sizeof bmp), out = galloc(4u, 1),
+                   iid = gdup(&g_ifaces[5].iid, sizeof(GUID)), info = galloc(24u, 1), once = galloc(4u, 1);
+    uint32_t a[5], stream, picture, hr, size, first, second;
+    g_imp[(function - IMPORT_BASE) / IMPORT_STEP].sh = &once_shim;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    a[0] = block, a[1] = 1u, a[2] = out;
+    hr = sh_CreateStreamOnHGlobal(g_c, a);
+    stream = rd32(out);
+    a[0] = stream, a[1] = 0u, a[2] = 0u, a[3] = iid, a[4] = out;
+    printf("[t] stream %08x, picture %08x", hr, sh_OleLoadPicture(g_c, a));
+    picture = rd32(out);
+    a[0] = picture, a[1] = out;
+    printf(", handle %08x", sh_IPicture_get_Handle(g_c, a));
+    a[0] = rd32(out), a[1] = 24u, a[2] = info;
+    size = sh_GetObjectW(g_c, a);
+    printf(", bitmap %u: %u by %u, pixels %08x", size, rd32(info + 4u), rd32(info + 8u), rd32(info + 20u));
+    a[0] = stream;
+    printf(", stream released %u\n", sh_com_Release(g_c, a));
+    a[0] = once, a[1] = function, a[2] = 0u, a[3] = 0u;
+    first = sh_InitOnceExecuteOnce(g_c, a);
+    second = sh_InitOnceExecuteOnce(g_c, a);
+    printf("[t] InitOnceExecuteOnce %u %u, its function ran %u times\n", first, second, g_once_calls);
+}
+
+/* The host crashes of live_main.c: a fault on a thread that runs no guest code, and a stack overflow in a shim. Each
+ * ends the process; check_x64.py reads the report it leaves. */
+static DWORD WINAPI fault_thread(LPVOID unused) {
+    (void)unused;
+    *(volatile uint32_t *)(uintptr_t)16u = 1u;
+    return 0u;
+}
+/* Faults while the first fault's files are being written: it must not end the process before they are. */
+static DWORD WINAPI second_fault_thread(LPVOID unused) {
+    (void)unused;
+    while (g_crashed == 0) {
+        YieldProcessor();
+    }
+    *(volatile uint32_t *)(uintptr_t)32u = 1u;
+    return 0u;
+}
+static uint32_t deeper(volatile uint32_t *below) {
+    volatile uint32_t frame[1024];
+    frame[0] = *below + 1u;
+    return frame[0] < 0xffffffffu ? deeper(frame) + frame[1] : 0u;
+}
+SHIM(overflow) {
+    volatile uint32_t zero = 0u;
+    (void)c, (void)a;
+    return deeper(&zero);
+}
+static void host_crash(int overflow) {
+    static const shim overflow_shim = {NULL, "overflow", 0u, sh_overflow, SH_FREE};
+    uint32_t k = 0u;
+    fflush(stdout);
+    if (overflow) {
+        while (k < g_nimp && strcmp(g_imp[k].name, "GetLastError") != 0) ++k;
+        g_imp[k].sh = &overflow_shim;
+        call(F_ERRNO, 0u);
+    } else {
+        HANDLE t;
+        CloseHandle(CreateThread(NULL, 0u, second_fault_thread, NULL, 0u, NULL));
+        t = CreateThread(NULL, 0u, fault_thread, NULL, 0u, NULL);
+        WaitForSingleObject(t, 20000u);
+    }
+    printf("[t] the process went on after a host crash\n");
+}
+
+/* With --player 1 a write outside the profile does not end the run (live_main.c write_target): a relative one, made in
+ * the game's folder, goes below <profile>\game_folder, and another is refused. */
+static void player_writes(void) {
+    uint32_t file = galloc(4u, 1), mode = text("wb"), r;
+    char path[2 * MAX_PATH];
+    int inside, outside;
+    g_player = 1;
+    r = call(F_FOPEN_S, 3u, file, text("play_test\\relative.txt"), mode);
+    if (rd32(file) != 0u) call(F_FCLOSE, 1u, rd32(file));
+    snprintf(path, sizeof path, "%s\\game_folder\\play_test\\relative.txt", g_profile);
+    inside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    snprintf(path, sizeof path, "%s\\play_test", g_game_dir);
+    outside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    printf("[t] player: a relative write: fopen_s %u, the file in the profile %d, in the game folder %d\n", r, inside, outside);
+    snprintf(path, sizeof path, "%s\\..\\outside.txt", g_profile);
+    r = call(F_FOPEN_S, 3u, file, text(path), mode);
+    printf("[t] player: a write elsewhere: fopen_s %u, the file %d, stopping %ld\n", r,
+           GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES, g_stopping);
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -489,6 +588,18 @@ static int test_body(void) {
     }
     if (what != NULL && strcmp(what, "busy") == 0) {
         busy();
+        return 0;
+    }
+    if (what != NULL && (strcmp(what, "hostfault") == 0 || strcmp(what, "overflow") == 0)) {
+        files(); /* some imports for the report to name */
+        host_crash(what[0] == 'o');
+        fflush(stdout);
+        return 1;
+    }
+    if (what != NULL && strcmp(what, "player") == 0) {
+        player_writes();
+        shims();
+        fflush(stdout);
         return 0;
     }
     if (what != NULL && strcmp(what, "crash") == 0) {
