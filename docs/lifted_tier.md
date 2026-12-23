@@ -2577,19 +2577,28 @@ The pool's constructor makes it with `InitializeCriticalSection` (`0x113565f6`),
 The suspicion is that the sleeps and wakes are part of the main thread's longer wait at the joins of the game's
 parallel loops. Now `--cs-spin 1` (the default) spins for the section's own count, `0` never (the behaviour before), `N > 1`
 at most N, and N where the count is 0. A spinner is not registered in `LockCount`; it takes a free section, or a
-wake-up nobody has taken yet, as a running thread may on Windows. Windows' dynamic adjustment of the count is not
+wake-up nobody has taken yet, as a running thread may on Windows. Taking the wake-up makes it the owner, and it counts
+itself afterwards, so the other spinners spin on; registering first turned all of them into sleepers as soon as the one
+ahead of them had the wake-up. Windows' dynamic adjustment of the count is not
 copied. The run's report has the entries that found a section taken, how many got it after a spin and how many slept,
 the five most contended sections, and the main thread's sleeps in semaphore waits and in critical sections.
 `--sem-spin-main N` is `--sem-spin` for the main thread alone (0, the default: off).
 
 `check_sync.py` runs the critical section and condition variable scenarios with `--cs-spin` 1, 0 and 200000 against
 Windows, a new one with 16 threads on three sections, and checks of the shims alone (spinner unregistered, the cap, the
-stop, a wake-up taken by a spinner, the main thread's look and sleep counts): 1,562 values the same, 21 of 21 deliberate
-errors caught. In replays behind other windows the ticks did not differ from the original's (`--cs-spin` 1 and 0 twice
-each, `--sem-spin-main 20000` once; `compare` calls the comparison void because the recorded run's preferences and
-command line differ). With the spin 2.9% to 3.2% of the contended entries slept, without it 40%; the main thread slept
-30 to 78 ms in critical sections against 175 to 210 ms, and 1.3 to 3.2 s in semaphore waits in all of them. Those runs
-made different numbers of frames, so the totals are not a comparison of speed. **Its effect on frames in front is owed.**
+stop, a wake-up taken by a spinner at once, four spinners behind one sleeper, a long sleep counted once in its own
+section's row, the main thread's look and sleep counts): 1,562 values the same, 30 of 30 deliberate errors caught.
+
+In replays behind other windows or in front of them the ticks did not differ from the original's (`--cs-spin 1` twice,
+`0` once, `--sem-spin-main 20000` once; `compare` calls the comparison void because the recorded run's preferences and
+command line differ). The runs fall in two regimes, about 5 ms a frame in two of them and held at 33 ms in the other
+two, so counts and milliseconds compare only within one. The 5 ms pair is `--cs-spin` 1 against 0, one run each:
+11,129 of 1,382,661 contended entries slept against 810,134 of 1,712,619, and the main thread slept 1.1 ms in critical
+sections against 270 ms, but 1.38 s against 1.33 s in semaphore waits, and the run made 2,466 frames against 2,453
+(median 5.22 ms in both). The section with the pool's count (`SpinCount` 020007d0, the most contended in every run)
+slept on 1.0% of its entries with the spin and 48% without. That is one pair on a shared machine, not a speed
+measurement, but it gives no sign that the sleeps on sections were what the joins waited for. `--cs-spin 0` is not
+quite the build before: the counters and the look at the owner stay. **Its effect on frames in front is owed.**
 
 ### One function as native C (`--x64-native`, on by default)
 

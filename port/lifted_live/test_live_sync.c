@@ -2539,27 +2539,70 @@ static int spin_case(const char *what, int cap, uint32_t count, int spins) {
     printf("%s --cs-spin %d, SpinCount %u: %s\n", bad ? "FAILED  " : "same    ", cap, count, what);
     return bad;
 }
-/* A section free but for a registered waiter whose wake-up nobody has taken yet: an entering thread registers and takes
- * it, without sleeping, and leaves one for that waiter. */
+/* A section free but for a registered waiter whose wake-up nobody has taken yet: an entering thread takes it and counts
+ * itself, without spinning on and without sleeping, and leaves one for that waiter. */
 static int spin_token_case(void) {
     spin_x x = {0};
     HANDLE t;
     const LONG64 p0 = g_cs_spun, s0 = g_cs_slept;
     int bad;
+    uint32_t i;
+    double full = now_ms(), took;
+    for (i = 0u; i < SPIN_LONG && g_stopping == 0; ++i) { /* the whole spin's pauses, timed */
+        _mm_pause();
+    }
+    full = now_ms() - full;
     x.cs = galloc(24u);
-    sh_InitializeCriticalSection(NULL, A(x.cs));
+    sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, SPIN_LONG));
     *CS_COUNT(x.cs) = 0; /* one registered waiter, not yet back */
     *CS_WAKES(x.cs) = 1;
+    took = now_ms();
     t = spawn(spin_enter_thread, &x);
     reach(&x.back, 1, 2000u);
-    bad = x.back != 1 || x.owner_seen != 1u || x.depth_seen != 1u || *CS_COUNT(x.cs) != 1 || *CS_WAKES(x.cs) != 0;
+    took = now_ms() - took;
+    bad = took > full / 2.0 || x.back != 1 || x.owner_seen != 1u || x.depth_seen != 1u || *CS_COUNT(x.cs) != 1 || *CS_WAKES(x.cs) != 0;
     bad |= g_cs_spun - p0 != 1 || g_cs_slept != s0;
     x.leave = 1;
     if (x.back == 1) {
         join(t);
         bad |= *CS_COUNT(x.cs) != 0 || *CS_WAKES(x.cs) != 1;
     }
-    printf("%s a wake-up nobody has taken is taken by a registered spinner\n", bad ? "FAILED  " : "same    ");
+    printf("%s a wake-up nobody has taken is taken by a spinner at once\n", bad ? "FAILED  " : "same    ");
+    return bad;
+}
+/* Four spinners and one sleeper on a held section: once it is left, the wake-up goes to one of them and the other
+ * spinners spin on; none of them turns sleeper. */
+static int spin_wake_case(void) {
+    spin_x x[5] = {0}; /* [0] sleeps */
+    HANDLE t[5];
+    const uint32_t cs = galloc(24u);
+    const LONG64 c0 = g_cs_contended, p0 = g_cs_spun, s0 = g_cs_slept;
+    int bad = 0, k;
+    sh_InitializeCriticalSectionAndSpinCount(NULL, A(cs, 0u));
+    cs_enter(cs);
+    for (k = 0; k < 5; ++k) {
+        x[k].cs = cs;
+        x[k].leave = 1;
+        t[k] = spawn(spin_enter_thread, &x[k]);
+        reach(&x[k].started, 1, 5000u);
+        if (k == 0) {
+            spin_wait_ms(5.0); /* asleep before the section gets a count */
+            wr32(cs + 20u, SPIN_LONG);
+        }
+    }
+    while (g_cs_contended - c0 < 5) {
+        SwitchToThread();
+    }
+    spin_wait_ms(2.0);
+    cs_leave(cs);
+    for (k = 0; k < 5; ++k) {
+        spin_reach_back(&x[k], "spinners behind a sleeper");
+        join(t[k]);
+        bad |= x[k].owner_seen != 1u;
+    }
+    bad |= g_cs_slept - s0 != 1 || g_cs_spun - p0 != 4 || *CS_COUNT(cs) != -1 || *CS_WAKES(cs) != 0;
+    printf("%s spinners behind a sleeper take its wake-ups without turning into sleepers (%lld slept)\n",
+           bad ? "FAILED  " : "same    ", g_cs_slept - s0);
     return bad;
 }
 /* The run stops while a thread spins: it returns from the spin, without registering. */
@@ -2621,28 +2664,43 @@ static int sem_main_case(void) {
     printf("%s --sem-spin-main: the main thread alone looks first, and its sleeps are counted\n", bad ? "FAILED  " : "same    ");
     return bad;
 }
-/* The main thread's sleep on a held section is counted. */
+/* The main thread's sleep on a held section, longer than two of its 50 ms slices, is counted once, for the run and for
+ * the section. The two sections share a place in the table of contended sections and each gets a row of its own. */
 static DWORD WINAPI main_cs_thread(void *p) {
     sync_main_thread();
     return spin_enter_thread(p);
 }
 static int cs_main_case(void) {
-    spin_x x = {0};
-    HANDLE t;
-    const uint64_t n0 = g_main_sleep[1].n, ticks0 = g_main_sleep[1].ticks;
-    int bad;
-    x.cs = galloc(24u);
-    sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, 0u));
-    cs_enter(x.cs);
-    x.leave = 1;
-    t = spawn(main_cs_thread, &x);
-    reach(&x.started, 1, 5000u);
-    spin_wait_ms(5.0);
-    cs_leave(x.cs);
-    spin_reach_back(&x, "the main thread on a held section");
-    join(t);
-    bad = g_main_sleep[1].n == n0 || g_main_sleep[1].ticks == ticks0 || x.owner_seen != 1u;
-    printf("%s the main thread's sleeps on a section are counted\n", bad ? "FAILED  " : "same    ");
+    uint32_t cs[2], i;
+    int bad = 0, k;
+    memset(g_cs_hot, 0, sizeof g_cs_hot); /* room for both, whatever ran before */
+    cs[0] = galloc(24u);
+    do {
+        cs[1] = galloc(24u);
+    } while ((cs[1] * 0x9e3779b1u) >> 24 != (cs[0] * 0x9e3779b1u) >> 24);
+    for (k = 0; k < 2; ++k) {
+        spin_x x = {0};
+        HANDLE t;
+        const uint64_t n0 = g_main_sleep[1].n, ticks0 = g_main_sleep[1].ticks;
+        const LONG64 s0 = g_cs_slept;
+        x.cs = cs[k];
+        sh_InitializeCriticalSectionAndSpinCount(NULL, A(x.cs, 0u));
+        cs_enter(x.cs);
+        x.leave = 1;
+        t = spawn(main_cs_thread, &x);
+        reach(&x.started, 1, 5000u);
+        spin_wait_ms(130.0);
+        cs_leave(x.cs);
+        spin_reach_back(&x, "the main thread on a held section");
+        join(t);
+        bad |= g_main_sleep[1].n - n0 != 1u || g_main_sleep[1].ticks == ticks0 || g_cs_slept - s0 != 1 || x.owner_seen != 1u;
+    }
+    for (k = 0; k < 2; ++k) {
+        for (i = 0u; i < CS_HOT && g_cs_hot[i].cs != (long)cs[k]; ++i) {
+        }
+        bad |= i == CS_HOT || g_cs_hot[i].entries != 1 || g_cs_hot[i].slept != 1;
+    }
+    printf("%s a long sleep on a section is counted once, in its own section's row\n", bad ? "FAILED  " : "same    ");
     return bad;
 }
 static int shim_spin_check(void) {
@@ -2655,6 +2713,7 @@ static int shim_spin_check(void) {
     bad |= spin_case("at most N: then it sleeps", 2, SPIN_LONG, 0);
     bad |= spin_case("at most the section's count under a larger N: then it sleeps", 1000000000, 2u, 0);
     bad |= spin_token_case();
+    bad |= spin_wake_case();
     bad |= spin_stop_case();
     bad |= sem_main_case();
     bad |= cs_main_case();

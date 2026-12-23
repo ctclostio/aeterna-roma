@@ -102,21 +102,21 @@ SHIM(FlsSetValue) { if (a[0] >= TLS_SLOTS) { return 0u; } g_tls[a[0]] = a[1]; re
 /* A thread that finds a section taken by another spins before it sleeps, as Windows does: --cs-spin 1 for the section's
  * own count (the low 24 bits of the dword at +20; 2000 after InitializeCriticalSection, taken here as a fixed number
  * of _mm_pause rounds, not adjusted), 0 never, N > 1 at most N, and N where the section's count is 0. A spinner is not
- * registered. It takes a free section (LockCount -1 to 0), or, when it sees a wake-up that no waiter has taken yet, it
- * stops spinning, registers and takes it as any waiter would (another may be first; then it sleeps).
+ * registered. It takes a free section (LockCount -1 to 0), or a wake-up that no waiter has taken yet, which makes it the
+ * owner, and only then counts itself in LockCount; if another is first at either, it spins on.
  *
  *   - LockCount is the owner's depth plus the registered waiters, less 1. A free section with waiters is not -1, so
- *     only a registered thread can take it, by taking the wake-up.
+ *     it is taken only by taking the wake-up, and LockCount stays at 0 or more until its new owner has counted itself.
  *   - LockSemaphore is 1 from just after a Leave that leaves waiters until one of them takes it, else 0: only the owner
- *     adds one, once, and only by taking it or by LockCount -1 to 0 does a thread become the owner.
+ *     adds one, once, and only by taking it or by LockCount -1 to 0 does a thread become the owner (a spinner is
+ *     one short in LockCount for the instant between taking it and counting itself).
  *   - A thread sleeps only registered and only while it sees LockSemaphore 0, so every release with waiters reaches one:
  *     WaitOnAddress does not sleep on a value that has changed, and the thread woken, or whichever took the wake-up
  *     before it, becomes the owner and adds the next one at its Leave.
  *   - A thread that ends its wait because the run stops takes nothing. */
 static int g_cs_spin = 1; /* --cs-spin */
 
-/* Slow path only: entries that found the section taken, those that then got it without sleeping after a spin, and those
- * that slept; the same per section for the first ones seen. */
+/* Slow path only: entries that found the section taken, those that got it while spinning, and those that slept; the same per section for the first ones seen. */
 #define CS_HOT 256u
 #define CS_HOT_PROBES 16u
 typedef struct cs_hot_row {
@@ -176,7 +176,8 @@ static int cs_contended(uint32_t cs) {
     const uint32_t spins = cs_spins(cs);
     cs_hot_row *hot = cs_hot_of(cs);
     uint32_t i;
-    int slept = 0;
+    uint64_t slept_at = 0u;
+    int slept = 0, got = 1;
     _InterlockedIncrement64(&g_cs_contended);
     _InterlockedIncrement64(hot != NULL ? &hot->entries : &g_cs_untracked);
     for (i = 0u; i < spins; ++i) {
@@ -187,8 +188,13 @@ static int cs_contended(uint32_t cs) {
             _InterlockedIncrement64(&g_cs_spun);
             return 1;
         }
-        if (*CS_WAKES(cs) > 0) {
-            break;
+        {
+            long wakes = *CS_WAKES(cs);
+            if (wakes > 0 && _InterlockedCompareExchange(CS_WAKES(cs), wakes - 1, wakes) == wakes) {
+                _InterlockedIncrement(CS_COUNT(cs));
+                _InterlockedIncrement64(&g_cs_spun);
+                return 1;
+            }
         }
         _mm_pause();
     }
@@ -196,28 +202,28 @@ static int cs_contended(uint32_t cs) {
         for (;;) { /* take one wake-up */
             long wakes = *CS_WAKES(cs);
             if (g_stopping != 0) {
-                return 0;
+                got = 0;
+                break;
             }
             if (wakes <= 0) {
-                const uint64_t t0 = __rdtsc();
                 if (!slept) {
                     slept = 1;
+                    slept_at = __rdtsc();
                     _InterlockedIncrement64(&g_cs_slept);
                     if (hot != NULL) {
                         _InterlockedIncrement64(&hot->slept);
                     }
                 }
                 WaitOnAddress(CS_WAKES(cs), &wakes, sizeof wakes, 50u);
-                main_slept(1, t0);
             } else if (_InterlockedCompareExchange(CS_WAKES(cs), wakes - 1, wakes) == wakes) {
                 break;
             }
         }
     }
-    if (!slept && spins != 0u) {
-        _InterlockedIncrement64(&g_cs_spun);
+    if (slept) {
+        main_slept(1, slept_at); /* once an entry, however many waits */
     }
-    return 1;
+    return got;
 }
 static void cs_enter(uint32_t cs) {
     uint32_t self = GetCurrentThreadId();
@@ -829,7 +835,7 @@ static void sync_report(void) {
     if (t.QuadPart > g_sync_qpc0.QuadPart) {
         per_ms = (double)(__rdtsc() - g_sync_tsc0) * (double)f.QuadPart / ((double)(t.QuadPart - g_sync_qpc0.QuadPart) * 1000.0);
     }
-    printf("critical sections:            %lld entries found the section taken, %lld got it after a spin without sleeping, "
+    printf("critical sections:            %lld entries found the section taken, %lld got it while spinning, "
            "%lld slept (--cs-spin %d)\n", g_cs_contended, g_cs_spun, g_cs_slept, g_cs_spin);
     for (i = 0u; i < CS_HOT; ++i) { /* the five with the most entries */
         if (g_cs_hot[i].cs == 0) {
