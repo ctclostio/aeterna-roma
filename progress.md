@@ -1153,7 +1153,8 @@ evidence: `port/lifted_live/milestones.json`.
     an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
     FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
     background; the display mode the same before and after.
-- [x] The game's code translated to x64 on `lane/v-raise` (2026-12-21 and 22),
+- [ ] The game's code translated to x64 on `lane/v-raise` (2026-12-21 and 22),
+  not landed: two runs and the gate are owed (below),
   from `origin/main` `97a0a60`:
   - `live.exe --x64 1` (off by default) runs the image's 6,829,104
     instructions translated one at a time into x64 machine code, in place of
@@ -1207,8 +1208,23 @@ evidence: `port/lifted_live/milestones.json`.
     message box is shown and answered, a write outside the profile does not end
     the run, a crash leaves a report and a minidump, `play.py` runs the
     translated build (`--lifted`: the reference) and `play.cmd` starts it.
-  - Not done: a person's session; the options screen, alt-tab, minimise and
-    long sessions, which no route covers.
+  - Tried once each by scripted runs of their own, not routes: the options
+    panel's graphics, sound, controls and brightness pages opened and closed;
+    quality High accepted, sound accepted; the menu's window minimised and
+    restored twice from outside; four Pydna battles in one session, then a
+    clean quit. Over those the game's own allocations grew about 40 MiB a
+    battle (2.7 GiB of the guest's space free at the end), the runner's heap
+    and Direct3D shadows did not.
+  - The stand-ins admitted again on the changed tile loop (18, 20,000 cases
+    each, 0 mismatches; the replay's 388 ticks the same with them off and on).
+  - `gate.py --record` (2026-12-22, 18 of its 19 steps passed) failed its run
+    step: VFS, adapter enumeration, device, window and battle are lost, their
+    records being of t-integ's build. Owed before landing, on the final build:
+    `battle_ticks.py run br_windowed --windowed` (the replay, 388 ticks)
+    against `20261201_212129`, `watch_lifted.py --menu
+    --original-conditions`, then `gate.py --record` again.
+  - Not done: a person's session; alt-tab; the resolution and windowed
+    settings; frames a second with the window in front since the four lanes.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
