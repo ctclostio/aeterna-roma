@@ -1440,6 +1440,72 @@ static void test_facts(void) {
     no_stop();
 }
 
+/* A guest stack frame as the game's buffer Map wrappers leave it (d3d11_bridge.c, above b11_frame_site): &mapped
+ * at its start, the return address into the wrapper, the wrapper's own, and its offset, size and type. */
+#define SITE_A 0x11474878u
+#define SITE_B 0x11474998u
+#define CALLER 0x1146410au
+static uint32_t wrapper_frame(uint32_t frame, uint32_t site, uint32_t at, uint32_t len, uint32_t type) {
+    uint32_t *f = GP(frame);
+    f[0x0cu / 4u] = site;
+    f[0x38u / 4u] = CALLER;
+    f[0x40u / 4u] = at;
+    f[0x44u / 4u] = len;
+    f[0x48u / 4u] = type;
+    return frame;
+}
+
+/* The counters' row of a site and map type, zeroed when there is none. */
+static d3d11_bridge_map_row_t map_row(uint32_t site, uint32_t type) {
+    static d3d11_bridge_map_row_t rows[D3D11_BRIDGE_MAP_ROWS];
+    d3d11_bridge_map_row_t none;
+    uint32_t n = d3d11_bridge_map_rows(rows, D3D11_BRIDGE_MAP_ROWS), i;
+    memset(&none, 0, sizeof none);
+    for (i = 0u; i < n; ++i) {
+        if (rows[i].site == site && rows[i].type == type) {
+            return rows[i];
+        }
+    }
+    return none;
+}
+
+static void test_map_counts(void) {
+    const uint32_t size = 64u << 10;
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *frame = gmem(0x2000u), buf, at, edge, *m;
+    d3d11_bridge_map_row_t r;
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    buf = *g_out;
+    /* A frame at the start of a page. */
+    at = (G(frame) + 0xfffu) & ~0xfffu;
+    m = GP(at);
+    d3d11_bridge_map_sites(SITE_A, SITE_B);
+    d3d11_bridge_count_maps(1);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, wrapper_frame(at, SITE_A, 0u, size, 4u)));
+    memset(GP(m[0]), 1, size);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, wrapper_frame(at, SITE_A, size - 8u, 16u, 4u)));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    r = map_row(SITE_A, D3D11_MAP_WRITE_DISCARD);
+    CHECK(r.maps == 2u && r.mapped_bytes == 2u * size && r.dimension == D3D11_RESOURCE_DIMENSION_BUFFER && r.usage == D3D11_USAGE_DYNAMIC);
+    CHECK(r.asked_bytes == size + 16u && r.buffer_bytes == 2u * size && r.zero_asks == 0u && r.over_asks == 1u);
+    CHECK(r.copies[1] == 2u && r.bytes[1] == 2u * size && r.copies[0] == 0u && r.copies[2] == 0u);
+    /* &mapped too near its page's end for the frame: site 0, and nothing above it is read. */
+    edge = at + 0x1000u - 0x10u;
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, edge));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    r = map_row(0u, D3D11_MAP_WRITE_DISCARD);
+    CHECK(r.maps == 1u && r.asked_bytes == 0u && r.copies[1] == 1u);
+    d3d11_bridge_count_maps(0);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, wrapper_frame(at, SITE_A, 0u, size, 4u)));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK(map_row(SITE_A, D3D11_MAP_WRITE_DISCARD).maps == 2u);
+    d3d11_bridge_map_sites(0u, 0u);
+    CHECK(RELEASE(buf) == 0u);
+    no_stop();
+}
+
 static void test_shared_page(void) {
     const uint32_t size = 256u << 10;
     D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
@@ -2873,6 +2939,7 @@ int main(int argc, char **argv) {
     test_maps();
     test_dynamic_maps();
     test_facts();
+    test_map_counts();
     test_shared_page();
     test_checked_unmaps();
     test_guarded_regions();

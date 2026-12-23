@@ -175,6 +175,30 @@ void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
 
+/* Map and Unmap by the call that mapped: a row for each (site, D3D11_MAP, D3D11_RESOURCE_DIMENSION, D3D11_USAGE)
+ * seen while counting is on. site is the return address the game's two buffer Map wrappers leave above their
+ * &mapped (d3d11_bridge.c, above b11_frame_site); for any other caller it is whatever that stack slot holds, an
+ * arbitrary key, and 0 where the slot is not in &mapped's page. The last row, site 0xffffffff, takes the keys that
+ * found the table full. Copies, bytes and QueryPerformanceCounter ticks are indexed as the pairs of
+ * d3d11_bridge_copy_stats. At the sites d3d11_bridge_map_sites names, asked_bytes adds up the size argument of the
+ * wrapper, buffer_bytes the buffer's ByteWidth, zero_asks the calls with size 0 and over_asks those whose offset
+ * and size end past the buffer. live.exe turns counting on for the --import-times window. */
+#define D3D11_BRIDGE_KINDS 4u /* 0 Map fill, 1 Unmap whole, 2 Unmap written pages, 3 Unmap of a locked range */
+typedef struct d3d11_bridge_map_row {
+    uint32_t site, type, dimension, usage;
+    uint64_t maps, mapped_bytes;
+    uint64_t copies[D3D11_BRIDGE_KINDS], bytes[D3D11_BRIDGE_KINDS], qpc[D3D11_BRIDGE_KINDS];
+    uint64_t asked_bytes, buffer_bytes, zero_asks, over_asks;
+} d3d11_bridge_map_row_t;
+#define D3D11_BRIDGE_MAP_ROWS 128u
+void d3d11_bridge_count_maps(int on);
+/* Copies at most max rows to out and returns how many it copied. */
+uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max);
+
+/* The guest return addresses inside the game's two buffer Map wrappers (0: none), at which Map's &mapped lies in
+ * the frame d3d11_bridge.c reads above b11_frame_site. Call before the first Map. */
+void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
+
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
  * ticks closing regions (made read-only and listed once more), [4] ticks in the fault handler, [5] bytes of open

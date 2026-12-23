@@ -5463,6 +5463,7 @@ static void window_start(void) {
     d3d11_bridge_copy_stats(g_window_copies0);
     d3d11_bridge_unmap_times(g_window_unmap0);
     d3d11_bridge_guard_stats(g_window_guard0);
+    d3d11_bridge_count_maps(1);
     AcquireSRWLockShared(&g_workers_lock);
     g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
     g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
@@ -5475,6 +5476,43 @@ static void window_start(void) {
     ReleaseSRWLockShared(&g_workers_lock);
     _InterlockedExchange(&g_window_on, 1);
     printf("[window] frame %llu presented: import calls are timed from here to the report\n", (unsigned long long)g_window_from);
+}
+
+static int cmp_map_rows(const void *pa, const void *pb) {
+    const d3d11_bridge_map_row_t *a = pa, *b = pb;
+    uint64_t x = 0u, y = 0u;
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_KINDS; ++k) {
+        x += a->qpc[k];
+        y += b->qpc[k];
+    }
+    return x < y ? 1 : x > y ? -1 : a->maps < b->maps ? 1 : a->maps > b->maps ? -1 : 0;
+}
+
+/* The window's Maps by call site, type, dimension and usage (d3d11_bridge.h), the dearest copies first. */
+static void report_map_rows(double ms) {
+    static d3d11_bridge_map_row_t rows[D3D11_BRIDGE_MAP_ROWS];
+    static const char *const kind[D3D11_BRIDGE_KINDS] = {"fill", "whole", "written", "range"};
+    const uint32_t n = d3d11_bridge_map_rows(rows, D3D11_BRIDGE_MAP_ROWS);
+    uint32_t i;
+    unsigned k;
+    qsort(rows, n, sizeof rows[0], cmp_map_rows);
+    for (i = 0u; i < n; ++i) {
+        const d3d11_bridge_map_row_t *r = &rows[i];
+        printf("[map-site] site=%08x type=%u dim=%u usage=%u maps=%llu bytes=%llu", r->site, r->type, r->dimension, r->usage,
+               (unsigned long long)r->maps, (unsigned long long)r->mapped_bytes);
+        for (k = 0u; k < D3D11_BRIDGE_KINDS; ++k) {
+            if (r->copies[k] != 0u) {
+                printf(" %s=%llu/%llu/%.1fms", kind[k], (unsigned long long)r->copies[k], (unsigned long long)r->bytes[k],
+                       (double)r->qpc[k] * ms);
+            }
+        }
+        if (r->asked_bytes != 0u || r->zero_asks != 0u) {
+            printf(" asked=%llu of=%llu size0=%llu past_end=%llu", (unsigned long long)r->asked_bytes,
+                   (unsigned long long)r->buffer_bytes, (unsigned long long)r->zero_asks, (unsigned long long)r->over_asks);
+        }
+        printf("\n");
+    }
 }
 
 static int cmp_window_desc(const void *pa, const void *pb) {
@@ -5549,6 +5587,7 @@ static void report_window(void) {
                (double)(g[4] - g_window_guard0[4]) * ms, (unsigned long long)(g[1] - g_window_guard0[1]), (double)(g[3] - g_window_guard0[3]) * ms,
                (unsigned long long)(g[2] - g_window_guard0[2]), (unsigned long long)(g[5] - g_window_guard0[5]));
     }
+    report_map_rows(ms);
     idx = malloc((size_t)g_nimp * sizeof *idx);
     if (idx == NULL) {
         return;
