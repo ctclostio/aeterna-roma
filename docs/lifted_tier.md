@@ -2469,8 +2469,10 @@ In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lift
 |---|---|---|---|
 | `compare_orig.py`: DLL start-up, `entry_point` to 100ed3c0 and to 1169b63d | 0 dwords differ; 61,265 and 61,471 import calls in the same order | the same | |
 | Pydna replay, 388 ticks against `20261201_212129` | 388 identical | 388 identical | |
-| the game's TIME TO FIRST FRAME | 11 s | 79 s (2026-12-21) | 9 s |
-| the replay's battle, in front | 134 and 140 a second (ticks 285-385, two runs, after the four changes below; 94.6 before them) | 20.8 | 213 |
+| the game's TIME TO FIRST FRAME, started to the menu | 8.7 to 9.5 s (five runs, 2026-12-22) | 79 s (2026-12-21) | 8.9 to 9.7 s (three runs) |
+| the same, started into the Pydna replay | 12.7 to 14.1 s | | 11.9 and 13.5 s |
+| the replay's battle, in front, 2560x1440 (`--dpi-aware 0`, the original's condition), 2026-12-23, `526de1f` | 186.6, 199.4, 195.4 and 185.7 a second (ticks 285-385) | not run | 209.0 and 210.2, launched in turns with the first two |
+| the same at 3840x2160 | 182.4 and 188.1; 134 and 140 on 2026-12-22, before the ring's length and the semaphores | 20.8 | it renders 2560x1440: it declares no DPI awareness |
 | ticks a second in it | 10.05 | 7.8 (it lost the foreground) | 10.16 |
 | campaign end turn, "ROUND TIME for AI" | 5.8 s | 217.4 s | not measured |
 | the same end turn by `campaign_identity.py` (`docs/gameplay_identity.md`) | the lifted build's | the reference | not compared |
