@@ -195,6 +195,105 @@ static void crash(void) {
            g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
 }
 
+/* The shims of the suspicious-pack window's pictures (0x11302d70) on a 2 by 1 bitmap, and InitOnceExecuteOnce, whose
+ * function here is an import of this test, run twice for one dword. */
+static uint32_t g_once_calls;
+SHIM(once_function) {
+    (void)c, (void)a;
+    ++g_once_calls;
+    return 1u;
+}
+static void shims(void) {
+    static const uint8_t bmp[] = {'B', 'M', 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0,
+                                  0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0};
+    static const shim once_shim = {NULL, "once_function", 3u, sh_once_function, SH_FREE};
+    const uint32_t function = import_addr("test", "once_function", 0u), block = gdup(bmp, sizeof bmp), out = galloc(4u, 1),
+                   iid = gdup(&g_ifaces[5].iid, sizeof(GUID)), info = galloc(24u, 1), once = galloc(4u, 1);
+    uint32_t a[5], stream, picture, hr, size, first, second;
+    g_imp[(function - IMPORT_BASE) / IMPORT_STEP].sh = &once_shim;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    a[0] = block, a[1] = 1u, a[2] = out;
+    hr = sh_CreateStreamOnHGlobal(g_c, a);
+    stream = rd32(out);
+    a[0] = stream, a[1] = 0u, a[2] = 0u, a[3] = iid, a[4] = out;
+    printf("[t] stream %08x, picture %08x", hr, sh_OleLoadPicture(g_c, a));
+    picture = rd32(out);
+    a[0] = picture, a[1] = out;
+    printf(", handle %08x", sh_IPicture_get_Handle(g_c, a));
+    a[0] = rd32(out), a[1] = 24u, a[2] = info;
+    size = sh_GetObjectW(g_c, a);
+    printf(", bitmap %u: %u by %u, pixels %08x", size, rd32(info + 4u), rd32(info + 8u), rd32(info + 20u));
+    a[0] = stream;
+    printf(", stream released %u\n", sh_com_Release(g_c, a));
+    a[0] = once, a[1] = function, a[2] = 0u, a[3] = 0u;
+    first = sh_InitOnceExecuteOnce(g_c, a);
+    second = sh_InitOnceExecuteOnce(g_c, a);
+    printf("[t] InitOnceExecuteOnce %u %u, its function ran %u times\n", first, second, g_once_calls);
+}
+
+/* The host crashes of live_main.c: a fault on a thread that runs no guest code, and a stack overflow in a shim. Each
+ * ends the process; check_x64.py reads the report it leaves. */
+static DWORD WINAPI fault_thread(LPVOID unused) {
+    (void)unused;
+    *(volatile uint32_t *)(uintptr_t)16u = 1u;
+    return 0u;
+}
+/* Faults while the first fault's files are being written: it must not end the process before they are. */
+static DWORD WINAPI second_fault_thread(LPVOID unused) {
+    (void)unused;
+    while (g_crashed == 0) {
+        YieldProcessor();
+    }
+    *(volatile uint32_t *)(uintptr_t)32u = 1u;
+    return 0u;
+}
+static uint32_t deeper(volatile uint32_t *below) {
+    volatile uint32_t frame[1024];
+    frame[0] = *below + 1u;
+    return frame[0] < 0xffffffffu ? deeper(frame) + frame[1] : 0u;
+}
+SHIM(overflow) {
+    volatile uint32_t zero = 0u;
+    (void)c, (void)a;
+    return deeper(&zero);
+}
+static void host_crash(int overflow) {
+    static const shim overflow_shim = {NULL, "overflow", 0u, sh_overflow, SH_FREE};
+    uint32_t k = 0u;
+    fflush(stdout);
+    if (overflow) {
+        while (k < g_nimp && strcmp(g_imp[k].name, "GetLastError") != 0) ++k;
+        g_imp[k].sh = &overflow_shim;
+        call(F_ERRNO, 0u);
+    } else {
+        HANDLE t;
+        CloseHandle(CreateThread(NULL, 0u, second_fault_thread, NULL, 0u, NULL));
+        t = CreateThread(NULL, 0u, fault_thread, NULL, 0u, NULL);
+        WaitForSingleObject(t, 20000u);
+    }
+    printf("[t] the process went on after a host crash\n");
+}
+
+/* With --player 1 a write outside the profile does not end the run (live_main.c write_target): a relative one, made in
+ * the game's folder, goes below <profile>\game_folder, and another is refused. */
+static void player_writes(void) {
+    uint32_t file = galloc(4u, 1), mode = text("wb"), r;
+    char path[2 * MAX_PATH];
+    int inside, outside;
+    g_player = 1;
+    r = call(F_FOPEN_S, 3u, file, text("play_test\\relative.txt"), mode);
+    if (rd32(file) != 0u) call(F_FCLOSE, 1u, rd32(file));
+    snprintf(path, sizeof path, "%s\\game_folder\\play_test\\relative.txt", g_profile);
+    inside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    snprintf(path, sizeof path, "%s\\play_test", g_game_dir);
+    outside = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    printf("[t] player: a relative write: fopen_s %u, the file in the profile %d, in the game folder %d\n", r, inside, outside);
+    snprintf(path, sizeof path, "%s\\..\\outside.txt", g_profile);
+    r = call(F_FOPEN_S, 3u, file, text(path), mode);
+    printf("[t] player: a write elsewhere: fopen_s %u, the file %d, stopping %ld\n", r,
+           GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES, g_stopping);
+}
+
 /* Threads by _beginthreadex. A start routine takes one argument; the C runtime's one-argument functions serve: _atoi,
  * and the pointer probe, whose read of address 0 is an access violation caught by its __except. */
 static void threads(void) {
@@ -233,22 +332,140 @@ static void times(void) {
     uint64_t calls0 = 0u, calls1 = 0u;
     double plain, with;
     uint32_t i, n = 200000u;
-    for (i = 0u; i < g_nimp; ++i) calls0 += (uint64_t)g_imp[i].calls;
+    for (i = 0u; i < g_nimp; ++i) calls0 += imp_calls(i);
     QueryPerformanceCounter(&t0);
     for (i = 0u; i < n; ++i) call(0x100e81a0u, 0u);
     plain = ms_since(t0);
     QueryPerformanceCounter(&t0);
     for (i = 0u; i < n; ++i) call(F_ERRNO, 0u);
     with = ms_since(t0);
-    for (i = 0u; i < g_nimp; ++i) calls1 += (uint64_t)g_imp[i].calls;
+    for (i = 0u; i < g_nimp; ++i) calls1 += imp_calls(i);
     printf("[t] _errno makes %.2f import calls\n", (double)(calls1 - calls0) / n);
     printf("[ms] guest_call %.1f ns; _errno %.1f ns more\n", plain * 1e6 / n, (with - plain) * 1e6 / n);
 }
 
-/* Four threads run _atoi over 64 MB of spaces; the guest is stopped 5 ms after the last started. */
+/* A shim of this test, called as an import: its address, whose calls are counted like any import's. */
+static uint32_t test_import(const shim *sh) {
+    const uint32_t at = import_addr("test", sh->name, 0u);
+    g_imp[(at - IMPORT_BASE) / IMPORT_STEP].sh = sh;
+    return at;
+}
+static uint32_t kernel(const char *name) { return import_addr("KERNEL32.dll", name, 0u); }
+
+/* Calls counted by import: 48 threads in three rounds make one each, this thread 1000 more (--import-fast 1 counts them
+ * in blocks that a later thread takes over). */
+static volatile long g_counted;
+SHIM(counted) {
+    (void)c, (void)a;
+    _InterlockedIncrement(&g_counted);
+    return 0u;
+}
+static void counts(void) {
+    static const shim counted_shim = {NULL, "counted", 1u, sh_counted, SH_FREE};
+    const uint32_t at = test_import(&counted_shim), create = kernel("CreateThread"), k = (at - IMPORT_BASE) / IMPORT_STEP;
+    const uint64_t created = imp_calls((create - IMPORT_BASE) / IMPORT_STEP);
+    uint32_t h[16], round, i;
+    for (round = 0u; round < 3u; ++round) {
+        for (i = 0u; i < 16u; ++i) {
+            h[i] = call(create, 6u, 0u, 0u, at, 0u, 0u, 0u);
+        }
+        for (i = 0u; i < 16u; ++i) {
+            if (WaitForSingleObject(H32(HANDLE, h[i]), 20000u) != WAIT_OBJECT_0) {
+                printf("[t] counts: thread %u of round %u did not end\n", i, round);
+            }
+            call(kernel("CloseHandle"), 1u, h[i]);
+        }
+    }
+    for (i = 0u; i < 1000u; ++i) {
+        call(at, 1u, 0u);
+    }
+    printf("[t] counts: %ld calls made, %llu counted, %llu of CreateThread\n", g_counted, (unsigned long long)imp_calls(k),
+           (unsigned long long)(imp_calls((create - IMPORT_BASE) / IMPORT_STEP) - created));
+}
+
+/* CloseHandle, which takes the runner's lock only for a mapping pseudo-handle: an event twice, then a mapping twice. */
+static void closes(void) {
+    const uint32_t close = kernel("CloseHandle"), error = kernel("GetLastError"), set = kernel("SetLastError");
+    uint32_t h = call(kernel("CreateEventW"), 4u, 0u, 0u, 0u, 0u), r, i;
+    for (i = 0u; i < 2u; ++i) {
+        call(set, 1u, 0u);
+        r = call(close, 1u, h);
+        printf("[t] CloseHandle of an event, call %u: %u, last error %u\n", i + 1u, r, call(error, 0u));
+    }
+    h = call(kernel("CreateFileMappingA"), 6u, 0xffffffffu, 0u, (uint32_t)PAGE_READWRITE, 0u, 0x1000u, 0u);
+    printf("[t] CreateFileMappingA: %08x\n", h);
+    for (i = 0u; i < 2u; ++i) {
+        call(set, 1u, 0u);
+        r = call(close, 1u, h);
+        printf("[t] CloseHandle of a mapping, call %u: %u, last error %u\n", i + 1u, r, call(error, 0u));
+    }
+}
+
+/* One thread blocked in each kind of wait the shims have, for stop_now to end. */
+#define BLOCKED 11u
+static uint32_t g_block_event, g_block_sem, g_block_two, g_block_cs, g_block_srw, g_block_cv, g_block_cv_cs;
+static volatile long g_blocked_in, g_blocked_out;
+SHIM(blocked) {
+    uint32_t w[4] = {g_block_event, INFINITE, 0u, 0u};
+    _InterlockedIncrement(&g_blocked_in);
+    switch (a[0]) {
+    case 0: sh_WaitForSingleObject(c, w); break;
+    case 1: w[0] = g_block_sem; sh_WaitForSingleObject(c, w); break;
+    case 2: w[2] = 1u; sh_WaitForSingleObjectEx(c, w); break;
+    case 3:
+    case 4: w[0] = 2u, w[1] = g_block_two, w[2] = a[0] == 4u, w[3] = INFINITE; sh_WaitForMultipleObjects(c, w); break;
+    case 5: w[0] = INFINITE; sh_Sleep(c, w); break;
+    case 6: w[0] = INFINITE, w[1] = 1u; sh_SleepEx(c, w); break;
+    case 7: sh_EnterCriticalSection(c, &g_block_cs); break;
+    case 8: sh_AcquireSRWLock(c, &g_block_srw); break;
+    case 9:
+        sh_EnterCriticalSection(c, &g_block_cv_cs);
+        w[0] = g_block_cv, w[1] = g_block_cv_cs, w[2] = INFINITE;
+        sh_SleepConditionVariableCS(c, w);
+        break;
+    default: w[1] = 60000u; sh_WaitForSingleObject(c, w); break;
+    }
+    _InterlockedIncrement(&g_blocked_out);
+    return 0u;
+}
+static void block_all(void) {
+    static const shim blocked_shim = {NULL, "blocked", 1u, sh_blocked, SH_FREE};
+    const uint32_t at = test_import(&blocked_shim), create = kernel("CreateThread");
+    uint32_t i, listed = 0u;
+    g_block_event = call(kernel("CreateEventW"), 4u, 0u, 1u, 0u, 0u);
+    g_block_sem = call(kernel("CreateSemaphoreA"), 4u, 0u, 0u, 1u, 0u);
+    g_block_two = galloc(8u, 1);
+    wr32(g_block_two, g_block_event);
+    wr32(g_block_two + 4u, g_block_sem);
+    g_block_cs = galloc(24u, 1);
+    g_block_cv_cs = galloc(24u, 1);
+    g_block_srw = galloc(4u, 1);
+    g_block_cv = galloc(4u, 1);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cs);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cv_cs);
+    call(kernel("EnterCriticalSection"), 1u, g_block_cs);
+    call(kernel("AcquireSRWLockExclusive"), 1u, g_block_srw);
+    for (i = 0u; i < BLOCKED; ++i) {
+        CloseHandle(H32(HANDLE, call(create, 6u, 0u, 0u, at, i, 0u, 0u)));
+    }
+    for (i = 0u; g_blocked_in != (long)BLOCKED && i < 5000u; ++i) {
+        Sleep(1u);
+    }
+    Sleep(50u);
+    for (i = 0u; i < ONE_WAITERS; ++i) {
+        listed += g_waiter[i] != NULL;
+    }
+    /* --one-wait 1 lists the two INFINITE waits on one object that are not alertable */
+    printf("[t] stop: %ld of %u threads in their waits, %ld back, the listed ones as --one-wait says: %d\n", g_blocked_in, BLOCKED,
+           g_blocked_out, listed == (g_one_wait ? 2u : 0u));
+}
+
+/* Threads blocked in each kind of wait and four that run _atoi over 64 MB of spaces; the guest is stopped 5 ms after
+ * the last started. */
 static void stop_now(void) {
     uint32_t len = 64u << 20, s = vm_alloc(0u, len + LM_PAGE, MEM_RESERVE | MEM_COMMIT), tid = galloc(4u, 1), i, at_stop, left;
     LARGE_INTEGER t0;
+    block_all();
     memset(PTR(s), ' ', len);
     for (i = 0u; i < 4u; ++i) {
         CloseHandle(H32(HANDLE, call(F_BEGINTHREADEX, 6u, 0u, 0x20000u, F_ATOI, s, 0u, tid)));
@@ -257,12 +474,88 @@ static void stop_now(void) {
     at_stop = g_nworkers;
     QueryPerformanceCounter(&t0);
     guest_interrupt(&g_stopping, 1);
+    stop_waits();
     while (g_nworkers != 0u && ms_since(t0) < 5000.0) {
         Sleep(1u);
     }
     left = g_nworkers;
-    printf("[t] stop: %u threads left running, the next guest_call says stopped: %d\n", left, guest_call(0x100e81a0u, 0u, NULL));
-    printf("[ms] stop: %u of 4 threads ran at it, all out after %.1f ms\n", at_stop, ms_since(t0));
+    printf("[t] stop%s: %ld waits ended, %u threads left running, the next guest_call says stopped: %d\n",
+           g_blocked_out == (long)BLOCKED && left == 0u ? "" : " FAILED", g_blocked_out, left, guest_call(0x100e81a0u, 0u, NULL));
+    printf("[ms] stop: %u of %u threads ran at it, all out after %.1f ms\n", at_stop, BLOCKED + 4u, ms_since(t0));
+}
+
+/* A place another thread has taken is refused, as on Windows (measured there: error 487 for each of the three, 1132 for
+ * an address that is no multiple of 64 KiB); the game's file views go to one it has just freed (0x10102f90). */
+static void places(void) {
+    lift_ctx *c = g_c;
+    const uint32_t both = MEM_RESERVE | MEM_COMMIT, err = FS_BASE + TEB_LAST_ERROR;
+    uint32_t p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x20000u, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS});
+    uint32_t h = sh_CreateFileMappingA(c, (uint32_t[]){0xffffffffu, 0u, PAGE_READWRITE, 0u, 0x20000u, 0u}), r[3], e[3], i;
+    int ok = p != 0u && h != 0u;
+    for (i = 0u; i < 3u; ++i) {
+        wr32(err, 0u);
+        r[i] = i == 0u ? sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, both, PAGE_READWRITE})
+             : i == 1u ? sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, MEM_RESERVE, PAGE_READWRITE})
+                       : sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p});
+        e[i] = rd32(err);
+        ok &= r[i] == 0u && e[i] == ERROR_INVALID_ADDRESS;
+    }
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READWRITE}) == p;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p + 0x1000u}) == 0u && rd32(err) == ERROR_MAPPED_ALIGNMENT;
+    ok &= sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p}) == p;
+    ok &= sh_UnmapViewOfFile(c, &p) != 0u;
+    sh_CloseHandle(c, &h);
+    printf("[t] a taken place: %s (%x/%u, %x/%u, %x/%u)\n", ok ? "refused" : "FAILED", r[0] != 0u, e[0], r[1] != 0u, e[1],
+           r[2] != 0u, e[2]);
+}
+
+/* 0x1156d710's texel loop from the resume point after its map call, over made-up texels in runs, to the call after
+ * the last row (the object at 0x120f5ccc is made up: its method +0x9c is the return). --x64 1 runs the loop through
+ * run() in native code (--x64-native, x64_rt.h). */
+static void tiles(void) {
+    enum { W = 64, H = 16 };
+    const uint32_t obj = galloc(0x14u, 1), grid = galloc(16u, 1), cells = galloc(2u * 16u * 16u, 1), data = galloc(4u * 1024u, 1),
+                   tex = galloc(4u * W * H, 1), device = galloc(0x100u, 1), was = rd32(NATIVE_TILES_DEVICE);
+    uint32_t args[10] = {0u}, i, t = 0u;
+    uint64_t before[2 * LIVE_NATIVE_N], after[2 * LIVE_NATIVE_N];
+    int stopped, stood;
+    for (i = 0u; i < W * H; ++i) {
+        if (i % 23u == 0u) { /* b3 0 or 1; x 0-16 (16 is outside the grid), y 0-7 */
+            t = (i % 5u == 0u ? 0u : 1u << 24) | (i / 23u % 17u) | (i / 23u % 8u) << 8;
+        }
+        wr32(tex + 4u * i, t);
+    }
+    wr32(grid, cells);
+    wr32(grid + 4u, 16u);
+    wr32(grid + 8u, 16u);
+    wr32(obj, grid);
+    wr32(obj + 4u, 1u);
+    wr32(obj + 8u, 1024u);
+    wr32(obj + 0x10u, data);
+    wr32(device, device + 0x10u);
+    wr32(device + 0x10u + 0x9cu, RET_SENTINEL);
+    wr32(NATIVE_TILES_DEVICE, device);
+    args[3] = W;            /* [esp+0x10] texels a row */
+    args[6] = W;            /* [esp+0x1c] the pitch in dwords */
+    args[7] = RET_SENTINEL; /* [esp+0x20] */
+    args[9] = H;            /* [esp+0x28] rows */
+    g_c->r[LM_EAX] = tex;
+    g_c->r[LM_ESI] = obj;
+    stood = live_native_set(0); /* the reference is the lifted function, not the stand-in with the same core */
+    live_native_counts(before);
+    stopped = guest_call(NATIVE_TILES_MAPPED_A, 10u, args);
+    live_native_counts(after);
+    live_native_set(stood);
+    printf("[t] tiles: stopped %d, %u cells listed, counts %08x, list %08x, edi %u, ebp %u, edx %u\n", stopped,
+           rd32(obj + 0xcu), digest(cells, 2u * 16u * 16u), digest(data, 4u * 1024u) ^ digest(tex, 4u * W * H),
+           g_c->r[LM_EDI] - tex, g_c->r[LM_EBP], g_c->r[LM_EDX]);
+    /* the --x64 0 run is what the others are held to: there the stand-in (k = 2) must not have run */
+    printf("[t] tiles: the stand-in ran %llu times\n", after[4] - before[4]);
+    if (g_x64) {
+        printf("[ms] tiles: the native loop ran %lld times, declined %lld\n", g_x64_native_ran[0], g_x64_native_declined[0]);
+    }
+    wr32(NATIVE_TILES_DEVICE, was);
 }
 
 static int test_body(void) {
@@ -275,6 +568,9 @@ static int test_body(void) {
     init = call(F_INITTERM_E, 2u, 0x11739430u, 0x11739450u);
     after = call(F_CRT_AFTER_INIT, 0u) & 0xffu;
     printf("[t] C runtime: %u %u %u\n", r, init, after);
+    if (g_x64) {
+        x64_report(); /* check_x64.py live wants entries counted here: every body has run translated code by now */
+    }
     if (what != NULL && strcmp(what, "exit") == 0) {
         uint32_t code = 7u;
         int stopped = guest_call(F_EXIT, 1u, &code);
@@ -294,18 +590,34 @@ static int test_body(void) {
         busy();
         return 0;
     }
+    if (what != NULL && (strcmp(what, "hostfault") == 0 || strcmp(what, "overflow") == 0)) {
+        files(); /* some imports for the report to name */
+        host_crash(what[0] == 'o');
+        fflush(stdout);
+        return 1;
+    }
+    if (what != NULL && strcmp(what, "player") == 0) {
+        player_writes();
+        shims();
+        fflush(stdout);
+        return 0;
+    }
     if (what != NULL && strcmp(what, "crash") == 0) {
         crash();
         fflush(stdout);
         return 0;
     }
+    places();
     files();
     strings();
     g_eh_test_at = "-"; /* no import's name: import_call makes the second throw inside the first call, and starts nothing itself */
     printf("[t] exceptions: %s\n", eh_selftest(g_c) ? g_stop : "passed");
     retry();
     twice();
+    tiles();
     threads();
+    counts();
+    closes();
     times();
     printf("[ms] all of it %.1f\n", ms_since(t0));
     stop_now();

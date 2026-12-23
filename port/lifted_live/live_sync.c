@@ -14,9 +14,62 @@
  *   LAST_ERROR()             copies the host's last error to the guest's
  *   TLS_SLOTS, g_tls         slot count, and the calling thread's slot values (thread-local)
  *   g_tls_next               the next slot TlsAlloc hands out
- *   g_stopping, g_stop_event set when the run stops; every wait here ends when they are
+ *   g_stopping, g_stop_event set when the run stops; every wait here ends once stop_waits has followed
  *   stop(fmt, ...)           ends the run with a message: a call the shims cannot answer faithfully
  */
+
+/* The run's stop sets g_stopping and then calls stop_waits. A wait ends by g_stop_event, by looking at g_stopping every
+ * 50 ms, or, with --one-wait 1, by an APC: an INFINITE wait on one object that is not alertable then asks Windows for
+ * that object alone, alertably, and the thread is listed here for the stop to queue the APC to. An APC that arrives
+ * before the wait is delivered as it starts, and g_stopping is set before any is queued, so no stop is missed. Such a
+ * wait also runs any other user APC queued to its thread and goes on waiting; the image imports nothing that queues one
+ * (QueueUserAPC, ReadFileEx, WriteFileEx, SetWaitableTimer), a host DLL could. */
+#define ONE_WAITERS 1024u
+static int g_one_wait; /* --one-wait */
+static SRWLOCK g_waiters_lock = SRWLOCK_INIT;
+static HANDLE g_waiter[ONE_WAITERS];    /* the listed threads; NULL: a free place */
+static __declspec(thread) uint32_t t_waiter; /* this thread's place + 1; 0: not listed */
+
+static void CALLBACK stop_apc(ULONG_PTR unused) { (void)unused; }
+
+/* Lists this thread. 0: no place, and it waits with the stop event. */
+static int wait_thread_listed(void) {
+    uint32_t i;
+    if (t_waiter != 0u) {
+        return 1;
+    }
+    AcquireSRWLockExclusive(&g_waiters_lock);
+    for (i = 0u; i < ONE_WAITERS && g_waiter[i] != NULL; ++i) {
+    }
+    if (i < ONE_WAITERS && DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_waiter[i],
+                                           THREAD_SET_CONTEXT, FALSE, 0u)) {
+        t_waiter = i + 1u;
+    }
+    ReleaseSRWLockExclusive(&g_waiters_lock);
+    return t_waiter != 0u;
+}
+static void wait_thread_ended(void) {
+    if (t_waiter != 0u) {
+        AcquireSRWLockExclusive(&g_waiters_lock);
+        CloseHandle(g_waiter[t_waiter - 1u]);
+        g_waiter[t_waiter - 1u] = NULL;
+        ReleaseSRWLockExclusive(&g_waiters_lock);
+        t_waiter = 0u;
+    }
+}
+static void stop_waits(void) {
+    uint32_t i;
+    if (g_stop_event != NULL) {
+        SetEvent(g_stop_event);
+    }
+    AcquireSRWLockExclusive(&g_waiters_lock);
+    for (i = 0u; i < ONE_WAITERS; ++i) {
+        if (g_waiter[i] != NULL) {
+            QueueUserAPC(stop_apc, g_waiter[i], 0u);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_waiters_lock);
+}
 
 /* Thread-local and fiber-local slots share one index space; the values are per guest thread. An FLS slot's
  * callback runs when a thread ends with a nonzero value in it (worker_thread_proc). */
@@ -332,6 +385,20 @@ SHIM(ReleaseSemaphore) {
     return r;
 }
 SHIM(WaitForSingleObjectEx) {
+    /* --one-wait 1: no time-out and no alert, so one object will do; a wait of 0 ms never blocks and needs no stop */
+    if (g_one_wait && !a[2] && (a[1] == 0u || (a[1] == INFINITE && wait_thread_listed()))) {
+        DWORD r;
+        do {
+            if (g_stopping != 0) {
+                return WAIT_FAILED;
+            }
+            r = WaitForSingleObjectEx(H(a[0]), a[1], a[1] == INFINITE);
+        } while (r == WAIT_IO_COMPLETION);
+        if (r == WAIT_FAILED) {
+            LAST_ERROR();
+        }
+        return r;
+    }
     if (g_stop_event != NULL) {
         HANDLE hh[2] = {H(a[0]), g_stop_event};
         DWORD r = WaitForMultipleObjectsEx(2u, hh, FALSE, a[1], (BOOL)a[2]);

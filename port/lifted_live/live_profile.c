@@ -292,6 +292,27 @@ static uint32_t x64_caller(uint64_t sp) {
     return 0u;
 }
 
+/* The translated function that called the stub x64_import or x64_probe (x64_stubs.asm), from a frame of the walk whose
+ * stack is at sp. CALL_C left there the 32 bytes of shadow space, 8 more where it had to align, then r11 (an address
+ * higher up this stack), then the return address, after the flags in x64_probe. The shadow space itself may hold old
+ * return addresses, which x64_caller would take first; it is the answer when the stack is not laid out so. */
+static uint32_t x64_stub_caller(uint64_t sp) {
+    uint64_t slot[8];
+    uint32_t i, k, entry = 0u;
+    if (g_x64_lo == 0u || !ReadProcessMemory(g_proc, (LPCVOID)(uintptr_t)sp, slot, sizeof slot, NULL)) {
+        return 0u;
+    }
+    for (i = 4u; i <= 5u; ++i) {
+        for (k = i + 1u; k <= i + 2u && slot[i] > sp && slot[i] - sp < (256u << 20); ++k) {
+            if (slot[k] > g_x64_lo && slot[k] < g_x64_hi) {
+                x64_insn(slot[k] - 1u, &entry);
+                return entry;
+            }
+        }
+    }
+    return x64_caller(sp);
+}
+
 /* Where an H line's helper is: lifted.dll!<rva of its function>, lifted.dll@<rva> without unwind data, or the
  * name of another module. */
 static void helper_where(uint64_t pc, char *out, size_t n) {
@@ -443,7 +464,7 @@ static void look(watched *w, DWORD ms) {
                     }
                 }
                 if (strcmp(sym->Name, "x64_import") == 0 || strcmp(sym->Name, "x64_probe") == 0) {
-                    guest = x64_caller(f.AddrStack.Offset); /* a stub has no unwind data: the walk ends here */
+                    guest = x64_stub_caller(f.AddrStack.Offset); /* a stub has no unwind data: the walk ends here */
                     break;
                 }
             } else if (pc >= g_lifted_lo && pc < g_lifted_hi && kind[0] == 'R' && (guest = lifted_entry(pc)) != 0u) {
@@ -456,7 +477,7 @@ static void look(watched *w, DWORD ms) {
                 kind = "R";
                 text = SymFromAddr(g_proc, pc, &off, sym) ? sym->Name : "live.exe";
                 if (strcmp(text, "x64_import") == 0 || strcmp(text, "x64_probe") == 0) {
-                    guest = x64_caller(depth == 0u ? ctx.Rsp : f.AddrStack.Offset);
+                    guest = depth == 0u ? x64_caller(ctx.Rsp) : x64_stub_caller(f.AddrStack.Offset);
                     break;
                 }
             }

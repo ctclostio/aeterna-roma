@@ -1,6 +1,6 @@
 """Checks generated/lifted/x64/game_x64.bin (translate.py) against the game's image, without starting the game.
 
-    python scripts/lift/x64/check_x64.py [code|entries|step|calls|nest|stop|bench|cases|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
+    python scripts/lift/x64/check_x64.py [code|entries|step|calls|nest|stop|bench|cases|native|nativebench|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
                                          [--cores efficiency|performance] [--address A]
 
 code      every translated instruction: its x64 code is disassembled again (capstone, 64-bit) and must be the text this
@@ -16,6 +16,9 @@ mutants   translations with one deliberate mistake each (MUTANTS): code, and ste
 calls     the same program: each function run from random states through both, with everything it calls.
 nest      calls, with imports that call the game back, leave such a call for a frame above it and end the thread.
 bench     calls, and the time per instruction both ways of the runs of 500 instructions or more.
+native    the same program: the native functions of live.exe --x64-native (x64_rt.h) against the same translated code
+          without them, from made-up states and from the calls --cases recorded at their resume points, when it is there.
+nativebench  the same program: those calls (without them a made-up frame), timed both ways on the first processor.
 cases     the same program: calls the game made, recorded by live.exe --native-capture, run again both ways, compared and
           timed, and timed with the native stand-ins on. --rounds N: the first N of each entry point (0: all).
           Both run below normal priority on the efficiency cores of a hybrid processor, out of the way of what the user
@@ -638,10 +641,35 @@ def same_records(folder: Path) -> int:
     return int(bad)
 
 
+# The bodies of test_x64_live.c that crash the host, and what the report of each has to hold.
+CRASHES = {"crash": ("exception c0000005", "the guest's main thread", "KERNEL32.dll!GetLastError"),
+           "hostfault": ("exception c0000005", "access: write of 0000000000000010", "not a guest thread"),
+           "overflow": ("exception c00000fd", "the guest's main thread", "KERNEL32.dll!GetLastError")}
+
+# What the 'player' body of test_x64_live.c has to print: its two runs share the shims, so comparing them alone would
+# pass a shim that is wrong in both.
+PLAYER = ("[t] C runtime: 1 0 1",
+          "[t] player: a relative write: fopen_s 0, the file in the profile 1, in the game folder 0",
+          "[t] player: a write elsewhere: fopen_s 13, the file 0, stopping 0",
+          "[t] stream 00000000, picture 00000000, handle 00000000, bitmap 24: 2 by 1, pixels 00000000, stream released 0",
+          "[t] InitOnceExecuteOnce 1 1, its function ran 1 times",
+          "exit code 0")
+
+def crash_report(folder: Path, want: tuple[str, ...]) -> tuple[int, list[str]]:
+    """(1 when the crash did not leave one report holding want and a minidump, the line that says what it left)."""
+    reports, dumps = sorted(folder.glob("crash_*.txt")), sorted(folder.glob("crash_*.dmp"))
+    text = reports[0].read_text(encoding="utf-8", errors="replace") if reports else ""
+    missing = [part for part in (*want, "host module: ", "minidump: ") if part not in text]
+    dumped = len(dumps) == 1 and dumps[0].read_bytes()[:4] == b"MDMP"
+    bad = len(reports) != 1 or bool(missing) or not dumped
+    return int(bad), [f"crash report: {len(reports)}, minidump {'yes' if dumped else 'NO'}"
+                      + (f", without {missing}" if missing else "")]
+
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
-    with a guest call nested in every import, the end by _exit and by a shim that crashes both ways, and with a record that
-    ends at a guest address, twice each. They run side by side."""
+    with a guest call nested in every import, with --one-wait 1 and with --import-fast 0, the end by _exit and by a shim that crashes both ways, and with a record that
+    ends at a guest address, twice each. They run side by side. Each --x64 1 run must say that it entered translated
+    code, and no other may."""
     import os
     import shutil
     import subprocess
@@ -649,17 +677,23 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
-            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
+            **{f"{name}, one wait": (x64, "", ["--one-wait", "1"]) for name, x64 in (("lifted", "0"), ("x64", "1"))},
+            "x64, shared counts": ("1", "", ["--import-fast", "0"]),
+            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash", "player", "hostfault", "overflow") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
     for name in ("l1", "l2", "x1", "x2"):
         runs[f"{'x64' if name[0] == 'x' else 'lifted'}, record {name[1]}"] = (str(int(name[0] == "x")), "record", ["--record", str(folder / name)])
     for k, (name, (x64, body, more)) in enumerate(runs.items()):
         profile = folder / str(k)
         profile.mkdir()
+        game = IMAGE_PATH.parent
+        if body == "player": # its relative write must not reach the installed game's folder when the redirect is broken
+            game = folder / f"{k}_game"  # a name that starts with the profile's, and is not inside it (write_inside)
+            game.mkdir()
         with open(folder / f"{k}.txt", "wb") as log:
             started[name] = (folder / f"{k}.txt", profile, subprocess.Popen(
-                [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(IMAGE_PATH.parent), "--profile", str(profile),
-                 "--max-insns", "0", "--x64", x64, *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
+                [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(game), "--profile", str(profile),
+                 "--max-insns", "0", "--x64", x64, "--crash-dir", str(profile / "crash"), *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
                 stderr=subprocess.STDOUT, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS))
     for name, (log, profile, proc) in started.items():
         try:
@@ -669,9 +703,25 @@ def live(build: bool) -> int:
             code = "none: it did not end in 100 s"
         text = log.read_text(encoding="utf-8", errors="replace").replace(str(profile), "<profile>")
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
+        if runs[name][1] in CRASHES:
+            report = crash_report(profile / "crash", CRASHES[runs[name][1]])
+            said[name] += report[1]
+            bad += report[0]
+        if runs[name][1] == "player" and said[name] != list(PLAYER):
+            bad += 1
+            print("\n".join(["  NOT what the player body has to say:", *("       " + line for line in said[name])]))
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
-        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
+        # the C runtime's start-up, before any body: 5 calls and what they return to after imports; none in a lifted run
+        entered = [int(n) for n in re.findall(r"^x64: entered (\d+) times", text, re.M)]
+        if (min(entered, default=0) > 0) != (runs[name][0] == "1"):
+            bad += 1
+            print(f"  WRONG CODE: --x64 {runs[name][0]}, and translated code was entered {entered or 'no'} times")
+        failed = [line for line in said[name] if "FAILED" in line]  # what a run says of itself, the same both ways or not
+        bad += len(failed)
+        print("".join(f"  {line}\n" for line in failed), end="")
+        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "player": "lifted, player", "hostfault": "lifted, hostfault",
+                          "overflow": "lifted, overflow", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
                 bad += 1
@@ -685,7 +735,8 @@ def live(build: bool) -> int:
 
 def profile(build: bool) -> int:
     """live_profile.exe (scripts/lift/profile_live.py's sampler) on test_x64_live.exe, translated and busy for a second:
-    it must name the translated functions that sort, and the ones the imports are called from."""
+    it must name the translated functions that sort, and the ones the imports are called from, which all are functions of
+    the C runtime (from 0x11680000)."""
     import os
     import subprocess
     import tempfile
@@ -709,15 +760,35 @@ def profile(build: bool) -> int:
             imports[row[6]] += int(row[4])
     known = imports.total() - imports["00000000"]
     # __stricmp_l's loop, and the two functions _errno calls that read its per-thread data (test_x64_live.c busy)
-    ok = run.returncode == 0 and code.most_common(1)[0][0] == "116d74e3" and known >= 0.9 * imports.total() > 0
+    elsewhere = sum(n for entry, n in imports.items() if 0 < int(entry, 16) < 0x11680000)
+    ok = run.returncode == 0 and code.most_common(1)[0][0] == "116d74e3" and known >= 0.9 * imports.total() > 0 and not elsewhere
     print(f"profile: {'passed' if ok else 'FAILED'}: exit code {run.returncode}; translated code {code.most_common(4)}; imports called from "
-          f"{imports.most_common(4)}")
+          f"{imports.most_common(4)}; {elsewhere} of {imports.total()} cycles from outside the C runtime")
     return not ok
 
 
 # all: what each check runs with, side by side; about a minute on 16 efficiency cores.
 ALL = (["code", "--jobs", "10"], ["entries"], ["stop", "--jobs", "2"], ["step", "--jobs", "4"], ["calls", "--jobs", "4", "--rounds", "2"],
-       ["nest", "--jobs", "4", "--rounds", "2"], ["live"])
+       ["nest", "--jobs", "4", "--rounds", "2"], ["native"], ["live"])
+
+
+def native(what: str, file: Path, rounds: int, seed: int, build: bool, cases: Path) -> int:
+    """test_x64.exe native / nativebench, one process; nativebench on the first processor, a performance core here."""
+    import ctypes  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    import build_live  # noqa: PLC0415
+    exe, live = build_test() if build else translate.OUT.parent / "test_x64.exe", build_live.OUT
+    if what == "nativebench":
+        ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(-1), ctypes.c_size_t(1))
+    run = subprocess.run([str(exe), str(live / "image.bin"), str(file), str(build_live.stack_bytes_table()), what, "0", "1",
+                          str(rounds), str(seed), "0", "1", *([str(cases)] if cases.exists() else [])],
+                         env={**os.environ, "PATH": f"{live};{os.environ['PATH']}"}, capture_output=True, text=True, errors="replace")
+    lines = (run.stdout + run.stderr).strip().splitlines()
+    summary = [line for line in lines if line.startswith(("DIFF", "BENCH", "x64_flags_of", f"{what}: "))]
+    print("\n".join(summary if run.returncode == 0 else lines[-30:]))
+    return run.returncode != 0
 
 
 def everything(seed: int, build: bool) -> int:
@@ -743,7 +814,7 @@ def everything(seed: int, build: bool) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "profile", "all", "left"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "native", "nativebench", "mutants", "live", "profile", "all", "left"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -764,6 +835,8 @@ def main(argv=None) -> int:
         return left(args.file, args.live_cov)
     if args.what == "all":
         return everything(args.seed, not args.no_build)
+    if args.what in ("native", "nativebench"):
+        return native(args.what, args.file, args.rounds if args.rounds > 1 else 2000, args.seed, not args.no_build, args.cases)
     if args.what == "live":
         return live(not args.no_build)
     if args.what == "mutants":

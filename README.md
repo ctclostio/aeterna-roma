@@ -372,12 +372,16 @@ layers.
   `scripts/lift/check_live_rt.py` (gate step `live-rt`) holds the runtime's
   own code, `live_rt.c`, to what it stands in for (at `e99317d`: 601,524 cases, 0
   mismatches, 8 of 8 mutants caught).
-- **Game code translated to x64 (a separate axis, off by default, not yet run
-  in the game):** `live.exe --x64 1` replaces the lifted functions by the
+- **Game code translated to x64 (a separate axis, off by default):**
+  `live.exe --x64 1` replaces the lifted functions by the
   image's instructions translated one at a time into x64 machine code. Outside
   the game it leaves the same registers, flags, floating-point state and memory
   as the lifted C in every check, the 1,519,358 instructions a battle run
-  executes all among them, at 1.69 cycles per instruction against 9.45. It is no
+  executes all among them, at 1.69 cycles per instruction against 9.45. In the
+  game (2026-12-22) all 388 ticks of the Pydna replay are the original's, the
+  first frame comes after 11 s in place of 79, that battle runs at 94.6 frames a
+  second in place of 20.8 (the original: 213), and an AI round of the campaign
+  takes 7.2 s. It is no
   decompilation and changes none of the figures above
   (`docs/lifted_tier.md`, "The game's code translated to x64").
 - **Next x64 milestone:** on the lifted tier. The owner's goal for the phase

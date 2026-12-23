@@ -14,6 +14,11 @@
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
  * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
  * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
+ * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only the range
+ * they locked (1), every page written as elsewhere (0, the default: in the Pydna battle 1 cost the main thread 7% more
+ * cycles a frame), or as 0 with writes outside the range stopping the run (check; d3d11_bridge.h).
+ * --d3d11-speed N: the mask of what the bridge's Map does for speed, 7 (all, the default): 1 aligned shadows, 2 cached
+ * resource facts, 4 streaming-load fills (d3d11_bridge.h).
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -50,15 +55,18 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <olectl.h>
 #include <psapi.h>
 #include <gameux.h>
 #include <rpc.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <dbghelp.h>
 
 #pragma warning(disable : 4996) /* GetVersion, GetVersionEx: the guest asks for them */
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "d3d9.lib")
 #pragma comment(lib, "dinput8.lib")
 #pragma comment(lib, "dxguid.lib")
@@ -132,6 +140,8 @@ static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
+static int g_d3d11_range = 0; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
+static unsigned g_d3d11_speed = 7u; /* --d3d11-speed: a mask of D3D11_BRIDGE_SPEED_ (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -152,6 +162,26 @@ static volatile LONG g_d3d_fail_logged = 0;
 static HWND g_main_hwnd = NULL;
 #include "live_input.c"
 static inp_state g_inp; /* --input; read and changed under g_win_lock */
+/* The frame --input's events and --screenshots' onK+F count: presented frames, but at most SCRIPT_FPS of them a
+ * second. The game's dialogs and screens come up in seconds; a script written at 30 frames a second or fewer must
+ * not click before them when the frames come faster (a loading screen presents thousands a second). Lines that name a
+ * frame print g_present_count. */
+#define SCRIPT_FPS 30
+static volatile LONG64 g_script_frame = 0;
+static void script_frame_presented(void) { /* the thread that presents */
+    static LONGLONG next, period;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (period == 0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        period = f.QuadPart / SCRIPT_FPS;
+        next = now.QuadPart;
+    }
+    if (now.QuadPart < next) return;
+    next = now.QuadPart - next > period ? now.QuadPart + period : next + period;
+    _InterlockedIncrement64(&g_script_frame);
+}
 /* --stop-after (live_input.c, inp_parse_stop_after): armed once, by the first hit of its probe or the first game log
  * line holding its text; a host thread then ends the run its seconds later, as --max-seconds does. */
 static inp_stop_after g_stop_after;
@@ -264,6 +294,8 @@ static volatile LONG64 g_other_steps, g_other_transfers;
 static int g_x64;        /* --x64 0|1: the game's code runs translated to x64 (x64_rt.h) */
 static int g_player;     /* --player 0|1: a person plays (scripts/lift/play.py), so the game may move the pointer, use the
                           * clipboard and open web pages; in every other run those are the user's, who is doing something else */
+static int g_import_fast = 1; /* --import-fast 0|1: import calls counted per thread (imp_calls), and CloseHandle takes g_lock only
+                                 * for a mapping pseudo-handle */
 static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
 
 /* Sets g_stopping or g_exit_tid. A thread in lifted code sees it at its next transfer; one in translated code at the
@@ -275,6 +307,8 @@ static void guest_interrupt(volatile long *flag, long value) {
         VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);
     }
 }
+
+static void stop_waits(void); /* live_sync.c: ends the waits of the guest threads */
 
 static void stop(const char *fmt, ...) {
     va_list ap;
@@ -293,9 +327,7 @@ static void stop(const char *fmt, ...) {
             g_stop_ring[i] = g_ring[i];
         }
         guest_interrupt(&g_stopping, 1);
-        if (g_stop_event != NULL) {
-            SetEvent(g_stop_event);
-        }
+        stop_waits();
     }
     LeaveCriticalSection(&g_stop_lock);
     va_end(ap);
@@ -442,8 +474,10 @@ static uint32_t vm_alloc_locked(uint32_t addr, uint32_t size, uint32_t type) {
     if (size == 0u || size > g_vm_hi - VM_LO) {
         return 0u;
     }
-    if (addr == 0u || ((type & MEM_RESERVE) != 0u && g_pstate[addr >> 12] == PG_FREE)) {
-        /* New allocation, 64 KiB aligned: at addr, or first fit from the bottom (from the top for MEM_TOP_DOWN). */
+    if (addr == 0u || (type & MEM_RESERVE) != 0u) {
+        /* New allocation, 64 KiB aligned: at addr, or first fit from the bottom (from the top for MEM_TOP_DOWN). At an
+         * addr that is not free it fails, with MEM_COMMIT too: the game finds a place for a file view by reserving and
+         * freeing it (0x10102f90), and another thread may have it by the time it asks for it. */
         uint32_t pages = (uint32_t)(((uint64_t)size + (addr & 0xffffu) + 0xffffu) >> 16) << 4, run = 0u;
         if (addr != 0u) {
             lo = addr & ~0xffffu;
@@ -589,6 +623,51 @@ typedef struct import {
 
 static import g_imp[MAX_IMPORTS];
 static uint32_t g_nimp, g_static_imports;
+
+/* Calls by import. With --import-fast 1 each thread counts in its own block, so that no call writes a line another thread
+ * writes; import.calls has the calls of the rest (--import-fast 0, no shim, no block). A block is never freed: a thread
+ * that ends leaves it, counts and all, to the next new one. imp_calls adds them up. */
+typedef struct call_counts {
+    uint64_t n[MAX_IMPORTS];
+    struct call_counts *next, *next_free;
+} call_counts;
+static SRWLOCK g_counts_lock = SRWLOCK_INIT;
+static call_counts *g_counts, *g_counts_free;
+static __declspec(thread) call_counts *t_counts;
+
+static call_counts *counts_take(void) {
+    call_counts *b;
+    AcquireSRWLockExclusive(&g_counts_lock);
+    b = g_counts_free;
+    if (b != NULL) {
+        g_counts_free = b->next_free;
+    } else if ((b = calloc(1u, sizeof *b)) != NULL) {
+        b->next = g_counts;
+        g_counts = b;
+    }
+    ReleaseSRWLockExclusive(&g_counts_lock);
+    return t_counts = b;
+}
+static void counts_leave(void) {
+    if (t_counts != NULL) {
+        AcquireSRWLockExclusive(&g_counts_lock);
+        t_counts->next_free = g_counts_free;
+        g_counts_free = t_counts;
+        ReleaseSRWLockExclusive(&g_counts_lock);
+        t_counts = NULL;
+    }
+}
+static uint64_t imp_calls(uint32_t k) {
+    const call_counts *b;
+    uint64_t n;
+    AcquireSRWLockShared(&g_counts_lock);
+    n = (uint64_t)g_imp[k].calls;
+    for (b = g_counts; b != NULL; b = b->next) {
+        n += b->n[k];
+    }
+    ReleaseSRWLockShared(&g_counts_lock);
+    return n;
+}
 static char g_mod[128][64];
 static uint32_t g_nmod;
 static const shim *find_shim(const char *dll, const char *name);
@@ -729,7 +808,7 @@ static DWORD WINAPI stop_after_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_event_stop_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -782,7 +861,7 @@ static void input_log(const char *text) {
         uint64_t cur = (uint64_t)g_present_count;
         int fired;
         EnterCriticalSection(&g_win_lock);
-        fired = inp_log(&g_inp, text, cur);
+        fired = inp_log(&g_inp, text, (uint64_t)g_script_frame, GetTickCount64());
         LeaveCriticalSection(&g_win_lock);
         if (fired) {
             printf("[input] on:%s came at frame %llu\n", g_inp.trigger[g_inp.fired - 1], (unsigned long long)cur);
@@ -1968,6 +2047,31 @@ SHIM(SystemParametersInfoW) {
     }
 }
 
+/* With --player 1 the box is the host's and the guest gets the person's answer; without it the box ends the run. It is
+ * owned by the game's window when this thread has that window: another thread's may be waiting for this one, and owning
+ * sends it messages. The pointer is free and visible while the box is up. */
+static uint32_t message_box(const void *text, const void *title, uint32_t type, int wide) {
+    HWND owner = g_main_hwnd != NULL && GetWindowThreadProcessId(g_main_hwnd, NULL) == GetCurrentThreadId() ? g_main_hwnd : NULL;
+    RECT clip;
+    int shown = 0, clipped = GetClipCursor(&clip), r;
+    ClipCursor(NULL);
+    while (++shown < 64 && ShowCursor(TRUE) < 0) {
+    }
+    if (owner == NULL) {
+        type |= MB_SETFOREGROUND | MB_TOPMOST;
+    }
+    r = wide ? MessageBoxW(owner, text, title, type) : MessageBoxA(owner, text, title, type);
+    LAST_ERROR();
+    while (shown-- > 0) {
+        ShowCursor(FALSE);
+    }
+    if (clipped) {
+        ClipCursor(&clip);
+    }
+    printf("[message] answered %d\n", r);
+    return (uint32_t)r;
+}
+
 SHIM(MessageBoxW) {
     char text[512] = "", title[256] = "";
     if (a[1] != 0u) {
@@ -1975,6 +2079,10 @@ SHIM(MessageBoxW) {
     }
     if (a[2] != 0u) {
         narrow(a[2], title, sizeof title);
+    }
+    if (g_player) {
+        printf("[message] guest MessageBoxW [%s]: %s\n", title, text);
+        return message_box(PTR(a[1]), PTR(a[2]), a[3], 1);
     }
     fprintf(stderr, "guest MessageBoxW [%s]: %s\n", title, text);
     stop("guest called MessageBoxW(%s: %s)", title, text);
@@ -1984,6 +2092,10 @@ SHIM(MessageBoxW) {
 SHIM(MessageBoxA) {
     const char *text = a[1] != 0u ? (const char *)GP(a[1]) : "";
     const char *title = a[2] != 0u ? (const char *)GP(a[2]) : "";
+    if (g_player) {
+        printf("[message] guest MessageBoxA [%s]: %s\n", title, text);
+        return message_box(PTR(a[1]), PTR(a[2]), a[3], 0);
+    }
     fprintf(stderr, "guest MessageBoxA [%s]: %s\n", title, text);
     stop("guest called MessageBoxA(%s: %s)", title, text);
     return IDCANCEL;
@@ -2047,7 +2159,10 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
     ClientToScreen(g_main_hwnd, &origin);
     GetClientRect(g_main_hwnd, &client);
     EnterCriticalSection(&g_win_lock);
-    found = inp_next(&g_inp, cur, wmin, wmax, (flags & PM_REMOVE) != 0u, origin,
+    if (inp_wait(&g_inp, (uint64_t)g_script_frame, GetTickCount64())) {
+        printf("[input] %s was over at frame %llu\n", g_inp.trigger[g_inp.fired - 1], (unsigned long long)cur);
+    }
+    found = inp_next(&g_inp, (uint64_t)g_script_frame, wmin, wmax, (flags & PM_REMOVE) != 0u, origin,
                      (SIZE){client.right - client.left, client.bottom - client.top}, out);
     LeaveCriticalSection(&g_win_lock);
     if (found) {
@@ -2214,9 +2329,13 @@ static uint32_t map_view(const uint32_t *a) {
         return 0u;
     }
     size = (uint32_t)size64;
+    if ((a[5] & 0xffffu) != 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MAPPED_ALIGNMENT);
+        return 0u;
+    }
     guest = vm_alloc(a[5], size, MEM_RESERVE | MEM_COMMIT);
     if (guest == 0u) {
-        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        wr32(FS_BASE + TEB_LAST_ERROR, a[5] != 0u ? ERROR_INVALID_ADDRESS : ERROR_NOT_ENOUGH_MEMORY);
         return 0u;
     }
     if (g_maps[i].hmap != NULL) {
@@ -2282,23 +2401,30 @@ SHIM(UnmapViewOfFile) {
 
 /* Kernel objects are the host's; a handle value fits 32 bits. */
 #define HANDLE32(h) ((uint32_t)(uintptr_t)(h))
+/* SH_FREE: the host's call needs no lock. g_maps, which the file-mapping shims use under g_lock, does; with --import-fast 0
+ * the whole shim takes it, as they do. */
 SHIM(CloseHandle) {
-    if ((a[0] & 0xfffffc00u) == 0x00e00000u) {
+    const int mapping = (a[0] & 0xfffffc00u) == 0x00e00000u, locked = mapping || !g_import_fast;
+    uint32_t r = 0u;
+    if (locked) {
+        EnterCriticalSection(&g_lock);
+    }
+    if (mapping && (a[0] - 0x00e00000u) >> 2 < 256u && g_maps[(a[0] - 0x00e00000u) >> 2].in_use) {
         uint32_t i = (a[0] - 0x00e00000u) >> 2;
-        if (i < 256u && g_maps[i].in_use) {
-            if (g_maps[i].hmap != NULL) {
-                CloseHandle(g_maps[i].hmap);
-            }
-            g_maps[i].in_use = 0;
-            g_maps[i].hmap = NULL;
-            return 1u;
+        if (g_maps[i].hmap != NULL) {
+            CloseHandle(g_maps[i].hmap);
         }
-    }
-    {
-        uint32_t r = (uint32_t)CloseHandle(H(a[0]));
+        g_maps[i].in_use = 0;
+        g_maps[i].hmap = NULL;
+        r = 1u;
+    } else {
+        r = (uint32_t)CloseHandle(H(a[0]));
         LAST_ERROR();
-        return r;
     }
+    if (locked) {
+        LeaveCriticalSection(&g_lock);
+    }
+    return r;
 }
 SHIM(DuplicateHandle) {
     HANDLE out = NULL;
@@ -2384,12 +2510,15 @@ static void worker_named(lift_ctx *c, uint32_t start) {
     printf("[thread] host thread %lu runs guest thread %08x\n", GetCurrentThreadId(), start);
 }
 
+static void crash_stack_reserve(void);
+
 static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     worker_start *p = (worker_start *)raw;
     uint32_t i, args[3] = {LM_IMAGE_BASE, DLL_THREAD_ATTACH, 0u};
     DWORD exit_code = 0u;
     int stopped = 0;
 
+    crash_stack_reserve();
     g_c = live_ctx_create_worker(g_pt);
     worker_track(g_c, 1);
     worker_named(g_c, p->start);
@@ -2438,6 +2567,8 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
         }
     }
 
+    counts_leave();
+    wait_thread_ended();
     worker_track(g_c, 0); /* its steps go to g_other_steps */
     _InterlockedExchangeAdd64(&g_other_transfers, (LONG64)g_thread_transfers);
     if (g_stopping == 0) {
@@ -2566,45 +2697,124 @@ SHIM(GetExitCodeThread) {
 }
 
 /* ---- shims: files ------------------------------------------------------------------------------
- * Files are the host's. Opening for write, creating and deleting stop the
- * run unless --allow-writes is given, so a fault in the port cannot damage
- * the installed game or its saved settings while it is being brought up. */
+ * Files are the host's. Opening for write, creating and deleting outside
+ * --profile stop the run unless --allow-writes is given, so a fault in the
+ * port cannot damage the installed game or its saved settings while it is
+ * being brought up. With --player 1 they do not stop it (write_target). */
 
 static int g_allow_writes;
 static char g_profile[MAX_PATH]; /* stands for the user's application-data folders; writes below it are allowed */
 static HANDLE g_find[256];
 
-static int write_allowed(const char *what, const char *path_a, const wchar_t *path_w) {
-    char narrow_path[MAX_PATH] = "", full[MAX_PATH] = "";
+/* Whether the guest may write path where it says: below --profile, or anywhere with --allow-writes 1. full is the path
+ * it names. */
+static int write_inside(const char *path_a, const wchar_t *path_w, char full[MAX_PATH]) {
+    char narrow_path[MAX_PATH] = "";
+    size_t n = strlen(g_profile);
+    full[0] = '\0';
     if (path_a == NULL) {
         WideCharToMultiByte(CP_ACP, 0, path_w, -1, narrow_path, sizeof narrow_path, NULL, NULL);
         path_a = narrow_path;
     }
-    GetFullPathNameA(path_a, sizeof full, full, NULL);
-    if (g_allow_writes || (g_profile[0] != '\0' && _strnicmp(full, g_profile, strlen(g_profile)) == 0)) {
+    GetFullPathNameA(path_a, MAX_PATH, full, NULL);
+    return g_allow_writes || (n != 0u && _strnicmp(full, g_profile, n) == 0
+                              && (g_profile[n - 1u] == '\\' || full[n] == '\\' || full[n] == '\0')); /* not <profile>_x */
+}
+
+/* Where the guest's write to path goes. Inside (write_inside): path. Else without --player 1 the run stops. With it the
+ * run goes on: a path below the game's folder, which is where a relative one goes, is the same path below
+ * <profile>\game_folder (in to, its directories made); any other is NULL with ERROR_ACCESS_DENIED. Nothing is written
+ * in the game's folder. A file written this way is not found again at the path the guest named. */
+static const wchar_t *write_target(const char *what, const wchar_t *path, wchar_t to[MAX_PATH]) {
+    char full_a[MAX_PATH];
+    wchar_t full[MAX_PATH], game[MAX_PATH], profile[MAX_PATH], *slash;
+    DWORD n, g;
+    if (write_inside(NULL, path, full_a)) {
+        return path;
+    }
+    if (!g_player) {
+        stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full_a);
+        return NULL;
+    }
+    n = path != NULL ? GetFullPathNameW(path, MAX_PATH, full, NULL) : 0u;
+    g = MultiByteToWideChar(CP_ACP, 0, g_game_dir, -1, profile, MAX_PATH) > 1 ? GetFullPathNameW(profile, MAX_PATH, game, NULL) : 0u;
+    while (g != 0u && g < MAX_PATH && game[g - 1u] == L'\\') {
+        game[--g] = L'\0';
+    }
+    if (n != 0u && n < MAX_PATH && g != 0u && g < MAX_PATH && _wcsnicmp(full, game, g) == 0
+        && (full[g] == L'\\' || full[g] == L'\0')
+        && MultiByteToWideChar(CP_ACP, 0, g_profile, -1, profile, MAX_PATH) > 1
+        && _snwprintf_s(to, MAX_PATH, _TRUNCATE, L"%ls\\game_folder%ls", profile, full + g) > 0) {
+        wchar_t parent[MAX_PATH];
+        wcscpy_s(parent, MAX_PATH, to);
+        if ((slash = wcsrchr(parent, L'\\')) != NULL) {
+            *slash = L'\0';
+            SHCreateDirectoryExW(NULL, parent, NULL);
+        }
+        printf("[write] %s %s goes to %ls\n", what, full_a, to);
+        return to;
+    }
+    printf("[write] %s %s refused: outside the profile\n", what, full_a);
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+    return NULL;
+}
+/* For a caller that can only write the path as it is (lua_bind.c): 0 when the path is not inside. */
+static int write_allowed(const char *what, const char *path_a, const wchar_t *path_w) {
+    char full[MAX_PATH];
+    if (write_inside(path_a, path_w, full)) {
         return 1;
     }
-    stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full);
+    if (!g_player) {
+        stop("%s wants to write %s (outside --profile; pass --allow-writes 1 to permit)", what, full);
+    } else {
+        printf("[write] %s %s refused: outside the profile\n", what, full);
+    }
     return 0;
+}
+/* write_target for the bridge's file (d3d11_bridge.c, D3DX11SaveTextureToFileA: the screenshot): the path to write, or
+ * NULL. D3DX makes no directory, so with --player 1 the path's directories are made here. */
+static const char *write_path_a(const char *what, const char *path, char out[MAX_PATH]) {
+    wchar_t wide[MAX_PATH] = L"", to[MAX_PATH], full[MAX_PATH], *slash;
+    const wchar_t *target;
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH);
+    if ((target = write_target(what, wide, to)) == NULL) {
+        return NULL;
+    }
+    if (g_player && GetFullPathNameW(target, MAX_PATH, full, NULL) - 1u < MAX_PATH - 1u && (slash = wcsrchr(full, L'\\')) != NULL) {
+        *slash = L'\0';
+        SHCreateDirectoryExW(NULL, full, NULL);
+    }
+    if (target == wide) {
+        return path;
+    }
+    return WideCharToMultiByte(CP_ACP, 0, target, -1, out, MAX_PATH, NULL, NULL) != 0 ? out : NULL;
 }
 static int is_write(uint32_t access, uint32_t disposition) {
     return (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)) != 0u || disposition != OPEN_EXISTING;
 }
 SHIM(CreateFileA) {
     uint32_t r;
-    if (is_write(a[1], a[4]) && !write_allowed("CreateFileA", PTR(a[0]), NULL)) {
-        return 0xffffffffu;
+    wchar_t wide[MAX_PATH] = L"", to[MAX_PATH];
+    const wchar_t *target = wide;
+    if (is_write(a[1], a[4])) {
+        MultiByteToWideChar(CP_ACP, 0, PTR(a[0]), -1, wide, MAX_PATH);
+        if ((target = write_target("CreateFileA", wide, to)) == NULL) {
+            return 0xffffffffu;
+        }
     }
-    r = HANDLE32(CreateFileA(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
+    r = HANDLE32(target != wide ? CreateFileW(target, a[1], a[2], NULL, a[4], a[5], NULL)
+                                : CreateFileA(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
     LAST_ERROR();
     return r;
 }
 SHIM(CreateFileW) {
     uint32_t r;
-    if (is_write(a[1], a[4]) && !write_allowed("CreateFileW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = PTR(a[0]);
+    if (is_write(a[1], a[4]) && (target = write_target("CreateFileW", target, to)) == NULL) {
         return 0xffffffffu;
     }
-    r = HANDLE32(CreateFileW(PTR(a[0]), a[1], a[2], NULL, a[4], a[5], NULL));
+    r = HANDLE32(CreateFileW(target, a[1], a[2], NULL, a[4], a[5], NULL));
     LAST_ERROR();
     return r;
 }
@@ -2778,50 +2988,59 @@ SHIM(GetFileInformationByHandle) {
 SHIM(SetEndOfFile) { uint32_t r = (uint32_t)SetEndOfFile(H(a[0])); LAST_ERROR(); return r; }
 SHIM(FlushFileBuffers) { uint32_t r = (uint32_t)FlushFileBuffers(H(a[0])); LAST_ERROR(); return r; }
 SHIM(CreateDirectoryW) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target;
     DWORD attrs = GetFileAttributesW(PTR(a[0]));
     if (attrs != INVALID_FILE_ATTRIBUTES) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ALREADY_EXISTS);
         return 0u;
     }
-    if (!write_allowed("CreateDirectoryW", NULL, PTR(a[0]))) {
+    if ((target = write_target("CreateDirectoryW", PTR(a[0]), to)) == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)CreateDirectoryW(PTR(a[0]), NULL);
+        uint32_t r = (uint32_t)CreateDirectoryW(target, NULL);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(DeleteFileW) {
-    if (!write_allowed("DeleteFileW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = write_target("DeleteFileW", PTR(a[0]), to);
+    if (target == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)DeleteFileW(PTR(a[0]));
+        uint32_t r = (uint32_t)DeleteFileW(target);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(MoveFileExW) {
-    if (!write_allowed("MoveFileExW(src)", NULL, PTR(a[0])) || !write_allowed("MoveFileExW(dst)", NULL, PTR(a[1]))) {
+    wchar_t to_src[MAX_PATH], to_dst[MAX_PATH];
+    const wchar_t *src = write_target("MoveFileExW(src)", PTR(a[0]), to_src);
+    const wchar_t *dst = src != NULL && a[1] != 0u ? write_target("MoveFileExW(dst)", PTR(a[1]), to_dst) : NULL;
+    if (src == NULL || (a[1] != 0u && dst == NULL)) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)MoveFileExW(PTR(a[0]), PTR(a[1]), a[2]);
+        uint32_t r = (uint32_t)MoveFileExW(src, dst, a[2]);
         LAST_ERROR();
         return r;
     }
 }
 SHIM(SetFileAttributesW) {
-    if (!write_allowed("SetFileAttributesW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *target = write_target("SetFileAttributesW", PTR(a[0]), to);
+    if (target == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = (uint32_t)SetFileAttributesW(PTR(a[0]), a[1]);
+        uint32_t r = (uint32_t)SetFileAttributesW(target, a[1]);
         LAST_ERROR();
         return r;
     }
@@ -2846,12 +3065,14 @@ SHIM(GetTempPathW) {
     }
 }
 SHIM(GetTempFileNameW) {
-    if (a[2] == 0u && !write_allowed("GetTempFileNameW", NULL, PTR(a[0]))) {
+    wchar_t to[MAX_PATH];
+    const wchar_t *dir = PTR(a[0]);
+    if (a[2] == 0u && (dir = write_target("GetTempFileNameW", dir, to)) == NULL) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
         return 0u;
     }
     {
-        uint32_t r = GetTempFileNameW(PTR(a[0]), PTR(a[1]), a[2], PTR(a[3]));
+        uint32_t r = GetTempFileNameW(dir, PTR(a[1]), a[2], PTR(a[3]));
         LAST_ERROR();
         return r;
     }
@@ -2874,6 +3095,8 @@ static com_iface g_ifaces[] = {
     {"IDirect3D9", {0x81bdcbaau, 0x64d4u, 0x426du, {0xaeu, 0x8du, 0xadu, 0x01u, 0x47u, 0xf4u, 0x27u, 0x5cu}}, 17u, 0u},
     {"IDirectInput8W", {0xbf798031u, 0x483au, 0x4da2u, {0xaau, 0x99u, 0x5du, 0x64u, 0xedu, 0x36u, 0x97u, 0x00u}}, 11u, 0u},
     {"IDirectInputDevice8W", {0x54d41081u, 0xdc15u, 0x4833u, {0xa4u, 0x1bu, 0x74u, 0x8fu, 0x73u, 0xa3u, 0x81u, 0x79u}}, 32u, 0u},
+    {"IStream", {0x0000000cu, 0x0000u, 0x0000u, {0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}}, 14u, 0u},
+    {"IPicture", {0x7bf80980u, 0xbf32u, 0x101au, {0x8bu, 0xbbu, 0x00u, 0xaau, 0x00u, 0x30u, 0x0cu, 0xabu}}, 17u, 0u},
 };
 static struct {
     uint32_t guest; /* guest object: one dword, the vtable pointer */
@@ -3302,8 +3525,11 @@ SHIM(SHCreateDirectoryExW) {
     if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
         return (uint32_t)ERROR_ALREADY_EXISTS; /* what the call answers for an existing directory; nothing is written */
     }
-    return write_allowed("SHCreateDirectoryExW", NULL, PTR(a[1])) ? (uint32_t)SHCreateDirectoryExW(NULL, PTR(a[1]), NULL)
-                                                                   : (uint32_t)ERROR_ACCESS_DENIED;
+    {
+        wchar_t to[MAX_PATH];
+        const wchar_t *target = write_target("SHCreateDirectoryExW", PTR(a[1]), to);
+        return target != NULL ? (uint32_t)SHCreateDirectoryExW(NULL, target, NULL) : (uint32_t)ERROR_ACCESS_DENIED;
+    }
 }
 SHIM(PathAppendW) { return (uint32_t)PathAppendW(PTR(a[0]), PTR(a[1])); }
 
@@ -4571,6 +4797,231 @@ SHIM(BinkGetError) {
     return g_bink_err;
 }
 
+/* ---- shims: what only an unusual session reaches --------------------------------------------- */
+
+/* The window of the suspicious-pack question (procedure 0x11302f30, pictures 0x11302d70) and what follows its answer
+ * (0x11303a90). */
+SHIM(DrawTextW) { (void)c; return (uint32_t)DrawTextW(H32(HDC, a[0]), PTR(a[1]), (int)a[2], PTR(a[3]), a[4]); }
+/* A bitmap (BITMAP is 24 bytes to the guest, its pixel pointer 0: host memory) or a font (LOGFONTW is the same). */
+SHIM(GetObjectW) {
+    HGDIOBJ object = H32(HGDIOBJ, a[0]);
+    BITMAP b;
+    (void)c;
+    if (GetObjectType(object) == OBJ_FONT) {
+        return (uint32_t)GetObjectW(object, (int)a[1], PTR(a[2]));
+    }
+    if (GetObjectType(object) != OBJ_BITMAP || (a[2] != 0u && a[1] < 24u)) {
+        return 0u;
+    }
+    if (a[2] == 0u) {
+        return 24u;
+    }
+    if (GetObjectW(object, sizeof b, &b) == 0) {
+        return 0u;
+    }
+    memcpy(GP(a[2]), &b, 20u);
+    wr32(a[2] + 20u, 0u);
+    return 24u;
+}
+/* The pixels are host memory the guest cannot address: it is given 0. Its caller (0x11302eb5) draws into the bitmap
+ * with GDI and does not read the pointer. */
+SHIM(CreateDIBSection) {
+    void *bits = NULL;
+    HBITMAP bitmap = CreateDIBSection(H32(HDC, a[0]), PTR(a[1]), a[2], &bits, a[4] != 0u ? H(a[4]) : NULL, a[5]);
+    (void)c;
+    LAST_ERROR();
+    if (a[3] != 0u) {
+        wr32(a[3], 0u);
+    }
+    return (uint32_t)(uintptr_t)bitmap;
+}
+/* The guest's block is copied to a host one, which the stream owns; with fDeleteOnRelease the guest's is freed here. */
+SHIM(CreateStreamOnHGlobal) {
+    const uint32_t size = a[0] != 0u && blk_class(a[0], "CreateStreamOnHGlobal") != 0u ? rd32(a[0] - 8u) : 0u;
+    HGLOBAL host = GlobalAlloc(GMEM_MOVEABLE, size);
+    IStream *stream = NULL;
+    void *to;
+    uint32_t guest;
+    HRESULT hr;
+    (void)c;
+    wr32(a[2], 0u);
+    if (host == NULL || (to = GlobalLock(host)) == NULL) {
+        return (uint32_t)E_OUTOFMEMORY;
+    }
+    if (size != 0u) {
+        memcpy(to, GP(a[0]), size);
+    }
+    GlobalUnlock(host);
+    if (FAILED(hr = CreateStreamOnHGlobal(host, TRUE, &stream))) {
+        GlobalFree(host);
+        return (uint32_t)hr;
+    }
+    if ((guest = com_wrap((IUnknown *)stream, &IID_IStream)) == 0u) {
+        IStream_Release(stream);
+        return (uint32_t)E_OUTOFMEMORY;
+    }
+    wr32(a[2], guest);
+    if (a[1] != 0u && size != 0u) {
+        gfree(a[0]);
+    }
+    return (uint32_t)S_OK;
+}
+/* OLEAUT32 #418, OleLoadPicture(stream, size, run mode, IID, out). */
+SHIM(OleLoadPicture) {
+    const int i = com_index(a[0]);
+    IUnknown *picture = NULL;
+    HRESULT hr;
+    (void)c;
+    wr32(a[4], 0u);
+    if (i < 0) {
+        return (uint32_t)E_FAIL;
+    }
+    hr = OleLoadPicture((IStream *)g_proxy[i].host, (LONG)a[1], (BOOL)a[2], (const IID *)GP(a[3]), (void **)&picture);
+    if (SUCCEEDED(hr)) {
+        wr32(a[4], com_wrap(picture, (const GUID *)GP(a[3])));
+        if (rd32(a[4]) == 0u) {
+            IUnknown_Release(picture);
+            hr = E_NOINTERFACE;
+        }
+    }
+    return (uint32_t)hr;
+}
+SHIM(IPicture_get_Handle) {
+    const int i = com_index(a[0]);
+    OLE_HANDLE handle = 0u;
+    HRESULT hr;
+    (void)c;
+    if (i < 0) {
+        return (uint32_t)E_FAIL;
+    }
+    hr = IPicture_get_Handle((IPicture *)g_proxy[i].host, &handle);
+    wr32(a[1], (uint32_t)handle);
+    return (uint32_t)hr;
+}
+/* After the answer the game asks which program started it (ntdll's NtQueryInformationProcess, then the parent's file
+ * name) to tell its launcher to start over. No process is opened: the game takes its branch for another parent. */
+SHIM(NtQueryInformationProcess) {
+    (void)c;
+    if (a[2] != 0u) {
+        memset(GP(a[2]), 0, a[3]);
+    }
+    return 0xc0000001u; /* STATUS_UNSUCCESSFUL */
+}
+SHIM(OpenProcess) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+SHIM(K32GetModuleFileNameExW) {
+    if (a[3] != 0u) {
+        *(wchar_t *)GP(a[2]) = L'\0';
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+    (void)c;
+    return 0u;
+}
+/* The runner starts no process (the guest's: Lua's os.execute and io.popen, and the launcher's registry program). */
+SHIM(CreateProcessW) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+SHIM(CreatePipe) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED); return 0u; }
+
+/* Twitch (twitchsdk_32_release.dll, cdecl): every call that returns a TTV_ErrorCode returns one above 0, which its
+ * sites (0x10c76940-0x10c7d065: test eax, eax; jle) take as failure, or ignore. #34 is the code's text. */
+SHIM(ttv_fail) { return 1u; }
+SHIM(ttv_error_text) {
+    static uint32_t text = 0u;
+    (void)c, (void)a;
+    if (text == 0u) {
+        static const char said[] = "Twitch is not available";
+        const uint32_t p = gdup(said, sizeof said);
+        if (_InterlockedCompareExchange((volatile long *)&text, (long)p, 0) != 0) {
+            gfree(p);
+        }
+    }
+    return text;
+}
+
+/* The CRT's date and time formats where it has no Ex form, and the Twitch stream's picture of the mouse pointer. */
+SHIM(GetDateFormatW) {
+    uint32_t r = (uint32_t)GetDateFormatW(a[0], a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5]);
+    (void)c;
+    LAST_ERROR();
+    return r;
+}
+SHIM(GetTimeFormatW) {
+    uint32_t r = (uint32_t)GetTimeFormatW(a[0], a[1], PTR(a[2]), PTR(a[3]), PTR(a[4]), (int)a[5]);
+    (void)c;
+    LAST_ERROR();
+    return r;
+}
+SHIM(GetCursorInfo) {
+    CURSORINFO info = {sizeof info, 0u, NULL, {0, 0}};
+    BOOL ok = GetCursorInfo(&info);
+    (void)c;
+    LAST_ERROR();
+    if (ok) {
+        wr32(a[0] + 4u, info.flags);
+        wr32(a[0] + 8u, (uint32_t)(uintptr_t)info.hCursor);
+        wr32(a[0] + 12u, (uint32_t)info.ptScreenPos.x);
+        wr32(a[0] + 16u, (uint32_t)info.ptScreenPos.y);
+    }
+    return (uint32_t)ok;
+}
+SHIM(GetIconInfo) {
+    ICONINFO info;
+    BOOL ok = GetIconInfo(H32(HICON, a[0]), &info);
+    (void)c;
+    LAST_ERROR();
+    if (ok) {
+        wr32(a[1], (uint32_t)info.fIcon);
+        wr32(a[1] + 4u, info.xHotspot);
+        wr32(a[1] + 8u, info.yHotspot);
+        wr32(a[1] + 12u, (uint32_t)(uintptr_t)info.hbmMask);
+        wr32(a[1] + 16u, (uint32_t)(uintptr_t)info.hbmColor);
+    }
+    return (uint32_t)ok;
+}
+SHIM(GetDIBits) {
+    (void)c;
+    return (uint32_t)GetDIBits(H32(HDC, a[0]), H32(HBITMAP, a[1]), a[2], a[3], PTR(a[4]), PTR(a[5]), a[6]);
+}
+/* A taskbar button flashes only for a person who plays. */
+SHIM(FlashWindowEx) {
+    FLASHWINFO f = {sizeof f, H32(HWND, rd32(a[0] + 4u)), rd32(a[0] + 8u), rd32(a[0] + 12u), rd32(a[0] + 16u)};
+    (void)c;
+    return g_player ? (uint32_t)FlashWindowEx(&f) : 0u;
+}
+
+/* A standard handle is never a console to the CRT, which then reads and writes it as a file. */
+SHIM(GetConsoleMode) { wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE); return 0u; }
+SHIM(SetStdHandle) { return 1u; }
+/* The developer's environment and lighting file boxes: cancelled. */
+SHIM(GetOpenFileNameW) { return 0u; }
+SHIM(GetSaveFileNameW) { return 0u; }
+/* The CRT's last word before it ends a process that cannot go on: the run ends and says from where. */
+SHIM(UnhandledExceptionFilter) {
+    stop("the guest ends on a fatal error: UnhandledExceptionFilter from %08x (exception %08x)", a[-1], rd32(rd32(a[0])));
+    return 1u;
+}
+/* InitOnceExecuteOnce(once, function, parameter, context): std::call_once. The guest's INIT_ONCE is one dword, 2 once
+ * the function has succeeded. */
+static CRITICAL_SECTION g_once_lock;
+static INIT_ONCE g_once_made = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK once_lock_make(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once, (void)param, (void)context;
+    InitializeCriticalSection(&g_once_lock);
+    return TRUE;
+}
+SHIM(InitOnceExecuteOnce) {
+    const uint32_t args[3] = {a[0], a[2], a[3]};
+    uint32_t done = 1u;
+    InitOnceExecuteOnce(&g_once_made, once_lock_make, NULL, NULL);
+    EnterCriticalSection(&g_once_lock);
+    if (rd32(a[0]) != 2u) {
+        done = guest_call(a[1], 3u, args) == 0 && c->r[LM_EAX] != 0u;
+        if (done != 0u) {
+            wr32(a[0], 2u);
+        }
+    }
+    LeaveCriticalSection(&g_once_lock);
+    return done;
+}
+
 #define S(name, nargs) {NULL, #name, nargs, sh_##name, 0u}
 #define SF(name, nargs) {NULL, #name, nargs, sh_##name, SH_FREE}
 #define SD(dll, name, nargs) {dll, #name, nargs, sh_##name, 0u}
@@ -4626,7 +5077,7 @@ static const shim g_shims[] = {
     SF(timeBeginPeriod, 1), SF(timeEndPeriod, 1),
     SF(GetFileVersionInfoSizeW, 2), SF(GetFileVersionInfoW, 4), SF(VerQueryValueW, 4),
     SF(UuidToStringA, 2), SF(UuidFromStringA, 2), SF(RpcStringFreeA, 1),
-    S(CloseHandle, 1), S(DuplicateHandle, 7), S(CreateFileMappingA, 6), S(CreateFileMappingW, 6),
+    SF(CloseHandle, 1), S(DuplicateHandle, 7), S(CreateFileMappingA, 6), S(CreateFileMappingW, 6),
     S(MapViewOfFile, 5), S(MapViewOfFileEx, 6), S(UnmapViewOfFile, 1),
     SF(CreateEventA, 4), SF(CreateEventW, 4), SF(SetEvent, 1), SF(ResetEvent, 1), SF(CreateMutexA, 3),
     SF(CreateMutexW, 3), SF(ReleaseMutex, 1), SF(CreateSemaphoreA, 4), SF(CreateSemaphoreW, 4), SF(ReleaseSemaphore, 3),
@@ -4768,6 +5219,29 @@ static const shim g_shims[] = {
     {"binkw32.dll", "_BinkGetError@0", 0, sh_BinkGetError, SH_FREE},
     SF(AppPolicyGetThreadInitializationType, 2), SF(AppPolicyGetProcessTerminationMethod, 2),
     SF(AppPolicyGetWindowingModel, 2), SF(AppPolicyGetShowDeveloperDiagnostic, 2),
+    /* what only an unusual session reaches */
+    SF(DrawTextW, 5), SF(GetObjectW, 3), SF(CreateDIBSection, 6), S(CreateStreamOnHGlobal, 3),
+    {"OLEAUT32.dll", "#418", 5, sh_OleLoadPicture, 0u}, {"com", "IStream#2", 1, sh_com_Release, 0u},
+    {"com", "IPicture#2", 1, sh_com_Release, 0u}, {"com", "IPicture#3", 2, sh_IPicture_get_Handle, 0u},
+    SDF("ntdll.dll", NtQueryInformationProcess, 5), SF(OpenProcess, 3), SF(K32GetModuleFileNameExW, 4),
+    SF(CreateProcessW, 10), SF(CreatePipe, 4), SF(GetDateFormatW, 6), SF(GetTimeFormatW, 6), SF(GetCursorInfo, 1),
+    SF(GetIconInfo, 2), SF(GetDIBits, 7), SF(FlashWindowEx, 1), SF(GetConsoleMode, 2), SF(SetStdHandle, 2),
+    SF(GetOpenFileNameW, 1), SF(GetSaveFileNameW, 1), SF(UnhandledExceptionFilter, 1), SF(InitOnceExecuteOnce, 4),
+    {"twitchsdk_32_release.dll", "#3", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#5", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#7", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#9", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#10", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#11", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#12", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#13", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#14", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#15", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#17", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#18", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#19", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#20", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#22", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#23", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#24", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#25", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#26", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#27", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#28", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#31", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#32", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#33", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#36", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#60", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#65", 0, sh_ttv_fail, SH_FREE}, {"twitchsdk_32_release.dll", "#70", 0, sh_ttv_fail, SH_FREE},
+    {"twitchsdk_32_release.dll", "#34", 0, sh_ttv_error_text, SH_FREE},
     LIVE_SHIM_MODULE_ROWS
 };
 
@@ -5050,6 +5524,164 @@ static void describe_stop(const lift_ctx *c) {
     }
 }
 
+/* ---- a host crash ------------------------------------------------------------------------------
+ * A fault of the runner, a bridge or a host DLL, and a host stack overflow of any thread, leave a report and a minidump
+ * in --crash-dir (live.exe's folder by default), named crash_<date>_<time>_<process id>. A thread of its own writes
+ * them: the faulting one may have no stack left, or hold a lock. Only the first crash of a run is written. Not caught:
+ * what Windows ends without asking the process (__fastfail, abort). */
+
+#define CRASH_IMPORTS 8u
+#define CRASH_STACK 0x10000u /* what a thread keeps for its handlers when its stack overflows */
+static char g_crash_dir[MAX_PATH];
+static __declspec(thread) uint32_t g_last_imp[CRASH_IMPORTS], g_last_imp_n; /* import numbers, oldest overwritten first */
+static HANDLE g_crash_ask, g_crash_done;
+static volatile LONG g_crashed;
+static DWORD g_crash_writer_tid;
+static struct {
+    EXCEPTION_POINTERS *ep;
+    DWORD tid;
+    const lift_ctx *c; /* the guest thread's state; NULL on a thread that runs no guest code */
+    uint32_t imp[CRASH_IMPORTS], n_imp;
+} g_crash;
+
+static uint32_t crash_guest_eip(uint64_t host, uint32_t eip); /* after x64_rt.h */
+
+static void crash_line(HANDLE file, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    DWORD n;
+    va_start(ap, fmt);
+    _vsnprintf_s(line, sizeof line, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    WriteFile(file, line, (DWORD)strlen(line), &n, NULL);
+}
+
+static DWORD WINAPI crash_writer(LPVOID unused) {
+    const EXCEPTION_RECORD *er;
+    MINIDUMP_EXCEPTION_INFORMATION info;
+    char stem[MAX_PATH + 64], report_path[MAX_PATH + 80], dump_path[MAX_PATH + 80], module[MAX_PATH] = "no module";
+    HANDLE report_file, dump;
+    HMODULE m = NULL;
+    SYSTEMTIME t;
+    BOOL dumped = FALSE;
+    uint32_t i;
+    (void)unused;
+    WaitForSingleObject(g_crash_ask, INFINITE);
+    er = g_crash.ep->ExceptionRecord;
+    GetLocalTime(&t);
+    CreateDirectoryA(g_crash_dir, NULL);
+    _snprintf_s(stem, sizeof stem, _TRUNCATE, "%s\\crash_%04u%02u%02u_%02u%02u%02u_%lu", g_crash_dir, t.wYear, t.wMonth,
+                t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+    _snprintf_s(report_path, sizeof report_path, _TRUNCATE, "%s.txt", stem);
+    _snprintf_s(dump_path, sizeof dump_path, _TRUNCATE, "%s.dmp", stem);
+    report_file = CreateFileA(report_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    crash_line(report_file, "exception %08lx at host address %p\r\n", er->ExceptionCode, er->ExceptionAddress);
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2u) {
+        crash_line(report_file, "access: %s of %p\r\n", er->ExceptionInformation[0] == 1u ? "write" : "read",
+                   (void *)er->ExceptionInformation[1]);
+    }
+    crash_line(report_file, "thread %lu: %s\r\n", g_crash.tid,
+               g_crash.c == NULL ? "not a guest thread" : g_crash.c == g_main_ctx ? "the guest's main thread" : "a guest thread");
+    if (g_crash.c != NULL) {
+        const uint32_t *r = g_crash.c->r;
+        uint32_t top = 0u;
+        SIZE_T got = 0u;
+        ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)r[LM_ESP], &top, sizeof top, &got);
+        crash_line(report_file, "guest eip %08x, top of the guest stack %08x\r\n",
+                   crash_guest_eip((uint64_t)(uintptr_t)er->ExceptionAddress, g_crash.c->eip), top);
+        crash_line(report_file, "guest eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x\r\n", r[LM_EAX],
+                   r[LM_ECX], r[LM_EDX], r[LM_EBX], r[LM_ESP], r[LM_EBP], r[LM_ESI], r[LM_EDI]);
+        crash_line(report_file, "the thread's last imports, newest first:\r\n");
+        for (i = 0u; i < CRASH_IMPORTS && i < g_crash.n_imp; ++i) {
+            const uint32_t k = g_crash.imp[(g_crash.n_imp - 1u - i) % CRASH_IMPORTS];
+            crash_line(report_file, "  %s!%s\r\n", g_imp[k].dll, g_imp[k].name);
+        }
+    }
+    /* The module and the dump take the loader's lock, which the faulting thread may hold: they come last. */
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)er->ExceptionAddress, &m)) {
+        GetModuleFileNameA(m, module, sizeof module);
+    }
+    crash_line(report_file, "host module: %s +0x%llx\r\n", module,
+               m != NULL ? (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)m) : 0ull);
+    dump = CreateFileA(dump_path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (dump != INVALID_HANDLE_VALUE) {
+        info.ThreadId = g_crash.tid;
+        info.ExceptionPointers = g_crash.ep;
+        info.ClientPointers = FALSE;
+        dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), dump,
+                                   (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules
+                                                   | MiniDumpWithIndirectlyReferencedMemory),
+                                   &info, NULL, NULL);
+        CloseHandle(dump);
+    }
+    crash_line(report_file, "minidump: %s\r\n", dumped ? dump_path : "not written");
+    CloseHandle(report_file);
+    crash_line(GetStdHandle(STD_ERROR_HANDLE), "live: host crash %08lx: report %s, minidump %s\n", er->ExceptionCode,
+               report_path, dumped ? dump_path : "not written");
+    SetEvent(g_crash_done);
+    return 0u;
+}
+
+/* Has the crash of the calling thread written, and waits for it. Only the first crash is written; a later one waits
+ * too, or its thread would end the process in the middle of the files. */
+static void crash_write(EXCEPTION_POINTERS *ep) {
+    if (g_crash_ask == NULL) {
+        return;
+    }
+    if (_InterlockedExchange(&g_crashed, 1) != 0) {
+        if (GetCurrentThreadId() != g_crash_writer_tid) { /* the writer's own fault: nothing would set g_crash_done */
+            WaitForSingleObject(g_crash_done, 30000u);
+        }
+        return;
+    }
+    g_crash.ep = ep;
+    g_crash.tid = GetCurrentThreadId();
+    g_crash.c = g_c;
+    g_crash.n_imp = g_last_imp_n;
+    memcpy(g_crash.imp, g_last_imp, sizeof g_crash.imp);
+    SetEvent(g_crash_ask);
+    WaitForSingleObject(g_crash_done, 30000u);
+}
+
+static LONG WINAPI crash_unhandled(EXCEPTION_POINTERS *ep) {
+    crash_write(ep);
+    return EXCEPTION_EXECUTE_HANDLER; /* the process ends with the exception's code */
+}
+
+/* A stack overflow is taken before any handler is looked for: the frames of translated code have no unwind data. */
+static LONG CALLBACK crash_overflow(EXCEPTION_POINTERS *ep) {
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        crash_write(ep);
+        TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void crash_stack_reserve(void) {
+    ULONG bytes = CRASH_STACK;
+    SetThreadStackGuarantee(&bytes);
+}
+
+static void crash_init(void) {
+    HANDLE writer;
+    char *slash;
+    if (g_crash_dir[0] == '\0' && GetModuleFileNameA(NULL, g_crash_dir, sizeof g_crash_dir) != 0u
+        && (slash = strrchr(g_crash_dir, '\\')) != NULL) {
+        *slash = '\0';
+    }
+    g_crash_ask = CreateEventA(NULL, TRUE, FALSE, NULL);
+    g_crash_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+    writer = CreateThread(NULL, 0u, crash_writer, NULL, 0u, &g_crash_writer_tid);
+    if (g_crash_ask == NULL || g_crash_done == NULL || writer == NULL) {
+        die("cannot start the crash writer");
+    }
+    CloseHandle(writer);
+    crash_stack_reserve();
+    SetUnhandledExceptionFilter(crash_unhandled);
+    AddVectoredExceptionHandler(1u, crash_overflow);
+}
+
 /* ---- guest faults ------------------------------------------------------------------------------
  * A fault of lifted code ends its trial (LIVE_JMP_STOP with LM_T_FAULT): an access to an unmapped page
  * (live_access_fault), a #GP of a thunk, or an access the guest's page protection forbids, which faults on the
@@ -5090,6 +5722,15 @@ static LONG CALLBACK guest_page_fault(EXCEPTION_POINTERS *ep) {
     const lift_thunk_desc *td = NULL;
     DWORD code = er->ExceptionCode;
     uint32_t i, pn, p, write;
+    /* lift_rt.c's handler ends the run at a host fault outside lifted code and its thunks: it is written as a crash. */
+    if (c != NULL && c->in_trial && (code & 0xf0000000u) == 0xc0000000u && code != EXCEPTION_STACK_OVERFLOW
+        && (hc->Rip < g_lifted_lo || hc->Rip >= g_lifted_hi)) {
+        for (i = 0u; i < c->n_thunks && hc->Rip - (DWORD64)(uintptr_t)c->thunks[i].code >= c->thunks[i].size; ++i) {
+        }
+        if (i == c->n_thunks) {
+            crash_write(ep);
+        }
+    }
     if (c == NULL || !c->in_trial || er->NumberParameters < 2u
         || (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION)
         || er->ExceptionInformation[1] > 0xffffffffu) {
@@ -5435,11 +6076,12 @@ static void window_start(void) {
     QueryPerformanceCounter(&g_window_t0);
     g_window_tsc0 = __rdtsc();
     for (i = 0u; i < g_nimp; ++i) {
-        g_imp_calls0[i] = g_imp[i].calls;
+        g_imp_calls0[i] = imp_calls(i);
     }
     d3d11_bridge_copy_stats(g_window_copies0);
     d3d11_bridge_unmap_times(g_window_unmap0);
     d3d11_bridge_guard_stats(g_window_guard0);
+    d3d11_bridge_count_maps(1);
     AcquireSRWLockShared(&g_workers_lock);
     g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
     g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
@@ -5452,6 +6094,43 @@ static void window_start(void) {
     ReleaseSRWLockShared(&g_workers_lock);
     _InterlockedExchange(&g_window_on, 1);
     printf("[window] frame %llu presented: import calls are timed from here to the report\n", (unsigned long long)g_window_from);
+}
+
+static int cmp_map_rows(const void *pa, const void *pb) {
+    const d3d11_bridge_map_row_t *a = pa, *b = pb;
+    uint64_t x = 0u, y = 0u;
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_KINDS; ++k) {
+        x += a->qpc[k];
+        y += b->qpc[k];
+    }
+    return x < y ? 1 : x > y ? -1 : a->maps < b->maps ? 1 : a->maps > b->maps ? -1 : 0;
+}
+
+/* The window's Maps by call site, type, dimension and usage (d3d11_bridge.h), the dearest copies first. */
+static void report_map_rows(double ms) {
+    static d3d11_bridge_map_row_t rows[D3D11_BRIDGE_MAP_ROWS];
+    static const char *const kind[D3D11_BRIDGE_KINDS] = {"fill", "whole", "written", "range"};
+    const uint32_t n = d3d11_bridge_map_rows(rows, D3D11_BRIDGE_MAP_ROWS);
+    uint32_t i;
+    unsigned k;
+    qsort(rows, n, sizeof rows[0], cmp_map_rows);
+    for (i = 0u; i < n; ++i) {
+        const d3d11_bridge_map_row_t *r = &rows[i];
+        printf("[map-site] site=%08x type=%u dim=%u usage=%u maps=%llu bytes=%llu", r->site, r->type, r->dimension, r->usage,
+               (unsigned long long)r->maps, (unsigned long long)r->mapped_bytes);
+        for (k = 0u; k < D3D11_BRIDGE_KINDS; ++k) {
+            if (r->copies[k] != 0u) {
+                printf(" %s=%llu/%llu/%.1fms", kind[k], (unsigned long long)r->copies[k], (unsigned long long)r->bytes[k],
+                       (double)r->qpc[k] * ms);
+            }
+        }
+        if (r->asked_bytes != 0u || r->zero_asks != 0u) {
+            printf(" asked=%llu of=%llu size0=%llu past_end=%llu", (unsigned long long)r->asked_bytes,
+                   (unsigned long long)r->buffer_bytes, (unsigned long long)r->zero_asks, (unsigned long long)r->over_asks);
+        }
+        printf("\n");
+    }
 }
 
 static int cmp_window_desc(const void *pa, const void *pb) {
@@ -5509,9 +6188,10 @@ static void report_window(void) {
     ReleaseSRWLockShared(&g_workers_lock);
     d3d11_bridge_copy_stats(copies);
     printf("window d3d11 bridge copies:   Map fills %llu (%llu bytes), Unmap whole %llu (%llu bytes), Unmap written pages %llu "
-           "(%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
+           "(%llu bytes), Unmap locked range %llu (%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
            (unsigned long long)(copies[2] - g_window_copies0[2]), (unsigned long long)(copies[3] - g_window_copies0[3]),
-           (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]));
+           (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]),
+           (unsigned long long)(copies[6] - g_window_copies0[6]), (unsigned long long)(copies[7] - g_window_copies0[7]));
     {
         uint64_t t[D3D11_BRIDGE_UNMAP_TIMES];
         d3d11_bridge_unmap_times(t);
@@ -5526,12 +6206,13 @@ static void report_window(void) {
                (double)(g[4] - g_window_guard0[4]) * ms, (unsigned long long)(g[1] - g_window_guard0[1]), (double)(g[3] - g_window_guard0[3]) * ms,
                (unsigned long long)(g[2] - g_window_guard0[2]), (unsigned long long)(g[5] - g_window_guard0[5]));
     }
+    report_map_rows(ms);
     idx = malloc((size_t)g_nimp * sizeof *idx);
     if (idx == NULL) {
         return;
     }
     for (i = 0u; i < g_nimp; ++i) {
-        if (g_imp[i].calls != g_imp_calls0[i] || g_imp_qpc[i][0] + g_imp_qpc[i][1] != 0) {
+        if (imp_calls(i) != g_imp_calls0[i] || g_imp_qpc[i][0] + g_imp_qpc[i][1] != 0) {
             idx[n++] = i;
         }
     }
@@ -5540,7 +6221,7 @@ static void report_window(void) {
            "call (a shim's time includes guest code it calls back)\n", n);
     for (i = 0u; i < n; ++i) {
         const import *im = &g_imp[idx[i]];
-        const uint64_t calls = (uint64_t)(im->calls - g_imp_calls0[idx[i]]);
+        const uint64_t calls = imp_calls(idx[i]) - g_imp_calls0[idx[i]];
         const double main_ms = (double)g_imp_qpc[idx[i]][0] * ms, others_ms = (double)g_imp_qpc[idx[i]][1] * ms;
         printf("[import-time] %s!%s calls=%llu main_ms=%.3f others_ms=%.3f us_per_call=%.3f\n", im->dll, im->name,
                (unsigned long long)calls, main_ms, others_ms, calls != 0u ? (main_ms + others_ms) * 1000.0 / (double)calls : 0.0);
@@ -5577,6 +6258,11 @@ static void fps_line(uint64_t b) {
 }
 
 #include "x64_rt.h"
+
+static uint32_t crash_guest_eip(uint64_t host, uint32_t eip) {
+    const uint64_t at = host - (uint64_t)(uintptr_t)g_x64_code;
+    return g_x64_code != NULL && at < g_x64_size ? x64_guest_of((uint32_t)at) : eip;
+}
 
 /* Runs the import k that c->eip is at and returns to its caller: 0, the guest goes on at c->eip; 1, the run stops; 2,
  * the thread ends. level: the calling thread's innermost loop. */
@@ -5625,7 +6311,12 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
         return 0;
     }
-    _InterlockedIncrement64(&im->calls);
+    if (g_import_fast && (t_counts != NULL || counts_take() != NULL)) {
+        ++t_counts->n[k];
+    } else {
+        _InterlockedIncrement64(&im->calls);
+    }
+    g_last_imp[g_last_imp_n++ % CRASH_IMPORTS] = k;
     rec_at = 0xffffffffu;
     if (g_rec != NULL && im->iat != 0u) {
         uint32_t rec[2] = {im->iat, rd32(esp)};
@@ -5644,7 +6335,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         for (uint32_t si = 0u; si < g_shot_n; ++si) {
             const uint32_t k = g_shots[si].group;
             if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
-                                       : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
+                                       : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= (uint64_t)g_script_frame + 1ull)) {
                 g_shots[si].taken = 1;
                 capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
             }
@@ -5716,6 +6407,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
     }
     if (im->is_present) {
         LONGLONG n = _InterlockedIncrement64(&g_present_count);
+        script_frame_presented();
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         if ((uint64_t)n <= FRAME_STAMPS) {
@@ -5741,9 +6433,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
             _InterlockedExchange(&g_frame_limit_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            if (g_stop_event != NULL) {
-                SetEvent(g_stop_event);
-            }
+            stop_waits();
         }
     }
     if (g_stopping != 0) {
@@ -5838,6 +6528,11 @@ static int run(uint32_t ceil) {
                 last_eip = 0u; /* what ran is not in c->steps: the check below would take a second fault at eip for a wrong address */
                 continue;
             }
+        }
+        if (lifted_next && x64_native_run(c)) { /* --x64-native: translated code goes on at c->eip */
+            lifted_next = 0;
+            last_eip = 0u;
+            continue;
         }
         lifted_next = 0;
         fn = find_fn(eip);
@@ -6562,7 +7257,7 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_time_limit_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -6582,7 +7277,7 @@ static DWORD WINAPI stop_file_thread(LPVOID unused) {
             last_frame_first();
             _InterlockedExchange(&g_stop_file_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            SetEvent(g_stop_event);
+            stop_waits();
             break;
         }
     }
@@ -6686,7 +7381,7 @@ static void report_memory(void) {
     printf("GetProcAddress, no shim:      %u names%s", n, n != 0u ? ":" : "");
     for (i = 0u; i < g_nimp; ++i) {
         if (g_imp[i].looked_up) {
-            printf(" %s!%s (%llu calls)", g_imp[i].dll, g_imp[i].name, (unsigned long long)g_imp[i].calls);
+            printf(" %s!%s (%llu calls)", g_imp[i].dll, g_imp[i].name, (unsigned long long)imp_calls(i));
         }
     }
     printf("\n");
@@ -6875,6 +7570,30 @@ static void lua_trace_init(void) { die("--lua-trace: this live.exe was built wit
 static void lua_trace_report(void) {}
 #endif
 static char g_native_skip[128];       /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+
+/* The guest's calls at a stop: every dword from esp up, in 16 KiB of the thread's stack, that is the address after a
+ * call instruction of the image (old frames' leftovers among them), the newest call first. */
+static void print_guest_calls(uint32_t esp) {
+    uint32_t at, n = 0u;
+    printf("  return addresses above esp:");
+    for (at = esp & ~3u; at < esp + 0x4000u && n < 48u && g_pstate[at >> 12] == PG_COMMITTED; at += 4u) {
+        const uint32_t v = rd32(at);
+        const uint8_t *p;
+        if (v < LM_IMAGE_BASE + 0x1007u || v >= LM_IMAGE_BASE + 0x172e4eau || g_pstate[v >> 12] != PG_COMMITTED
+            || g_pstate[(v - 7u) >> 12] != PG_COMMITTED) {
+            continue;
+        }
+        p = GP(v);
+        if ((p[-5] == 0xe8u && v + rd32(v - 4u) - LM_IMAGE_BASE < 0x172e4eau) || (p[-2] == 0xffu && (p[-1] & 0x38u) == 0x10u)
+            || (p[-3] == 0xffu && (p[-2] & 0x38u) == 0x10u) || (p[-4] == 0xffu && (p[-3] & 0x38u) == 0x10u)
+            || (p[-6] == 0xffu && (p[-5] & 0x38u) == 0x10u) || (p[-7] == 0xffu && (p[-6] & 0x38u) == 0x10u)) {
+            printf(" %08x", v);
+            ++n;
+        }
+    }
+    printf("\n");
+}
+
 /* Admitted stand-ins that stay off unless --native-on names them; 0 ends the list (C17 has no empty initializer), and
  * none is off now. 0x1156d710 and 0x11357e10 were off because on the builds before lane q-worker they bought frames
  * with ticks (main 0258ba9, both on: 9.763 ticks/s, the 300 ms catch-up cap reached at 23 of 226 frames). Lane
@@ -6951,6 +7670,7 @@ static void report(int stopped) {
             printf(" %08x", ring[(rt - 1u - i) % RING]);
         }
         printf("\n");
+        print_guest_calls(rr[4]);
     }
     if (g_x64) { /* build_live.py's COUNTERS find no number here */
         printf("instructions executed:        not counted; the counts below are of what ran lifted (--x64 1)\n");
@@ -7008,6 +7728,12 @@ static void report(int stopped) {
         printf("display mode requests:        %u answered without a change (d3d11 bridge %u, ChangeDisplaySettingsW %ld)\n",
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
+    }
+    if (g_d3d11_range == D3D11_BRIDGE_RANGE_CHECK) {
+        uint64_t k[D3D11_BRIDGE_RANGE_STATS];
+        d3d11_bridge_range_stats(k);
+        printf("d3d11 range check:            %llu Unmaps with a locked range compared, %llu written outside it\n",
+               (unsigned long long)k[0], (unsigned long long)k[1]);
     }
     if (g_d3d11_check) {
         uint64_t k[D3D11_BRIDGE_CHECK_STATS];
@@ -7130,13 +7856,13 @@ static void report(int stopped) {
                (unsigned long long)g_survey_calls, g_nsurvey);
         for (i = 0u; i < g_nsurvey; ++i) {
             const import *im = &g_imp[g_survey_hits[i]];
-            printf("  %s!%s x%llu\n", im->dll, im->name, (unsigned long long)im->calls);
+            printf("  %s!%s x%llu\n", im->dll, im->name, (unsigned long long)imp_calls(g_survey_hits[i]));
         }
     }
     printf("imports called:");
     for (i = 0u; i < g_nimp; ++i) {
-        if (g_imp[i].calls != 0u && g_imp[i].sh != NULL) {
-            printf(" %s=%llu", g_imp[i].name, (unsigned long long)g_imp[i].calls);
+        if (imp_calls(i) != 0u && g_imp[i].sh != NULL) {
+            printf(" %s=%llu", g_imp[i].name, (unsigned long long)imp_calls(i));
         }
     }
     printf("\n");
@@ -7301,6 +8027,15 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--x64") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64: 0 (off, the default) or 1 (on)");
             g_x64 = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--import-fast") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--import-fast: 0 (off) or 1 (on, the default)");
+            g_import_fast = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--one-wait") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--one-wait: 0 (off, the default) or 1 (on)");
+            g_one_wait = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--x64-native") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64-native: 0 (off) or 1 (on, the default)");
+            g_x64_native = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--x64-file") == 0) {
             snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--lua-native") == 0) {
@@ -7337,6 +8072,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--d3d11-check-unmaps") == 0) {
             g_d3d11_check = atoi(argv[i + 1]) != 0;
             d3d11_bridge_check_unmaps(g_d3d11_check);
+        } else if (strcmp(argv[i], "--d3d11-exact-range") == 0) {
+            const char *v = argv[i + 1];
+            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0 (the default), 1 or check");
+            g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
+        } else if (strcmp(argv[i], "--d3d11-speed") == 0) {
+            g_d3d11_speed = (unsigned)atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--probe-trace") == 0) {
@@ -7359,6 +8100,8 @@ int main(int argc, char **argv) {
             g_page_prot = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--log-exceptions") == 0) {
             g_log_exceptions = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--crash-dir") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_crash_dir, g_crash_dir, NULL);
         } else if (strcmp(argv[i], "--allow-writes") == 0) {
             g_allow_writes = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--dpi-aware") == 0) {
@@ -7409,7 +8152,14 @@ int main(int argc, char **argv) {
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
             "  --x64 0|1              run the game's code translated to x64 machine code (1) or as lifted functions (0, the\n"
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
+            "  --import-fast 0|1      import calls counted per thread and CloseHandle without the runner's lock (1, the\n"
+            "                        default), or one shared counter and the lock (0)\n"
+            "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
+            "                        stop wakes it with an APC (1), or for it and the stop event (0, the default)\n"
+            "  --x64-native 0|1       with --x64 1, the texel loop of 0x1156d710 runs as native C (1, the default) or\n"
+            "                        translated (0)\n"
             "  --x64-file <path>      that translation (default ..\\x64\\game_x64.bin beside live.exe's folder)\n"
+            "  --crash-dir <folder>   where a host crash leaves its report and minidump (live.exe's folder by default)\n"
             "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
             "                        the default): port/lifted_live/lua_bind.c\n"
             "  --lua-trace <path>     write each call at those entries (lifted or native) to path, at most 4000000\n"
@@ -7420,6 +8170,11 @@ int main(int argc, char **argv) {
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
             "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
             "  --import-times-at A:N  time import calls from the N-th hit of the probe at A (with --probe-trace) to the report\n"
+            "  --d3d11-exact-range V  a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies the range they locked\n"
+            "                         (1), as every other Unmap (0, the default), or as 0 and stops where the game wrote\n"
+            "                         outside the range (check): port/lifted_live/d3d11_bridge.h\n"
+            "  --d3d11-speed N        what the bridge's Map does for speed, a mask: 1 shadows aligned to 64 bytes, 2\n"
+            "                         resource facts kept, 4 shadows filled with streaming loads (7, the default)\n"
             "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
             INP_STOP_USAGE
             INP_USAGE);
@@ -7427,6 +8182,11 @@ int main(int argc, char **argv) {
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
         strcpy(g_game_dir, path);
     }
+    /* The pinned DLL's two buffer Map wrappers, returning from their call of 0x114633d0 (d3d11_bridge.c). */
+    d3d11_bridge_map_sites(0x11474878u, 0x11474998u);
+    d3d11_bridge_exact_range(g_d3d11_range);
+    d3d11_bridge_speed(g_d3d11_speed);
+    crash_init();
 
     if (g_x64) {
         x64_options();
@@ -7550,6 +8310,7 @@ int main(int argc, char **argv) {
     }
     if (g_x64) {
         x64_init(g_probe_addrs, g_probe_n);
+        x64_natives(g_x64_native);
     }
     link_init();
     QueryPerformanceCounter(&g_started);

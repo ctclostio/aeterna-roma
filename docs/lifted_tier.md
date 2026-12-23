@@ -1006,7 +1006,7 @@ than that into `lifted.dll`:
 | hot (`hot_functions.tsv`) | 1,456 (1,440 inventory, 49 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 16 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv`; and 141 the main thread's battle-frame rows (140 inventory, 1 extra; `hot_list.py --share 0.0002 --extra` over the three windows of `frame_windows/` summed, lane q-frame) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)`, except those of `live_ops.NATIVE_RETURNS` (`103c0230`), whose stand-in returns too |
-| native stand-ins (`live_ops.NATIVE`) | 7 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `11448aa0`, `1038a6a0` and `103c0230` are on unless live.exe is given `--native 0`, which hands every call to the lifted function; `1156d710` and `11357e10` are admitted but off unless live.exe is given `--native-on <entry>` (`live_main.c` `g_native_default_off`, `b03b7c2`, `013248e`) |
+| native stand-ins (`live_ops.NATIVE`) | 7 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `1156d710`, `11357e10`, `11448aa0`, `1038a6a0` and `103c0230` are on unless live.exe is given `--native 0`, which hands every call to the lifted function, or `--native-skip <entry>` (`live_main.c` `g_native_default_off` is empty: `1156d710` and `11357e10` were off until 2026-12-02) |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -2394,10 +2394,10 @@ to.
 ## The game's code translated to x64 (`live.exe --x64 1`)
 
 `scripts/lift/x64/translate.py` turns every instruction of the live build's functions (6,829,104 instructions of 93,107
-functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB, made in about 9 s; `build_live.py` makes
+functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB of code in a file of 106 MB, made in about 9 s; `build_live.py` makes
 it again when `encode.py`, `translate.py`, the image, the functions, the probes or capstone's version change).
-`live.exe --x64 1` runs that code in place of the lifted functions. It is off by default and **has not run in the game
-yet** (2026-12-21; the runner's own loop has, around the C runtime: `live` below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
+`live.exe --x64 1` runs that code in place of the lifted functions. It is off by default. It first ran in the game on
+2026-12-22 ("In the game" below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
 lifted functions stay the reference it is checked against and the fallback it uses.
 
 It is not a decompilation. No source comes out of it, and it still needs the 32-bit address space below 4 GiB.
@@ -2460,11 +2460,70 @@ Speed, on one performance core (time-stamp cycles; lifted functions with their l
 | `11448b61` | 214 | 754 | 159 | 260 |
 
 About 130 cycles of each x64 call are the way in and out, which calls between translated functions do not have. Over
-647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
-to frames, ticks and loading is not known until it runs in the game.
+647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45.
 
-Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
-`--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
+In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lifted figures are the same build without
+`--x64 1`, or the earlier run named):
+
+| | `--x64 1` | lifted | the original |
+|---|---|---|---|
+| `compare_orig.py`: DLL start-up, `entry_point` to 100ed3c0 and to 1169b63d | 0 dwords differ; 61,265 and 61,471 import calls in the same order | the same | |
+| Pydna replay, 388 ticks against `20261201_212129` | 388 identical | 388 identical | |
+| the game's TIME TO FIRST FRAME | 11 s | 79 s (2026-12-21) | 9 s |
+| the replay's battle, frames 250-1200, in front | 94.6 a second | 20.8 | 213 |
+| ticks a second in it | 10.05 | 7.8 (it lost the foreground) | 10.16 |
+| campaign end turn, "ROUND TIME for AI" | 7.2 s | 272 s (the whole turn) | not measured |
+
+`session.py` routes whole with `--x64 1`: `frontend_pydna` (menu, battle, results, menu, quit, exit code 0; 135 s),
+`custom_battle`, `campaign_end_turn`, `campaign_save`, `frontend_load` (that save from the menu), `campaign_from_menu` (a
+new campaign and its first end turn), `campaign_battle` (a battle inside a campaign, back to the campaign). The main thread is what limits the battle's frames: it runs 85% of
+the time, 45% of it translated code (a third of that one function, `0x1156d710`), 31% the Direct3D bridge, 11% import
+shims (`profile_live.py`, ticks 280-387). `--x64 1` bypassed every
+native stand-in in these runs.
+
+The first custom battle crashed the run, by a defect of the runner that the lifted code's timing had hidden: a
+reservation at a place already taken was granted (`26ed5df`).
+
+Then four changes for speed (2026-12-22). The replay ran behind another program's window, where the graphics driver holds
+the game to 30 frames a second (it waits inside Present), so what is compared is the main thread's processor cycles per
+frame over ticks 285-385, read from outside the process; two runs each, one for all four together; the 388 ticks the
+original's in every run:
+
+| `--x64 1` with | main thread, million cycles a frame | whole process |
+|---|---|---|
+| all four on | 30.7 (30.6-30.7, three runs) | 99 |
+| `--x64-native 0` | 34.7 | 97 |
+| `--d3d11-speed 0` | 33.0 | 95 |
+| `--import-fast 0` | 31.3 | 114 |
+| `--d3d11-exact-range 0` | 28.6 (27.8-29.4) | 94 |
+| `--one-wait 1` | 30.2 | 96 |
+| all four off | 36.2 (one run) | 106 |
+
+The exact range costs more than it saves, so it is off by default since. It was safe: `--d3d11-exact-range check` compared
+187,841 locked ranges of the replay and found nothing written outside one, and `--d3d11-check-unmaps 1` found no byte of
+122,330 Unmaps different on the GPU. Frames a second with the window in front have not been measured since these changes.
+
+Two switches change how the runner answers the game's calls, in both modes:
+`--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
+`CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
+Windows for the one object of an `INFINITE` wait that is not alertable, alertably, instead of for it and the stop event;
+the stop wakes such a thread with an APC (`live_sync.c`, `stop_waits`). A user APC that something else queues to it
+runs during that wait, which it would not### One function as native C (`--x64-native`, on by default)
+
+The texel loop of `0x1156d710` runs in `port/native/tile_feedback.h` in place of its translated code. `x64_rt.h` puts an
+INT3 at its two resume points after the map call (`0x1156d749`, `0x1156d87c`), `run()` calls the core there, and
+translated code goes on at the address the core hands back. A row of `g_x64_natives` is one function; there is one. The
+core applies a run of equal texels in one step (the recorded frame: 960 x 540 texels, mean run 39.7). After a push that
+grows the array the rest of that call runs translated. `--x64-native 0` turns it off. Without `--x64 1` the same core,
+with its run step, is the `1156d710` stand-in, on by default (`--native-skip 1156d710` turns that off). Measured 2026-12-22 on one core,
+the function alone, both ways in `test_x64.exe` (`check_x64.py nativebench`): the recorded frame 1,804 us translated and
+266 us native (6.8x), a made-up one 1,355 and 292 us (4.6x); in the game, the table above. `check_x64.py native` compares
+it with the translated code from 2,000 made-up states and the recorded calls at those two points (0 differences);
+`test_native32` and `test_native64` hold the core to the original's bytes and the lifted function (`<image> tiles`).
+
+ on Windows.
+
+Not done: the gate with `--x64 1`; `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
 `compare_orig.py --x64 1` and `compare_orig.py --entry --x64 1` hold its start-up to the original's.
 

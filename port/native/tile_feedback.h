@@ -22,6 +22,7 @@
  *   S+0x20 return address;   S+0x24 the ring;   S+0x28 the rows, then scratch: b3 into its low byte at each texel
  *   (0x1156d788), a count's address before a push (0x1156d7f0), which 0x100eaf40 reads through its argument.
  *
+ * With live.exe --x64 1 the core runs from the translated code at 0x1156d749 and 0x1156d87c (lifted_live/x64_rt.h).
  * The stand-in (live_native.c) takes over where the lifted function resumes after 0x1156df00 (0x1156d749,
  * 0x1156d87c) and after 0x100eaf40 (0x1156d7fd, 0x1156d93d), runs the loop with every register as the original has
  * it, and gives the lifted function back the state at one of these instructions:
@@ -34,11 +35,19 @@
  * object, reachable grid table or texel rows are not mapped, overlap one another, or are implausibly large.
  * Kept while it runs (no count or slot may touch them): the frame S..S+0x2c, the object +0..+0x14, the grid table
  * entries a texel can reach (b3 - 1 <= 254), and the texel rows; so the only memory it re-reads is the counts.
+ *
+ * Runs: the texels of a row that follow one and hold the same dword name the same cell or none, and the grid table
+ * and the texels do not change, so after the first the rest are applied in one step: a counted run's count becomes
+ * min(count + n, 0xfffe), read again from the cell (a push may have written over it). A count read as 0 there is left
+ * to the texel by texel loop, which pushes it. EAX ECX EDI and the scratch byte are what the last texel would leave.
  */
 #ifndef ROME2_NATIVE_TILE_FEEDBACK_H
 #define ROME2_NATIVE_TILE_FEEDBACK_H
 
 #include "native_guest.h"
+
+#include <emmintrin.h>
+#include <intrin.h>
 
 #define NATIVE_TILES_ENTRY 0x1156d710u
 #define NATIVE_TILES_MAPPED_A 0x1156d749u /* return from 0x1156df00 (A) */
@@ -103,6 +112,25 @@ static __inline int native_tiles_free(uint8_t *const *pt, const native_tiles_kee
 /* [a, ahi) and [b, bhi) are both non-empty and share a byte. */
 static __inline int native_tiles_meet(uint32_t a, uint64_t ahi, uint32_t b, uint64_t bhi) {
     return a < ahi && b < bhi && (uint64_t)a < bhi && (uint64_t)b < ahi;
+}
+
+/* How many of the max dwords from addr equal t, counted from the first. */
+static __inline uint32_t native_tiles_same(uint32_t addr, uint32_t t, uint32_t max) {
+    const __m128i v = _mm_set1_epi32((int)t);
+    uint32_t n = 0u;
+    while (max - n >= 4u) {
+        const __m128i four = _mm_loadu_si128((const __m128i *)NATIVE_GP(addr + 4u * n));
+        const unsigned long differ = (unsigned long)_mm_movemask_epi8(_mm_cmpeq_epi32(four, v)) ^ 0xfffful;
+        unsigned long byte;
+        if (_BitScanForward(&byte, differ)) {
+            return n + byte / 4u;
+        }
+        n += 4u;
+    }
+    while (n < max && native_rd32(addr + 4u * n) == t) {
+        ++n;
+    }
+    return n;
 }
 
 /* Runs from the resume point eip with the registers r (EAX ECX EDX EBX ESP EBP ESI EDI); pt as native_mapped. */
@@ -200,6 +228,7 @@ row:             /* 0x1156d774 / 0x1156d8b0: EAX the row's address, ECX texels a
 texel: /* 0x1156d780 / 0x1156d8c0 */
     {
         uint32_t t, b3, b1;
+        unsigned run = 0u; /* what a texel equal to this one does: 0 EDI its address, 1 nothing, 2 a count, at EDX */
         edi = ebx;
         ebx += 4u;
         t = native_rd32(edi);
@@ -223,6 +252,7 @@ texel: /* 0x1156d780 / 0x1156d8c0 */
                 uint32_t entry = (eax << 4) + grids; /* shl eax, 4; add eax, [esi] */
                 eax = entry;
                 edi = native_rd32(entry + 4u); /* mov edi, [eax+4] */
+                run = 1u;
                 if (edx < edi && ecx < native_rd32(entry + 8u)) { /* cmp edx, edi; jae; cmp ecx, [eax+8]; jae */
                     uint32_t v;
                     eax = native_rd32(entry); /* mov eax, [eax] */
@@ -243,6 +273,7 @@ texel: /* 0x1156d780 / 0x1156d8c0 */
                     }
                     eax = ecx & 0xffffu; /* movzx eax, cx */
                     native_wr16(edx, (uint16_t)eax);
+                    run = 2u;
                     if (eax == 1u) { /* cmp eax, 1; jne */
                         uint32_t slot = data + size * 4u;
                         if (size >= cap || !native_tiles_free(pt, &k, slot, 4u)) {
@@ -262,6 +293,24 @@ texel: /* 0x1156d780 / 0x1156d8c0 */
                         ecx = data;
                         ++pushes;
                     }
+                }
+            }
+        }
+        if (ebp > 1u && native_rd32(ebx) == t) { /* a run: EBP - 1 texels are left in the row */
+            const uint32_t n = native_tiles_same(ebx, t, ebp - 1u);
+            const uint32_t v = run == 2u ? native_rd16(edx) : 1u;
+            if (v != 0u) {
+                if (run == 2u) {
+                    ecx = v + n < 0xfffeu ? v + n : 0xfffeu;
+                    eax = ecx;
+                    native_wr16(edx, (uint16_t)ecx);
+                    scratch = (scratch & 0xffffff00u) | b3;
+                }
+                ebx += 4u * n;
+                ebp -= n;
+                texels += n;
+                if (run == 0u) {
+                    edi = ebx - 4u;
                 }
             }
         }

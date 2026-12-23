@@ -14,7 +14,7 @@
  *
  * In live_main.c. live.exe is built from that one source, so the bridge is
  * included into it; d3d11_bridge.c then supplies the callbacks itself, from
- * the runner's galloc, gfree, stop, import_addr, guest_call and write_allowed:
+ * the runner's galloc, gfree, stop, import_addr, guest_call and write_path_a:
  *
  *     #define D3D11_BRIDGE_LIVE
  *     #include "d3d11_bridge.c"         above g_shims
@@ -104,9 +104,9 @@ typedef struct d3d11_bridge_host {
     /* Optional: makes v the calling guest thread's x87 st(0), where a 32-bit caller takes a FLOAT result from.
      * Only ID3D11DeviceContext::GetResourceMinLOD needs it; without it that call stops the run. */
     void (*return_float)(struct lift_ctx *c, float v);
-    /* Optional: may the guest write this file of the host's? Nonzero allows it. Only
-     * D3DX11SaveTextureToFileA asks; without it that call stops the run. */
-    int (*may_write)(const char *path);
+    /* Optional: where the guest's write of this file of the host's goes: the path to write, or NULL to refuse it.
+     * Only D3DX11SaveTextureToFileA asks; without it that call stops the run. */
+    const char *(*may_write)(const char *path);
 } d3d11_bridge_host_t;
 
 /* Call once, before any other function. The struct is copied. Included into live_main.c the bridge calls
@@ -153,7 +153,8 @@ uint32_t d3d11_bridge_live_maps(void);
 uint32_t d3d11_bridge_display_refusals(void);
 
 /* Guest heap held by Map's shadow blocks, in the sizes the bridge asked galloc for: the mirrors of dynamic resources
- * (one each, for the resource's lifetime) and the shadows of the other maps until their Unmap; now and at most. */
+ * (one each, for the resource's lifetime) and the shadows of the other maps until their Unmap; now and at most. The
+ * blocks are 63 bytes longer, to align the shadows to 64 bytes. */
 typedef struct d3d11_bridge_shadows {
     uint32_t mirrors;
     uint64_t mirror_bytes, mirror_peak, map_bytes, map_peak;
@@ -163,8 +164,9 @@ void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out);
 /* What ID3D11DeviceContext::Map and Unmap copied between the guest's shadows and the host's mappings since the
  * start, as pairs of (copies, bytes): [0..1] Map filling a shadow from the host mapping, [2..3] Unmap copying a
  * whole shadow back, [4..5] Unmap copying back only the pages written since the last one (d3d11_bridge.c, above
- * B11_WATCH_MIN). live.exe's report gives them for the --import-times window. */
-#define D3D11_BRIDGE_COPY_STATS 6u
+ * B11_WATCH_MIN), [6..7] Unmap copying back only the range a buffer Map wrapper of the game's was given
+ * (d3d11_bridge_exact_range). live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_COPY_STATS 8u
 void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 
 /* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
@@ -173,6 +175,53 @@ void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
  * Unmap. live.exe's report gives them for the --import-times window. */
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
+
+/* Map and Unmap by the call that mapped: a row for each (site, D3D11_MAP, D3D11_RESOURCE_DIMENSION, D3D11_USAGE)
+ * seen while counting is on. site is the return address the game's two buffer Map wrappers leave above their
+ * &mapped (d3d11_bridge.c, above b11_frame_site); for any other caller it is whatever that stack slot holds, an
+ * arbitrary key, and 0 where the slot is not in &mapped's page. The last row, site 0xffffffff, takes the keys that
+ * found the table full. Copies, bytes and QueryPerformanceCounter ticks are indexed as the pairs of
+ * d3d11_bridge_copy_stats. At the sites d3d11_bridge_map_sites names, asked_bytes adds up the size argument of the
+ * wrapper, buffer_bytes the buffer's ByteWidth, zero_asks the calls with size 0 and over_asks those whose offset
+ * and size end past the buffer. live.exe turns counting on for the --import-times window. */
+#define D3D11_BRIDGE_KINDS 4u /* 0 Map fill, 1 Unmap whole, 2 Unmap written pages, 3 Unmap of a locked range */
+typedef struct d3d11_bridge_map_row {
+    uint32_t site, type, dimension, usage;
+    uint64_t maps, mapped_bytes;
+    uint64_t copies[D3D11_BRIDGE_KINDS], bytes[D3D11_BRIDGE_KINDS], qpc[D3D11_BRIDGE_KINDS];
+    uint64_t asked_bytes, buffer_bytes, zero_asks, over_asks;
+} d3d11_bridge_map_row_t;
+#define D3D11_BRIDGE_MAP_ROWS 128u
+void d3d11_bridge_count_maps(int on);
+/* Copies at most max rows to out and returns how many it copied. */
+uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max);
+
+/* The guest return addresses inside the game's two buffer Map wrappers (0: none), at which Map's &mapped lies in
+ * the frame d3d11_bridge.c reads above b11_frame_site. Call before the first Map. */
+void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
+
+/* What the Unmap of a WRITE_NO_OVERWRITE map of a mirrored buffer made at those sites copies back:
+ * _OFF (live.exe's default) what every other Unmap does (the pages written, or the whole shadow);
+ * _ON exactly the offset and size the wrapper was given, when they lie in the buffer and the size is
+ *     not 0. It takes that the game writes nothing outside them;
+ * _CHECK what _OFF does, and the run stops, with the call sites, when the bytes it would have copied outside the
+ *     range differ from what the buffer held: the bridge keeps a second copy of every mirror to compare with.
+ * Call before the first Map. d3d11_bridge_range_stats: [0] Unmaps with a range compared by _CHECK, [1] of them
+ * with bytes changed outside the range. */
+#define D3D11_BRIDGE_RANGE_OFF 0
+#define D3D11_BRIDGE_RANGE_ON 1
+#define D3D11_BRIDGE_RANGE_CHECK 2
+void d3d11_bridge_exact_range(int mode);
+#define D3D11_BRIDGE_RANGE_STATS 2u
+void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
+
+/* What Map does for speed (d3d11_bridge.c), as a mask; all of it by default (live.exe --d3d11-speed, to measure
+ * each off): shadows aligned to 64 bytes, what a resource is asked kept for its later Maps, and the fill of a shadow
+ * from the host mapping made with streaming loads (AVX2). Call before the first Map. */
+#define D3D11_BRIDGE_SPEED_ALIGN 1u
+#define D3D11_BRIDGE_SPEED_FACTS 2u
+#define D3D11_BRIDGE_SPEED_FILL 4u
+void d3d11_bridge_speed(unsigned mask);
 
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter

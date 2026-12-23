@@ -72,6 +72,7 @@ hit traced. Rome's first turn is ended (End Turn, then the tick of the end-turn 
 SavingGame writes the autosave; every faction's turn runs (FactionTurnEnd 0x107b34ba, the turn advance's sync-logger
 call 0x10774150 once per faction turn: b17af8d); the game's line rom_politics_rome_julia after Carthage's is Rome's
 second turn, and a mouse move 150 frames later ends the run (--stop-on-line), as lane m-campaign's t4_next_turn did.
+x64_endturn_3 (--x64 1): whole in 94 s, "***ROUND TIME for AI was 7.2".
 live.exe --probe-trace writes every probe hit with the guest registers to probe_trace.tsv in the run's folder, for
 scripts/lift/campaign_identity.py, which compares two such runs on the engine's own observables.
 
@@ -87,8 +88,8 @@ Campaign); a click on House of Junia, the second faction coin, is the panel's ch
 what the click names at the panel's +0xf0) and its Start Campaign starts the campaign with it (0x111c9c6e, then
 NewCampaignStarted 0x106bc068, WorldCreated 0x106bc09b, FirstTickAfterNewCampaignStarted 0x106c3a5e). On the map the
 steps of lane m-campaign's t4_next_turn: the objective dialog's tick, End Turn, the end-turn warning's tick (0x111b2a4a,
-FactionTurnEnd 0x107b34ba), each 700 frames later than there, since a campaign started from the menus opens with a
-camera pan that takes no input (cfm1); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
+FactionTurnEnd 0x107b34ba), 75 s after the game's line rom_politics_rome_council, since the campaign opens with a camera
+pan that takes no input (cfm1); the AI's round then runs, and the run ends 20 s after the game logs its time (0x106c3d21,
 "***ROUND TIME for AI was"), with the map at the player's next turn. show_cpu_moves_level 0, as campaign_end_turn and
 t4_next_turn have it (the owner's decision of 2026-12-09 for this route).
 """
@@ -310,23 +311,23 @@ ROUTES: dict[str, Route] = {
               "box cleared and \"csave\" typed, the panel's OK: the game saves under that name in the run's profile",
         mode="campaign", mode_arg="main_rome", force_exit=False, ticks=None,
         steps=(
-            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
-                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
-                 "rom_politics_rome_council (commit b17af8d: t1_end_turn frame 537)"),
-            Step("event panel", ("280:key:ESCAPE",),
+            Step("objective dialog", ("on:rom_politics_rome_council", "wait:45", f"0:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog (commit b17af8d: t1_end_turn frame 537), as in "
+                 "campaign_end_turn"),
+            Step("event panel", ("80:key:ESCAPE",),
                  "ESC closes the \"You are Rome\" panel at the top left (cs2_save: up at frame_380, gone at frame_440 "
                  "after the ESC at frame 385); the Game Menu does not come up (cs2_save's Save click 80 frames later "
                  "found no menu: frame_470, frame_520)"),
-            Step("game menu", ("400:key:ESCAPE",), "a second ESC brings up the Game Menu (cs3_save frame_560)"),
-            Step("save", (f"480:click:1920,803{CLIENT}",),
+            Step("game menu", ("200:key:ESCAPE",), "a second ESC brings up the Game Menu (cs3_save frame_560)"),
+            Step("save", (f"280:click:1920,803{CLIENT}",),
                  "Save, the Game Menu's second button (cs1_esc frame_600; cs3_save frame_560): the Save Game panel, its "
                  "name box holding \"Rome 272 BC\" (cs3_save frame_620)"),
-            Step("clear the name", tuple(f"{580 + 5 * k}:key:BACK" for k in range(40)),
+            Step("clear the name", tuple(f"{380 + 5 * k}:key:BACK" for k in range(40)),
                  "40 backspaces empty the name box, whose OK is then greyed (cs3_save frame_900)"),
-            Step("type the name", tuple(f"{800 + 6 * k}:key:{c}" for k, c in enumerate("CSAVE")),
+            Step("type the name", tuple(f"{600 + 6 * k}:key:{c}" for k, c in enumerate("CSAVE")),
                  "the keys C, S, A, V, E: the box shows \"csave\" (cs3_save frame_950; without a shift state the game "
                  "makes lower-case letters)"),
-            Step("ok", (f"860:click:1880,1165{CLIENT}",),
+            Step("ok", (f"660:click:1880,1165{CLIENT}",),
                  "the panel's OK, the tick left of its cross under the name box (cs3_save frame_950). RETURN in the box "
                  "saves too (cs3_save: csave.save written, SavingGame at 548.3 s) without passing the OK's branch of "
                  "0x111ce540 (111ce72d=0)"),
@@ -336,20 +337,20 @@ ROUTES: dict[str, Route] = {
             Marker("save panel's OK", probe(0x111CE72D)),
             Marker("saving", probe(0x107E6DA0)),
         ),
-        limit=1500, stall=600, screenshots="560,620,900,950,1000", stop_after="107e6da0+40", last_frame=True),
+        limit=1500, stall=600, screenshots="on2+270,on2+370,on2+590,on2+650", stop_after="107e6da0+40", last_frame=True),
     "campaign_end_turn": Route(
         about="the Rome campaign started (campaign start-up mode, main_rome, show_cpu_moves_level 0), Rome's first turn "
               "ended through End Turn and the end-turn warning dialog's tick, every other faction's turn, and Rome's "
               "second turn begun; every probe hit traced (live.exe --probe-trace) for scripts/lift/campaign_identity.py",
         mode="campaign", mode_arg="main_rome", force_exit=False, ticks=None,
         steps=(
-            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
-                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
-                 "rom_politics_rome_council (commit b17af8d: t1_end_turn frame 537)"),
-            Step("end turn", (f"250:click:3723,2123{CLIENT}",),
+            Step("objective dialog", ("on:rom_politics_rome_council", "wait:45", f"0:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog (commit b17af8d: t1_end_turn frame 537), which comes up "
+                 "after the opening camera pan, 30 to 40 s after the game's line rom_politics_rome_council (x64_camp_time)"),
+            Step("end turn", (f"50:click:3723,2123{CLIENT}",),
                  "End Turn at the bottom right (b17af8d: t1_end_turn frame 587); the end-turn warning dialog comes up "
                  "(probe 111b2a4a; t1_end_turn frame 625)"),
-            Step("warning's tick", (f"300:click:1883,1038{CLIENT}",),
+            Step("warning's tick", (f"150:click:1883,1038{CLIENT}",),
                  "the warning dialog's tick, measured on t1_end_turn's frame 625 (b17af8d: t2_end_turn); the turn "
                  "ends: the autosave (SavingGame), then the factions' turns (t2_end_turn, t4_next_turn)"),
             Step("carthage", ("on:rom_politics_carthage_council",),
@@ -413,7 +414,7 @@ ROUTES: dict[str, Route] = {
                  "frame_on1+600)"),
             Step("start campaign", (f"600:click:1933,1508{CLIENT}",), "the screen's Start Campaign (nc1_explore "
                                                                        "frame_on1+600)"),
-            Step("objective dialog", ("on:rom_politics_rome_council", f"900:click:1920,1298{CLIENT}"),
+            Step("objective dialog", ("on:rom_politics_rome_council", "wait:75", f"0:click:1920,1298{CLIENT}"),
                  "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
                  "rom_politics_rome_council (the position of t4_next_turn's step, lane m-campaign). A campaign started "
                  "from the menus opens with a camera pan, letterboxed and without the map's interface, which a "
@@ -421,11 +422,11 @@ ROUTES: dict[str, Route] = {
                  "333.4 s, the frame at about 378 s), the dialog and End Turn up at frame_on2+280 (about 388 s) and the "
                  "dialog still up at the last frame, on2+861 (435.9 s), so t4_next_turn's frames (200, 250, 300) all "
                  "fell in the pan or before the dialog and were lost. Frames after the line came at 1.5 to 12.6 a "
-                 "second in cfm1; 900 frames are 71 s or more at that rate, past the pan's 55 s at most"),
-            Step("end turn", (f"950:click:3723,2123{CLIENT}",),
+                 "second in cfm1; the pan took 55 s at most"),
+            Step("end turn", (f"50:click:3723,2123{CLIENT}",),
                  "End Turn at the bottom right (cfm1 frame_on2+330; t4_next_turn: the end-turn warning dialog, probe "
                  "111b2a4a, followed)"),
-            Step("end-turn warning", (f"1000:click:1883,1038{CLIENT}",),
+            Step("end-turn warning", (f"150:click:1883,1038{CLIENT}",),
                  "the warning dialog's tick (t2_end_turn, t4_next_turn: FactionTurnEnd followed)"),
         ),
         markers=(
@@ -440,8 +441,7 @@ ROUTES: dict[str, Route] = {
             Marker("AI's round over", probe(0x106C3D21)),
         ),
         limit=2700, stall=900,
-        screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+230,on2+280,on2+880,on2+930,on2+980,on2+1030,"
-                    "on2+1200",
+        screenshots="on1+380,on1+560,on1+640,on1+700,on1+800,on2+230,on3+1,on3+40,on3+140,on3+200,on3+400",
         stop_after="106c3d21+20", last_frame=True, sets=("show_cpu_moves_level=0",)),
     # The set-up screen's positions are those of cbx1's screenshots (this lane; up by frame_on1+400, its map's preview
     # loaded by frame_on1+700); the battle's are frontend_pydna's, counted from the same loading line.

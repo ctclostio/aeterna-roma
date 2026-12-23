@@ -238,7 +238,7 @@ static void test_close(void) {
     CHECK(g_s.n == 2u && g_s.ev[1].kind == INP_CLOSE && g_s.ev[1].group == 1u);
     CHECK(take(0u, &m) == WM_MOUSEMOVE);
     CHECK(take(5000u, &m) == 0u); /* waits for its line */
-    CHECK(inp_log(&g_s, "***  TIME TO FIRST FRAME: 146seconds", 28u));
+    CHECK(inp_log(&g_s, "***  TIME TO FIRST FRAME: 146seconds", 28u, 0u));
     CHECK(take(127u, &m) == 0u);
     CHECK(take(128u, &m) == WM_CLOSE && m.wParam == 0u && m.lParam == 0 && m.pt.x == 1010 && m.pt.y == 220);
     CHECK(g_s.x == 10 && g_s.y == 20 && g_s.buttons == 0u && !inp_vk_down(&g_s, VK_LBUTTON));
@@ -263,14 +263,35 @@ static void test_triggers(void) {
     CHECK(g_s.n == 5u && g_s.ntrig == 2u);
     CHECK(take(5u, &m) == WM_KEYDOWN && take(100u, &m) == WM_KEYUP);
     CHECK(take(10000u, &m) == 0u);                /* ESCAPE waits for its line */
-    CHECK(!inp_log(&g_s, loading, 150u));         /* the second on: waits for the first */
-    CHECK(!inp_log(&g_s, "PRE_DB_APP_INIT: section timings initialised", 150u));
-    CHECK(inp_log(&g_s, vfs, 200u) && g_s.fired == 1);
+    CHECK(!inp_log(&g_s, loading, 150u, 0u));         /* the second on: waits for the first */
+    CHECK(!inp_log(&g_s, "PRE_DB_APP_INIT: section timings initialised", 150u, 0u));
+    CHECK(inp_log(&g_s, vfs, 200u, 0u) && g_s.fired == 1);
     CHECK(take(202u, &m) == 0u);
     CHECK(take(203u, &m) == WM_KEYDOWN && m.wParam == VK_ESCAPE);
     CHECK(take(10000u, &m) == WM_KEYUP && take(10000u, &m) == 0u);
-    CHECK(inp_log(&g_s, loading, 300u) && !inp_log(&g_s, loading, 301u) && g_s.fired == 2);
+    CHECK(inp_log(&g_s, loading, 300u, 0u) && !inp_log(&g_s, loading, 301u, 0u) && g_s.fired == 2);
     CHECK(take(300u, &m) == WM_MOUSEMOVE);
+}
+
+/* wait:S: S seconds after the on: before it (or the first look), whatever the log says and however many frames passed. */
+static void test_wait(void) {
+    MSG m;
+    char buf[256];
+    reset("on:LOADING_SCREEN;wait:40;5:key:SPACE;wait:2;0:move:1,1");
+    CHECK(g_s.ntrig == 3u && !inp_wait(&g_s, 10u, 1000000u));                      /* the line has not come */
+    CHECK(inp_log(&g_s, "WS_LOADING_SCREEN_IMP::pf_on_create()", 100u, 50000u));
+    CHECK(!inp_log(&g_s, "wait:40", 101u, 50001u));                                /* no line ends a wait */
+    CHECK(!inp_wait(&g_s, 9000u, 89999u) && take(9000u, &m) == 0u);
+    CHECK(inp_wait(&g_s, 9001u, 90000u) && g_s.fired == 2);
+    CHECK(take(9005u, &m) == 0u && take(9006u, &m) == WM_KEYDOWN && take(9010u, &m) == WM_KEYUP);
+    CHECK(!inp_wait(&g_s, 9011u, 91999u) && inp_wait(&g_s, 9012u, 92000u) && !inp_wait(&g_s, 9013u, 200000u));
+    CHECK(take(9012u, &m) == WM_MOUSEMOVE);
+    reset("wait:3;0:key:SPACE");
+    CHECK(!inp_wait(&g_s, 1u, 7000u) && !inp_wait(&g_s, 2u, 9999u) && inp_wait(&g_s, 3u, 10000u));
+    CHECK(take(3u, &m) == WM_KEYDOWN);
+    memset(&g_s, 0, sizeof g_s);
+    CHECK(strcmp(inp_parse(&g_s, "wait:0", buf, sizeof buf), "wait: needs seconds, 1 to 86400") == 0);
+    CHECK(strcmp(inp_parse(&g_s, "wait:4s", buf, sizeof buf), "wait: needs seconds, 1 to 86400") == 0);
 }
 
 /* inp_bring_to_front says what Windows did, whatever it did: whether this test may take the foreground depends on
@@ -350,6 +371,7 @@ int main(void) {
     test_modifiers();
     test_filter();
     test_triggers();
+    test_wait();
     test_close();
     CHECK(strstr(INP_USAGE, "on:TEXT") != NULL && strstr(INP_USAGE, "client area") != NULL);
     if (g_failed != 0u) {

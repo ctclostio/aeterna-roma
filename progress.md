@@ -1153,9 +1153,9 @@ evidence: `port/lifted_live/milestones.json`.
     an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
     FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
     background; the display mode the same before and after.
-- [ ] The game's code translated to x64 on `lane/v-raise` (2026-12-21), not
-  landed: the runs that start the game are owed (last point). From
-  `origin/main` `97a0a60`:
+- [ ] The game's code translated to x64 on `lane/v-raise` (2026-12-21 and 22),
+  not landed: two runs and the gate are owed (below),
+  from `origin/main` `97a0a60`:
   - `live.exe --x64 1` (off by default) runs the image's 6,829,104
     instructions translated one at a time into x64 machine code, in place of
     the lifted C (`59bc305`; `docs/lifted_tier.md`, "The game's code
@@ -1163,20 +1163,21 @@ evidence: `port/lifted_live/milestones.json`.
     lifted tier changes, and the lifted functions stay the reference and the
     fallback.
   - Checks, none of which starts the game: `scripts/lift/x64/check_x64.py`,
-    a gate step of its own (`89b9e1b`, under a minute): the form of every
-    instruction against rules written twice, every instruction alone and
-    every function whole from random states, imports that call back and
-    unwind, stops, 83,529 calls recorded in the Pydna replay, and the
-    runner's own code around the image's C runtime. 0 differences; the
-    1,519,358 instructions of a recorded battle run all compared; six
-    deliberate mistakes each caught. With `--record`,
+    whose `all` is a gate step of its own (`89b9e1b`, under a minute): the form
+    of every instruction against rules written twice, every instruction alone
+    and every function whole from random states, imports that call back and
+    unwind, stops, and the runner's own code around the image's C runtime. 0
+    differences; the 1,519,358 instructions of a recorded battle run all
+    compared. Run by hand, not in the gate: `cases`, 83,529 calls recorded in
+    the Pydna replay (0 differences), and `mutants`, six deliberate mistakes
+    (each caught). With `--record`,
     85,737 import calls and 2,098,567 dwords of the image's data are the
     same lifted and translated, but for 51 dwords that vary between any two
     runs (`5d7caa3`).
   - Speed outside the game, on one performance core: 1.69 cycles per
     instruction against 9.45.
   - `scripts/lift/play.py` starts the build for a person to play (`cf4ecb9`;
-    only its `--dry-run` has run). In such a run, and in no other
+    only its `--dry-run` has run, no person has played). In such a run, and in no other
     (`live.exe --player 1`), the game may move the pointer (the camera's
     mouse-look), use the clipboard and open web links. New shims: the
     clipboard, web links, locale enumeration.
@@ -1186,13 +1187,44 @@ evidence: `port/lifted_live/milestones.json`.
   - `profile_live.py -- --x64 1` names translated functions (`3b3d2b7`);
     `compare_orig.py --x64 1`, `build_live.py --run-only -- --x64 1` and
     `session.py run --live-args "--x64 1"` pass it on.
-  - Runs owed, in order: `compare_orig.py --x64 1` and `compare_orig.py
-    --entry --x64 1`; a run to the menu with `--x64 1` (first frame); the
-    Pydna replay with `--x64 1` against the original's run
-    `20261201_212129`; then for the build without it, whose `live.exe` has
-    changed: the replay's ticks, a watched run to the menu and `gate.py
-    --record`; a campaign end turn and battle frames with `--x64 1`; play by
-    a person.
+  - In the game (2026-12-22, `docs/lifted_tier.md`, "In the game"):
+    `compare_orig.py --x64 1`, 0 dwords differ at the DLL entry and at both
+    stops of `entry_point`; the menu, TIME TO FIRST FRAME 11 s (lifted 79 s);
+    the Pydna replay, 388 of 388 ticks the original's, 94.6 frames a second
+    (lifted 20.8, the original 213); a campaign end turn, "ROUND TIME for AI"
+    7.2 s; whole sessions through the front end, a custom battle and a save.
+  - A defect of the runner that only the faster code met, in 3 of 4 custom
+    battles (`26ed5df`): `VirtualAlloc` and `MapViewOfFileEx` granted a place
+    another thread had reserved, and two threads shared a file view until one
+    unmapped it. Windows refuses (error 487).
+  - Scripted input counted frames of a build at 5 to 30 a second: `--input`
+    now counts at most 30 a second and has `wait:S` (`8b36b77`).
+  - A stop's report prints the guest's return addresses.
+  - Four lanes (`lane/w-bridge`, `-tiles`, `-imports`, `-play`), each reviewed
+    by a second reader. Speed: the texel loop of `0x1156d710` as native C under
+    `--x64 1`, faster fills of `Map`'s shadows, import counters per thread;
+    together 21% fewer main-thread cycles a frame in the Pydna battle (one run
+    of the old behaviour), its ticks the original's in every run. Play: a guest
+    message box is shown and answered, a write outside the profile does not end
+    the run, a crash leaves a report and a minidump, `play.py` runs the
+    translated build (`--lifted`: the reference) and `play.cmd` starts it.
+  - Tried once each by scripted runs of their own, not routes: the options
+    panel's graphics, sound, controls and brightness pages opened and closed;
+    quality High accepted, sound accepted; the menu's window minimised and
+    restored twice from outside; four Pydna battles in one session, then a
+    clean quit. Over those the game's own allocations grew about 40 MiB a
+    battle (2.7 GiB of the guest's space free at the end), the runner's heap
+    and Direct3D shadows did not.
+  - The stand-ins admitted again on the changed tile loop (18, 20,000 cases
+    each, 0 mismatches; the replay's 388 ticks the same with them off and on).
+  - `gate.py --record` (2026-12-22, 18 of its 19 steps passed) failed its run
+    step: VFS, adapter enumeration, device, window and battle are lost, their
+    records being of t-integ's build. Owed before landing, on the final build:
+    `battle_ticks.py run br_windowed --windowed` (the replay, 388 ticks)
+    against `20261201_212129`, `watch_lifted.py --menu
+    --original-conditions`, then `gate.py --record` again.
+  - Not done: a person's session; alt-tab; the resolution and windowed
+    settings; frames a second with the window in front since the four lanes.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
