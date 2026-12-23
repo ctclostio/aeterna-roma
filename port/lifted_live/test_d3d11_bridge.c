@@ -1976,6 +1976,35 @@ static void test_lookup_cache(int fast) {
     CALL(g_ctx, ID3D11DeviceContext, RSSetState, other);
     expect_stop("is bridged as ID3D11Buffer where ID3D11RasterizerState is expected");
     destroy(other);
+
+    /* More objects than the cache has entries, so that some share one, and enough to grow the table while entries
+     * point at what is in it: each answers with its own host object. */
+    {
+        enum { MANY = 2500 };
+        static uint32_t many[MANY];
+        const uint32_t objects = live_objects();
+        uint32_t i, k;
+        D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+        for (i = 0u; i < MANY; ++i) {
+            *bd = (D3D11_BUFFER_DESC){16u + 4u * i, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, 0u};
+            CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+            many[i] = *g_out;
+        }
+        for (k = 0u; k < 2u; ++k) {
+            for (i = 0u; i < MANY; ++i) {
+                got->ByteWidth = 0u;
+                CALL(many[i], ID3D11Buffer, GetDesc, G(got));
+                MUST(got->ByteWidth == 16u + 4u * i);
+            }
+            CHECK(i == MANY);
+        }
+        for (i = 0u; i < MANY; ++i) {
+            MUST(RELEASE(many[i]) == 0u);
+        }
+        CALL0(g_ctx, ID3D11DeviceContext, Flush);
+        CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+        CHECK(live_objects() == objects);
+    }
     d3d11_bridge_fast_calls(1);
     no_stop();
 }
