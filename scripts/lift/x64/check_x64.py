@@ -643,6 +643,15 @@ CRASHES = {"crash": ("exception c0000005", "the guest's main thread", "KERNEL32.
            "hostfault": ("exception c0000005", "access: write of 0000000000000010", "not a guest thread"),
            "overflow": ("exception c00000fd", "the guest's main thread", "KERNEL32.dll!GetLastError")}
 
+# What the 'player' body of test_x64_live.c has to print: its two runs share the shims, so comparing them alone would
+# pass a shim that is wrong in both.
+PLAYER = ("[t] C runtime: 1 0 1",
+          "[t] player: a relative write: fopen_s 0, the file in the profile 1, in the game folder 0",
+          "[t] player: a write elsewhere: fopen_s 13, the file 0, stopping 0",
+          "[t] stream 00000000, picture 00000000, handle 00000000, bitmap 24: 2 by 1, pixels 00000000, stream released 0",
+          "[t] InitOnceExecuteOnce 1 1, its function ran 1 times",
+          "exit code 0")
+
 def crash_report(folder: Path, want: tuple[str, ...]) -> tuple[int, list[str]]:
     """(1 when the crash did not leave one report holding want and a minidump, the line that says what it left)."""
     reports, dumps = sorted(folder.glob("crash_*.txt")), sorted(folder.glob("crash_*.dmp"))
@@ -671,9 +680,13 @@ def live(build: bool) -> int:
     for k, (name, (x64, body, more)) in enumerate(runs.items()):
         profile = folder / str(k)
         profile.mkdir()
+        game = IMAGE_PATH.parent
+        if body == "player": # its relative write must not reach the installed game's folder when the redirect is broken
+            game = folder / f"game_{k}" # not a name that starts with a profile's: write_inside takes that as inside
+            game.mkdir()
         with open(folder / f"{k}.txt", "wb") as log:
             started[name] = (folder / f"{k}.txt", profile, subprocess.Popen(
-                [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(IMAGE_PATH.parent), "--profile", str(profile),
+                [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(game), "--profile", str(profile),
                  "--max-insns", "0", "--x64", x64, "--crash-dir", str(profile / "crash"), *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
                 stderr=subprocess.STDOUT, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS))
     for name, (log, profile, proc) in started.items():
@@ -688,6 +701,9 @@ def live(build: bool) -> int:
             report = crash_report(profile / "crash", CRASHES[runs[name][1]])
             said[name] += report[1]
             bad += report[0]
+        if runs[name][1] == "player" and said[name] != list(PLAYER):
+            bad += 1
+            print("\n".join(["  NOT what the player body has to say:", *("       " + line for line in said[name])]))
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
         reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "player": "lifted, player", "hostfault": "lifted, hostfault",
