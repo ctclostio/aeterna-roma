@@ -233,22 +233,140 @@ static void times(void) {
     uint64_t calls0 = 0u, calls1 = 0u;
     double plain, with;
     uint32_t i, n = 200000u;
-    for (i = 0u; i < g_nimp; ++i) calls0 += (uint64_t)g_imp[i].calls;
+    for (i = 0u; i < g_nimp; ++i) calls0 += imp_calls(i);
     QueryPerformanceCounter(&t0);
     for (i = 0u; i < n; ++i) call(0x100e81a0u, 0u);
     plain = ms_since(t0);
     QueryPerformanceCounter(&t0);
     for (i = 0u; i < n; ++i) call(F_ERRNO, 0u);
     with = ms_since(t0);
-    for (i = 0u; i < g_nimp; ++i) calls1 += (uint64_t)g_imp[i].calls;
+    for (i = 0u; i < g_nimp; ++i) calls1 += imp_calls(i);
     printf("[t] _errno makes %.2f import calls\n", (double)(calls1 - calls0) / n);
     printf("[ms] guest_call %.1f ns; _errno %.1f ns more\n", plain * 1e6 / n, (with - plain) * 1e6 / n);
 }
 
-/* Four threads run _atoi over 64 MB of spaces; the guest is stopped 5 ms after the last started. */
+/* A shim of this test, called as an import: its address, whose calls are counted like any import's. */
+static uint32_t test_import(const shim *sh) {
+    const uint32_t at = import_addr("test", sh->name, 0u);
+    g_imp[(at - IMPORT_BASE) / IMPORT_STEP].sh = sh;
+    return at;
+}
+static uint32_t kernel(const char *name) { return import_addr("KERNEL32.dll", name, 0u); }
+
+/* Calls counted by import: 48 threads in three rounds make one each, this thread 1000 more (--import-fast 1 counts them
+ * in blocks that a later thread takes over). */
+static volatile long g_counted;
+SHIM(counted) {
+    (void)c, (void)a;
+    _InterlockedIncrement(&g_counted);
+    return 0u;
+}
+static void counts(void) {
+    static const shim counted_shim = {NULL, "counted", 1u, sh_counted, SH_FREE};
+    const uint32_t at = test_import(&counted_shim), create = kernel("CreateThread"), k = (at - IMPORT_BASE) / IMPORT_STEP;
+    const uint64_t created = imp_calls((create - IMPORT_BASE) / IMPORT_STEP);
+    uint32_t h[16], round, i;
+    for (round = 0u; round < 3u; ++round) {
+        for (i = 0u; i < 16u; ++i) {
+            h[i] = call(create, 6u, 0u, 0u, at, 0u, 0u, 0u);
+        }
+        for (i = 0u; i < 16u; ++i) {
+            if (WaitForSingleObject(H32(HANDLE, h[i]), 20000u) != WAIT_OBJECT_0) {
+                printf("[t] counts: thread %u of round %u did not end\n", i, round);
+            }
+            call(kernel("CloseHandle"), 1u, h[i]);
+        }
+    }
+    for (i = 0u; i < 1000u; ++i) {
+        call(at, 1u, 0u);
+    }
+    printf("[t] counts: %ld calls made, %llu counted, %llu of CreateThread\n", g_counted, (unsigned long long)imp_calls(k),
+           (unsigned long long)(imp_calls((create - IMPORT_BASE) / IMPORT_STEP) - created));
+}
+
+/* CloseHandle, which takes the runner's lock only for a mapping pseudo-handle: an event twice, then a mapping twice. */
+static void closes(void) {
+    const uint32_t close = kernel("CloseHandle"), error = kernel("GetLastError"), set = kernel("SetLastError");
+    uint32_t h = call(kernel("CreateEventW"), 4u, 0u, 0u, 0u, 0u), r, i;
+    for (i = 0u; i < 2u; ++i) {
+        call(set, 1u, 0u);
+        r = call(close, 1u, h);
+        printf("[t] CloseHandle of an event, call %u: %u, last error %u\n", i + 1u, r, call(error, 0u));
+    }
+    h = call(kernel("CreateFileMappingA"), 6u, 0xffffffffu, 0u, (uint32_t)PAGE_READWRITE, 0u, 0x1000u, 0u);
+    printf("[t] CreateFileMappingA: %08x\n", h);
+    for (i = 0u; i < 2u; ++i) {
+        call(set, 1u, 0u);
+        r = call(close, 1u, h);
+        printf("[t] CloseHandle of a mapping, call %u: %u, last error %u\n", i + 1u, r, call(error, 0u));
+    }
+}
+
+/* One thread blocked in each kind of wait the shims have, for stop_now to end. */
+#define BLOCKED 11u
+static uint32_t g_block_event, g_block_sem, g_block_two, g_block_cs, g_block_srw, g_block_cv, g_block_cv_cs;
+static volatile long g_blocked_in, g_blocked_out;
+SHIM(blocked) {
+    uint32_t w[4] = {g_block_event, INFINITE, 0u, 0u};
+    _InterlockedIncrement(&g_blocked_in);
+    switch (a[0]) {
+    case 0: sh_WaitForSingleObject(c, w); break;
+    case 1: w[0] = g_block_sem; sh_WaitForSingleObject(c, w); break;
+    case 2: w[2] = 1u; sh_WaitForSingleObjectEx(c, w); break;
+    case 3:
+    case 4: w[0] = 2u, w[1] = g_block_two, w[2] = a[0] == 4u, w[3] = INFINITE; sh_WaitForMultipleObjects(c, w); break;
+    case 5: w[0] = INFINITE; sh_Sleep(c, w); break;
+    case 6: w[0] = INFINITE, w[1] = 1u; sh_SleepEx(c, w); break;
+    case 7: sh_EnterCriticalSection(c, &g_block_cs); break;
+    case 8: sh_AcquireSRWLock(c, &g_block_srw); break;
+    case 9:
+        sh_EnterCriticalSection(c, &g_block_cv_cs);
+        w[0] = g_block_cv, w[1] = g_block_cv_cs, w[2] = INFINITE;
+        sh_SleepConditionVariableCS(c, w);
+        break;
+    default: w[1] = 60000u; sh_WaitForSingleObject(c, w); break;
+    }
+    _InterlockedIncrement(&g_blocked_out);
+    return 0u;
+}
+static void block_all(void) {
+    static const shim blocked_shim = {NULL, "blocked", 1u, sh_blocked, SH_FREE};
+    const uint32_t at = test_import(&blocked_shim), create = kernel("CreateThread");
+    uint32_t i, listed = 0u;
+    g_block_event = call(kernel("CreateEventW"), 4u, 0u, 1u, 0u, 0u);
+    g_block_sem = call(kernel("CreateSemaphoreA"), 4u, 0u, 0u, 1u, 0u);
+    g_block_two = galloc(8u, 1);
+    wr32(g_block_two, g_block_event);
+    wr32(g_block_two + 4u, g_block_sem);
+    g_block_cs = galloc(24u, 1);
+    g_block_cv_cs = galloc(24u, 1);
+    g_block_srw = galloc(4u, 1);
+    g_block_cv = galloc(4u, 1);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cs);
+    call(kernel("InitializeCriticalSection"), 1u, g_block_cv_cs);
+    call(kernel("EnterCriticalSection"), 1u, g_block_cs);
+    call(kernel("AcquireSRWLockExclusive"), 1u, g_block_srw);
+    for (i = 0u; i < BLOCKED; ++i) {
+        CloseHandle(H32(HANDLE, call(create, 6u, 0u, 0u, at, i, 0u, 0u)));
+    }
+    for (i = 0u; g_blocked_in != (long)BLOCKED && i < 5000u; ++i) {
+        Sleep(1u);
+    }
+    Sleep(50u);
+    for (i = 0u; i < ONE_WAITERS; ++i) {
+        listed += g_waiter[i] != NULL;
+    }
+    /* --one-wait 1 lists the two INFINITE waits on one object that are not alertable */
+    printf("[t] stop: %ld of %u threads in their waits, %ld back, the listed ones as --one-wait says: %d\n", g_blocked_in, BLOCKED,
+           g_blocked_out, listed == (g_one_wait ? 2u : 0u));
+}
+
+/* Threads blocked in each kind of wait and four that run _atoi over 64 MB of spaces; the guest is stopped 5 ms after
+ * the last started. */
 static void stop_now(void) {
     uint32_t len = 64u << 20, s = vm_alloc(0u, len + LM_PAGE, MEM_RESERVE | MEM_COMMIT), tid = galloc(4u, 1), i, at_stop, left;
     LARGE_INTEGER t0;
+    block_all();
     memset(PTR(s), ' ', len);
     for (i = 0u; i < 4u; ++i) {
         CloseHandle(H32(HANDLE, call(F_BEGINTHREADEX, 6u, 0u, 0x20000u, F_ATOI, s, 0u, tid)));
@@ -257,12 +375,14 @@ static void stop_now(void) {
     at_stop = g_nworkers;
     QueryPerformanceCounter(&t0);
     guest_interrupt(&g_stopping, 1);
+    stop_waits();
     while (g_nworkers != 0u && ms_since(t0) < 5000.0) {
         Sleep(1u);
     }
     left = g_nworkers;
-    printf("[t] stop: %u threads left running, the next guest_call says stopped: %d\n", left, guest_call(0x100e81a0u, 0u, NULL));
-    printf("[ms] stop: %u of 4 threads ran at it, all out after %.1f ms\n", at_stop, ms_since(t0));
+    printf("[t] stop: %ld waits ended, %u threads left running, the next guest_call says stopped: %d\n", g_blocked_out, left,
+           guest_call(0x100e81a0u, 0u, NULL));
+    printf("[ms] stop: %u of %u threads ran at it, all out after %.1f ms\n", at_stop, BLOCKED + 4u, ms_since(t0));
 }
 
 /* A place another thread has taken is refused, as on Windows (measured there: error 487 for each of the three, 1132 for
@@ -336,6 +456,8 @@ static int test_body(void) {
     retry();
     twice();
     threads();
+    counts();
+    closes();
     times();
     printf("[ms] all of it %.1f\n", ms_since(t0));
     stop_now();

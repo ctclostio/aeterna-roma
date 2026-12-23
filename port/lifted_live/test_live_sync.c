@@ -496,8 +496,24 @@ static double now_ms(void) {
     return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 }
 
+typedef struct spawned {
+    LPTHREAD_START_ROUTINE fn;
+    void *arg;
+} spawned;
+static DWORD WINAPI spawned_thread(void *p) { /* as worker_thread_proc ends a guest thread (--one-wait 1's list) */
+    spawned s = *(spawned *)p;
+    DWORD r;
+    free(p);
+    r = s.fn(s.arg);
+    wait_thread_ended();
+    return r;
+}
 static HANDLE spawn(LPTHREAD_START_ROUTINE fn, void *arg) {
-    HANDLE h = CreateThread(NULL, 0u, fn, arg, 0u, NULL);
+    spawned *s = malloc(sizeof *s);
+    HANDLE h;
+    s->fn = fn;
+    s->arg = arg;
+    h = CreateThread(NULL, 0u, spawned_thread, s, 0u, NULL);
     if (h == NULL) {
         printf("FAILED   CreateThread\n");
         exit(1);
@@ -1897,6 +1913,32 @@ static void sc_wait_alertable(void) {
     CloseHandle(H(x.hs[1]));
 }
 
+/* A queued call and a wait that is neither timed nor alertable. */
+static DWORD WINAPI plain_wait_thread(void *p) {
+    apc_x *x = p;
+    x->waiting = 1;
+    x->r[0] = O->wait1(x->e, INFINITE, 0);
+    x->r[1] = (uint32_t)x->ran;
+    SleepEx(0u, TRUE); /* a call that did not run during the wait runs here */
+    return 0;
+}
+static void sc_wait_queued_call(void) {
+    apc_x x = {0};
+    HANDLE t;
+    x.e = O->event_new(1, 0, NULL);
+    t = spawn(plain_wait_thread, &x);
+    reach(&x.waiting, 1, 5000u);
+    Sleep(20);
+    QueueUserAPC(apc_fn, t, (ULONG_PTR)&x.ran);
+    Sleep(20);
+    O->set_event(x.e);
+    join(t);
+    put("a wait with a call queued to it", x.r[0]);
+    note("queued calls run by the end of the wait", x.r[1], "--one-wait 1 waits alertably: live_sync.c's stop_waits");
+    put("queued calls that ran", (uint32_t)x.ran);
+    CloseHandle(H(x.e));
+}
+
 static DWORD WINAPI short_thread(void *p) {
     (void)p;
     Sleep(200);
@@ -1999,6 +2041,7 @@ typedef struct stop_x {
     uint32_t hs[64];
     volatile long back;
     uint32_t r;
+    HANDLE go; /* case 11: the harness's own */
 } stop_x;
 static DWORD WINAPI stopped_thread(void *p) {
     stop_x *x = p;
@@ -2011,47 +2054,74 @@ static DWORD WINAPI stopped_thread(void *p) {
     case 5: O->cs_enter(x->cs); x->r = (uint32_t)O->cv_sleep(x->o, x->cs, INFINITE); break;
     case 6: O->srw_acquire(x->o); x->r = 0u; break;
     case 8: O->srw_acquire(x->cs); x->r = (uint32_t)O->cv_sleep_srw(x->o, x->cs, INFINITE, 0u); break;
+    case 9: x->r = O->wait1(x->hs[0], INFINITE, 0); break; /* a semaphore at 0 */
+    case 10: x->r = O->wait1(x->hs[0], 60000u, 0); break;
+    case 11: /* lists itself, then an alertable sleep of its own takes the stop's call before its next wait */
+        O->wait1(x->hs[1], INFINITE, 0);
+        WaitForSingleObject(x->go, INFINITE);
+        SleepEx(0u, TRUE);
+        x->r = O->wait1(x->hs[0], INFINITE, 0);
+        break;
     default: x->r = O->wait1(x->hs[0], INFINITE, 1); break;
     }
     x->back = 1;
     return 0;
 }
-static int shim_stop_check(void) {
-    static const char *const what[9] = {"WaitForSingleObject", "WaitForMultipleObjects, any of 2",
-                                        "WaitForMultipleObjects, all of 2", "WaitForMultipleObjects, any of 64",
-                                        "EnterCriticalSection of a held section", "SleepConditionVariableCS",
-                                        "AcquireSRWLockExclusive of a held lock", "WaitForSingleObjectEx, alertable",
-                                        "SleepConditionVariableSRW"};
-    stop_x x[9];
-    HANDLE t[9];
+#define STOP_CASES 12u
+static int shim_stop_check(int one_wait) {
+    static const char *const what[STOP_CASES] = {
+        "WaitForSingleObject", "WaitForMultipleObjects, any of 2", "WaitForMultipleObjects, all of 2",
+        "WaitForMultipleObjects, any of 64", "EnterCriticalSection of a held section", "SleepConditionVariableCS",
+        "AcquireSRWLockExclusive of a held lock", "WaitForSingleObjectEx, alertable", "SleepConditionVariableSRW",
+        "WaitForSingleObject on a semaphore", "WaitForSingleObject, 60 s", "WaitForSingleObject after the stop"};
+    stop_x x[STOP_CASES];
+    HANDLE t[STOP_CASES], go;
     obj held_cs, held_lock;
-    uint32_t i, k, bad = 0u;
+    uint32_t i, k, bad = 0u, listed = 0u;
     double t0;
     O = &SHIMS;
+    g_one_wait = one_wait;
+    _InterlockedExchange(&g_stopping, 0);
+    ResetEvent(g_stop_event);
     memset(x, 0, sizeof x);
+    go = CreateEventA(NULL, TRUE, FALSE, NULL);
     held_cs = O->cs_new(0, 0u, 0u);
     held_lock = O->srw_new();
     O->cs_enter(held_cs);
     O->srw_acquire(held_lock);
-    for (k = 0u; k < 9u; ++k) {
+    for (k = 0u; k < STOP_CASES; ++k) {
         x[k].kind = (int)k;
+        x[k].go = go;
         for (i = 0u; i < 64u; ++i) {
-            x[k].hs[i] = O->event_new(1, 0, NULL);
+            x[k].hs[i] = k == 9u && i == 0u ? O->sem_new(0, 1, NULL) : O->event_new(1, k == 11u && i == 1u, NULL);
         }
         x[k].o = k == 4u ? held_cs : k == 6u ? held_lock : O->cv_new();
         x[k].cs = k == 8u ? O->srw_new() : O->cs_new(0, 0u, 0u); /* the slim lock it sleeps with */
         t[k] = spawn(stopped_thread, &x[k]);
     }
     Sleep(100);
+    for (i = 0u; i < ONE_WAITERS; ++i) {
+        listed += g_waiter[i] != NULL;
+    }
     t0 = now_ms();
     _InterlockedExchange(&g_stopping, 1);
-    SetEvent(g_stop_event);
-    for (k = 0u; k < 9u; ++k) {
+    stop_waits();
+    SetEvent(go);
+    for (k = 0u; k < STOP_CASES; ++k) {
         DWORD w = WaitForSingleObject(t[k], 3000u);
-        printf("%s %-41s returned %08x after the stop\n", w == WAIT_OBJECT_0 ? "ok      " : "FAILED  ", what[k], x[k].r);
+        printf("%s --one-wait %d: %-41s returned %08x after the stop\n", w == WAIT_OBJECT_0 ? "ok      " : "FAILED  ", one_wait,
+               what[k], x[k].r);
         bad += w != WAIT_OBJECT_0;
     }
-    printf("%s every wait ended within %.0f ms of the stop\n", bad ? "FAILED  " : "ok      ", now_ms() - t0);
+    /* --one-wait 1 lists the threads of cases 0, 9 and 11: an INFINITE wait on one object that is not alertable */
+    printf("%s --one-wait %d: %u threads listed for the stop's call\n", listed == (one_wait ? 3u : 0u) ? "ok      " : "FAILED  ",
+           one_wait, listed);
+    bad += listed != (one_wait ? 3u : 0u);
+    printf("%s --one-wait %d: every wait ended within %.0f ms of the stop\n", bad ? "FAILED  " : "ok      ", one_wait, now_ms() - t0);
+    CloseHandle(go);
+    g_one_wait = 0;
+    _InterlockedExchange(&g_stopping, 0);
+    ResetEvent(g_stop_event);
     return bad != 0u;
 }
 
@@ -2093,6 +2163,7 @@ static const struct {
     {"wait for any and all", sc_wait_any_all},
     {"wait for 63 and 64", sc_wait_many},
     {"alertable waits", sc_wait_alertable},
+    {"wait with a queued call", sc_wait_queued_call},
     {"wait for a thread", sc_wait_thread},
     {"wait time-outs", sc_wait_timeouts},
     {"locks in a fixed order", sc_nested},
@@ -2165,22 +2236,32 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < sizeof SCENARIOS / sizeof SCENARIOS[0]; ++k) {
+    for (k = 0u; k < 2u * sizeof SCENARIOS / sizeof SCENARIOS[0]; ++k) {
+        const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]);
+        const int one_wait = k != sc; /* the second round: the scenarios that wait on kernel objects, with --one-wait 1 */
+        char name[96];
         int bad = 0, differ = 0, j;
-        if (only != NULL && strstr(SCENARIOS[k].name, only) == NULL) {
+        snprintf(name, sizeof name, "%s%s", SCENARIOS[sc].name, one_wait ? " (--one-wait 1)" : "");
+        if (only != NULL && strstr(SCENARIOS[sc].name, only) == NULL) {
+            continue;
+        }
+        if (one_wait && strstr(name, "event") == NULL && strstr(name, "mutex") == NULL && strstr(name, "semaphore") == NULL
+            && strstr(name, "wait ") == NULL && strstr(name, "waits") == NULL && strstr(name, "fixed order") == NULL) {
             continue;
         }
         ++ran;
-        run_on((intptr_t)k, &WINDOWS, &w);
-        run_on((intptr_t)k, &SHIMS, &s);
+        run_on((intptr_t)sc, &WINDOWS, &w);
+        g_one_wait = one_wait;
+        run_on((intptr_t)sc, &SHIMS, &s);
+        g_one_wait = 0;
         bad = w.broken || s.broken;
         if (w.n != s.n) {
-            printf("FAILED   %s: %d values on Windows, %d on the shims\n", SCENARIOS[k].name, w.n, s.n);
+            printf("FAILED   %s: %d values on Windows, %d on the shims\n", name, w.n, s.n);
             bad = 1;
         }
         for (j = 0; j < w.n && j < s.n; ++j) {
             if (strcmp(w.e[j].label, s.e[j].label) != 0) {
-                printf("FAILED   %s: value %d is %s on Windows, %s on the shims\n", SCENARIOS[k].name, j, w.e[j].label, s.e[j].label);
+                printf("FAILED   %s: value %d is %s on Windows, %s on the shims\n", name, j, w.e[j].label, s.e[j].label);
                 bad = 1;
                 break;
             }
@@ -2188,11 +2269,11 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (w.e[j].why != NULL) {
-                printf("note     %s: %s: Windows %08x, shims %08x (%s)\n", SCENARIOS[k].name, w.e[j].label, w.e[j].v, s.e[j].v,
+                printf("note     %s: %s: Windows %08x, shims %08x (%s)\n", name, w.e[j].label, w.e[j].v, s.e[j].v,
                        w.e[j].why);
                 ++differ;
             } else {
-                printf("FAILED   %s: %s: Windows %08x, shims %08x\n", SCENARIOS[k].name, w.e[j].label, w.e[j].v, s.e[j].v);
+                printf("FAILED   %s: %s: Windows %08x, shims %08x\n", name, w.e[j].label, w.e[j].v, s.e[j].v);
                 bad = 1;
             }
         }
@@ -2200,11 +2281,12 @@ int main(int argc, char **argv) {
         notes += differ;
         failed += bad;
         if (!bad) {
-            printf("same     %s (%d values%s)\n", SCENARIOS[k].name, w.n, differ ? ", notes above" : "");
+            printf("same     %s (%d values%s)\n", name, w.n, differ ? ", notes above" : "");
         }
     }
     if (only == NULL || strcmp(only, "stop") == 0) {
-        failed += shim_stop_check();
+        failed += shim_stop_check(0);
+        failed += shim_stop_check(1);
         ++ran;
     }
     if (only == NULL || strcmp(only, "private") == 0) {

@@ -290,6 +290,8 @@ static volatile LONG64 g_other_steps, g_other_transfers;
 static int g_x64;        /* --x64 0|1: the game's code runs translated to x64 (x64_rt.h) */
 static int g_player;     /* --player 0|1: a person plays (scripts/lift/play.py), so the game may move the pointer, use the
                           * clipboard and open web pages; in every other run those are the user's, who is doing something else */
+static int g_import_fast = 1; /* --import-fast 0|1: import calls counted per thread (imp_calls), and CloseHandle takes g_lock only
+                                 * for a mapping pseudo-handle */
 static void *g_x64_poll; /* --x64 1: the page translated code reads as it enters a function (x64_rt.h); else NULL */
 
 /* Sets g_stopping or g_exit_tid. A thread in lifted code sees it at its next transfer; one in translated code at the
@@ -301,6 +303,8 @@ static void guest_interrupt(volatile long *flag, long value) {
         VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);
     }
 }
+
+static void stop_waits(void); /* live_sync.c: ends the waits of the guest threads */
 
 static void stop(const char *fmt, ...) {
     va_list ap;
@@ -319,9 +323,7 @@ static void stop(const char *fmt, ...) {
             g_stop_ring[i] = g_ring[i];
         }
         guest_interrupt(&g_stopping, 1);
-        if (g_stop_event != NULL) {
-            SetEvent(g_stop_event);
-        }
+        stop_waits();
     }
     LeaveCriticalSection(&g_stop_lock);
     va_end(ap);
@@ -617,6 +619,51 @@ typedef struct import {
 
 static import g_imp[MAX_IMPORTS];
 static uint32_t g_nimp, g_static_imports;
+
+/* Calls by import. With --import-fast 1 each thread counts in its own block, so that no call writes a line another thread
+ * writes; import.calls has the calls of the rest (--import-fast 0, no shim, no block). A block is never freed: a thread
+ * that ends leaves it, counts and all, to the next new one. imp_calls adds them up. */
+typedef struct call_counts {
+    uint64_t n[MAX_IMPORTS];
+    struct call_counts *next, *next_free;
+} call_counts;
+static SRWLOCK g_counts_lock = SRWLOCK_INIT;
+static call_counts *g_counts, *g_counts_free;
+static __declspec(thread) call_counts *t_counts;
+
+static call_counts *counts_take(void) {
+    call_counts *b;
+    AcquireSRWLockExclusive(&g_counts_lock);
+    b = g_counts_free;
+    if (b != NULL) {
+        g_counts_free = b->next_free;
+    } else if ((b = calloc(1u, sizeof *b)) != NULL) {
+        b->next = g_counts;
+        g_counts = b;
+    }
+    ReleaseSRWLockExclusive(&g_counts_lock);
+    return t_counts = b;
+}
+static void counts_leave(void) {
+    if (t_counts != NULL) {
+        AcquireSRWLockExclusive(&g_counts_lock);
+        t_counts->next_free = g_counts_free;
+        g_counts_free = t_counts;
+        ReleaseSRWLockExclusive(&g_counts_lock);
+        t_counts = NULL;
+    }
+}
+static uint64_t imp_calls(uint32_t k) {
+    const call_counts *b;
+    uint64_t n;
+    AcquireSRWLockShared(&g_counts_lock);
+    n = (uint64_t)g_imp[k].calls;
+    for (b = g_counts; b != NULL; b = b->next) {
+        n += b->n[k];
+    }
+    ReleaseSRWLockShared(&g_counts_lock);
+    return n;
+}
 static char g_mod[128][64];
 static uint32_t g_nmod;
 static const shim *find_shim(const char *dll, const char *name);
@@ -757,7 +804,7 @@ static DWORD WINAPI stop_after_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_event_stop_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -2317,23 +2364,30 @@ SHIM(UnmapViewOfFile) {
 
 /* Kernel objects are the host's; a handle value fits 32 bits. */
 #define HANDLE32(h) ((uint32_t)(uintptr_t)(h))
+/* SH_FREE: the host's call needs no lock. g_maps, which the file-mapping shims use under g_lock, does; with --import-fast 0
+ * the whole shim takes it, as they do. */
 SHIM(CloseHandle) {
-    if ((a[0] & 0xfffffc00u) == 0x00e00000u) {
+    const int mapping = (a[0] & 0xfffffc00u) == 0x00e00000u, locked = mapping || !g_import_fast;
+    uint32_t r = 0u;
+    if (locked) {
+        EnterCriticalSection(&g_lock);
+    }
+    if (mapping && (a[0] - 0x00e00000u) >> 2 < 256u && g_maps[(a[0] - 0x00e00000u) >> 2].in_use) {
         uint32_t i = (a[0] - 0x00e00000u) >> 2;
-        if (i < 256u && g_maps[i].in_use) {
-            if (g_maps[i].hmap != NULL) {
-                CloseHandle(g_maps[i].hmap);
-            }
-            g_maps[i].in_use = 0;
-            g_maps[i].hmap = NULL;
-            return 1u;
+        if (g_maps[i].hmap != NULL) {
+            CloseHandle(g_maps[i].hmap);
         }
-    }
-    {
-        uint32_t r = (uint32_t)CloseHandle(H(a[0]));
+        g_maps[i].in_use = 0;
+        g_maps[i].hmap = NULL;
+        r = 1u;
+    } else {
+        r = (uint32_t)CloseHandle(H(a[0]));
         LAST_ERROR();
-        return r;
     }
+    if (locked) {
+        LeaveCriticalSection(&g_lock);
+    }
+    return r;
 }
 SHIM(DuplicateHandle) {
     HANDLE out = NULL;
@@ -2473,6 +2527,8 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
         }
     }
 
+    counts_leave();
+    wait_thread_ended();
     worker_track(g_c, 0); /* its steps go to g_other_steps */
     _InterlockedExchangeAdd64(&g_other_transfers, (LONG64)g_thread_transfers);
     if (g_stopping == 0) {
@@ -4661,7 +4717,7 @@ static const shim g_shims[] = {
     SF(timeBeginPeriod, 1), SF(timeEndPeriod, 1),
     SF(GetFileVersionInfoSizeW, 2), SF(GetFileVersionInfoW, 4), SF(VerQueryValueW, 4),
     SF(UuidToStringA, 2), SF(UuidFromStringA, 2), SF(RpcStringFreeA, 1),
-    S(CloseHandle, 1), S(DuplicateHandle, 7), S(CreateFileMappingA, 6), S(CreateFileMappingW, 6),
+    SF(CloseHandle, 1), S(DuplicateHandle, 7), S(CreateFileMappingA, 6), S(CreateFileMappingW, 6),
     S(MapViewOfFile, 5), S(MapViewOfFileEx, 6), S(UnmapViewOfFile, 1),
     SF(CreateEventA, 4), SF(CreateEventW, 4), SF(SetEvent, 1), SF(ResetEvent, 1), SF(CreateMutexA, 3),
     SF(CreateMutexW, 3), SF(ReleaseMutex, 1), SF(CreateSemaphoreA, 4), SF(CreateSemaphoreW, 4), SF(ReleaseSemaphore, 3),
@@ -5470,7 +5526,7 @@ static void window_start(void) {
     QueryPerformanceCounter(&g_window_t0);
     g_window_tsc0 = __rdtsc();
     for (i = 0u; i < g_nimp; ++i) {
-        g_imp_calls0[i] = g_imp[i].calls;
+        g_imp_calls0[i] = imp_calls(i);
     }
     d3d11_bridge_copy_stats(g_window_copies0);
     d3d11_bridge_unmap_times(g_window_unmap0);
@@ -5606,7 +5662,7 @@ static void report_window(void) {
         return;
     }
     for (i = 0u; i < g_nimp; ++i) {
-        if (g_imp[i].calls != g_imp_calls0[i] || g_imp_qpc[i][0] + g_imp_qpc[i][1] != 0) {
+        if (imp_calls(i) != g_imp_calls0[i] || g_imp_qpc[i][0] + g_imp_qpc[i][1] != 0) {
             idx[n++] = i;
         }
     }
@@ -5615,7 +5671,7 @@ static void report_window(void) {
            "call (a shim's time includes guest code it calls back)\n", n);
     for (i = 0u; i < n; ++i) {
         const import *im = &g_imp[idx[i]];
-        const uint64_t calls = (uint64_t)(im->calls - g_imp_calls0[idx[i]]);
+        const uint64_t calls = imp_calls(idx[i]) - g_imp_calls0[idx[i]];
         const double main_ms = (double)g_imp_qpc[idx[i]][0] * ms, others_ms = (double)g_imp_qpc[idx[i]][1] * ms;
         printf("[import-time] %s!%s calls=%llu main_ms=%.3f others_ms=%.3f us_per_call=%.3f\n", im->dll, im->name,
                (unsigned long long)calls, main_ms, others_ms, calls != 0u ? (main_ms + others_ms) * 1000.0 / (double)calls : 0.0);
@@ -5700,7 +5756,11 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
         return 0;
     }
-    _InterlockedIncrement64(&im->calls);
+    if (g_import_fast && (t_counts != NULL || counts_take() != NULL)) {
+        ++t_counts->n[k];
+    } else {
+        _InterlockedIncrement64(&im->calls);
+    }
     rec_at = 0xffffffffu;
     if (g_rec != NULL && im->iat != 0u) {
         uint32_t rec[2] = {im->iat, rd32(esp)};
@@ -5817,9 +5877,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
             _InterlockedExchange(&g_frame_limit_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            if (g_stop_event != NULL) {
-                SetEvent(g_stop_event);
-            }
+            stop_waits();
         }
     }
     if (g_stopping != 0) {
@@ -6638,7 +6696,7 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
         last_frame_first();
         _InterlockedExchange(&g_time_limit_hit, 1);
         guest_interrupt(&g_stopping, 1);
-        SetEvent(g_stop_event);
+        stop_waits();
     }
     return 0u;
 }
@@ -6658,7 +6716,7 @@ static DWORD WINAPI stop_file_thread(LPVOID unused) {
             last_frame_first();
             _InterlockedExchange(&g_stop_file_hit, 1);
             guest_interrupt(&g_stopping, 1);
-            SetEvent(g_stop_event);
+            stop_waits();
             break;
         }
     }
@@ -6762,7 +6820,7 @@ static void report_memory(void) {
     printf("GetProcAddress, no shim:      %u names%s", n, n != 0u ? ":" : "");
     for (i = 0u; i < g_nimp; ++i) {
         if (g_imp[i].looked_up) {
-            printf(" %s!%s (%llu calls)", g_imp[i].dll, g_imp[i].name, (unsigned long long)g_imp[i].calls);
+            printf(" %s!%s (%llu calls)", g_imp[i].dll, g_imp[i].name, (unsigned long long)imp_calls(i));
         }
     }
     printf("\n");
@@ -7213,13 +7271,13 @@ static void report(int stopped) {
                (unsigned long long)g_survey_calls, g_nsurvey);
         for (i = 0u; i < g_nsurvey; ++i) {
             const import *im = &g_imp[g_survey_hits[i]];
-            printf("  %s!%s x%llu\n", im->dll, im->name, (unsigned long long)im->calls);
+            printf("  %s!%s x%llu\n", im->dll, im->name, (unsigned long long)imp_calls(g_survey_hits[i]));
         }
     }
     printf("imports called:");
     for (i = 0u; i < g_nimp; ++i) {
-        if (g_imp[i].calls != 0u && g_imp[i].sh != NULL) {
-            printf(" %s=%llu", g_imp[i].name, (unsigned long long)g_imp[i].calls);
+        if (imp_calls(i) != 0u && g_imp[i].sh != NULL) {
+            printf(" %s=%llu", g_imp[i].name, (unsigned long long)imp_calls(i));
         }
     }
     printf("\n");
@@ -7384,6 +7442,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--x64") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64: 0 (off, the default) or 1 (on)");
             g_x64 = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--import-fast") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--import-fast: 0 (off) or 1 (on, the default)");
+            g_import_fast = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--one-wait") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--one-wait: 0 (off, the default) or 1 (on)");
+            g_one_wait = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--x64-file") == 0) {
             snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--lua-native") == 0) {
@@ -7498,6 +7562,10 @@ int main(int argc, char **argv) {
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
             "  --x64 0|1              run the game's code translated to x64 machine code (1) or as lifted functions (0, the\n"
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
+            "  --import-fast 0|1      import calls counted per thread and CloseHandle without the runner's lock (1, the\n"
+            "                        default), or one shared counter and the lock (0)\n"
+            "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
+            "                        stop wakes it with an APC (1); or for it and the stop event (0, the default)\n"
             "  --x64-file <path>      that translation (default ..\\x64\\game_x64.bin beside live.exe's folder)\n"
             "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
             "                        the default): port/lifted_live/lua_bind.c\n"

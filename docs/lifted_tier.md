@@ -2482,6 +2482,13 @@ shims (`profile_live.py`, ticks 280-387). `--x64 1` bypasses every native stand-
 The first custom battle crashed the run, by a defect of the runner that the lifted code's timing had hidden: a
 reservation at a place already taken was granted (`26ed5df`).
 
+Two switches change how the runner answers the game's calls, in both modes, and neither has been measured in the game:
+`--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
+`CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
+Windows for the one object of an `INFINITE` wait that is not alertable, alertably, instead of for it and the stop event;
+the stop wakes such a thread with an APC (`live_sync.c`, `stop_waits`). A user APC that something else queues to it
+runs during that wait, which it would not on Windows.
+
 Not done: the gate with `--x64 1`; `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
 `compare_orig.py --x64 1` and `compare_orig.py --entry --x64 1` hold its start-up to the original's.

@@ -640,7 +640,7 @@ def same_records(folder: Path) -> int:
 
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
-    with a guest call nested in every import, the end by _exit and by a shim that crashes both ways, and with a record that
+    with a guest call nested in every import, with --one-wait 1 and with --import-fast 0, the end by _exit and by a shim that crashes both ways, and with a record that
     ends at a guest address, twice each. They run side by side. Each --x64 1 run must say that it entered translated
     code, and no other may."""
     import os
@@ -650,6 +650,8 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
+            **{f"{name}, one wait": (x64, "", ["--one-wait", "1"]) for name, x64 in (("lifted", "0"), ("x64", "1"))},
+            "x64, shared counts": ("1", "", ["--import-fast", "0"]),
             **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
     for name in ("l1", "l2", "x1", "x2"):
@@ -694,7 +696,8 @@ def live(build: bool) -> int:
 
 def profile(build: bool) -> int:
     """live_profile.exe (scripts/lift/profile_live.py's sampler) on test_x64_live.exe, translated and busy for a second:
-    it must name the translated functions that sort, and the ones the imports are called from."""
+    it must name the translated functions that sort, and the ones the imports are called from, which all are functions of
+    the C runtime (from 0x11680000)."""
     import os
     import subprocess
     import tempfile
@@ -718,9 +721,10 @@ def profile(build: bool) -> int:
             imports[row[6]] += int(row[4])
     known = imports.total() - imports["00000000"]
     # __stricmp_l's loop, and the two functions _errno calls that read its per-thread data (test_x64_live.c busy)
-    ok = run.returncode == 0 and code.most_common(1)[0][0] == "116d74e3" and known >= 0.9 * imports.total() > 0
+    elsewhere = sum(n for entry, n in imports.items() if 0 < int(entry, 16) < 0x11680000)
+    ok = run.returncode == 0 and code.most_common(1)[0][0] == "116d74e3" and known >= 0.9 * imports.total() > 0 and not elsewhere
     print(f"profile: {'passed' if ok else 'FAILED'}: exit code {run.returncode}; translated code {code.most_common(4)}; imports called from "
-          f"{imports.most_common(4)}")
+          f"{imports.most_common(4)}; {elsewhere} of {imports.total()} cycles from outside the C runtime")
     return not ok
 
 
