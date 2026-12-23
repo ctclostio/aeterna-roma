@@ -6893,6 +6893,30 @@ static void lua_trace_init(void) { die("--lua-trace: this live.exe was built wit
 static void lua_trace_report(void) {}
 #endif
 static char g_native_skip[128];       /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+
+/* The guest's calls at a stop: every dword from esp up, in 16 KiB of the thread's stack, that is the address after a
+ * call instruction of the image (old frames' leftovers among them), the newest call first. */
+static void print_guest_calls(uint32_t esp) {
+    uint32_t at, n = 0u;
+    printf("  return addresses above esp:");
+    for (at = esp & ~3u; at < esp + 0x4000u && n < 48u && g_pstate[at >> 12] == PG_COMMITTED; at += 4u) {
+        const uint32_t v = rd32(at);
+        const uint8_t *p;
+        if (v < LM_IMAGE_BASE + 0x1007u || v >= LM_IMAGE_BASE + 0x172e4eau || g_pstate[v >> 12] != PG_COMMITTED
+            || g_pstate[(v - 7u) >> 12] != PG_COMMITTED) {
+            continue;
+        }
+        p = GP(v);
+        if ((p[-5] == 0xe8u && v + rd32(v - 4u) - LM_IMAGE_BASE < 0x172e4eau) || (p[-2] == 0xffu && (p[-1] & 0x38u) == 0x10u)
+            || (p[-3] == 0xffu && (p[-2] & 0x38u) == 0x10u) || (p[-4] == 0xffu && (p[-3] & 0x38u) == 0x10u)
+            || (p[-6] == 0xffu && (p[-5] & 0x38u) == 0x10u) || (p[-7] == 0xffu && (p[-6] & 0x38u) == 0x10u)) {
+            printf(" %08x", v);
+            ++n;
+        }
+    }
+    printf("\n");
+}
+
 /* Admitted stand-ins that stay off unless --native-on names them; 0 ends the list (C17 has no empty initializer), and
  * none is off now. 0x1156d710 and 0x11357e10 were off because on the builds before lane q-worker they bought frames
  * with ticks (main 0258ba9, both on: 9.763 ticks/s, the 300 ms catch-up cap reached at 23 of 226 frames). Lane
@@ -6969,6 +6993,7 @@ static void report(int stopped) {
             printf(" %08x", ring[(rt - 1u - i) % RING]);
         }
         printf("\n");
+        print_guest_calls(rr[4]);
     }
     if (g_x64) { /* build_live.py's COUNTERS find no number here */
         printf("instructions executed:        not counted; the counts below are of what ran lifted (--x64 1)\n");

@@ -170,12 +170,12 @@ class RouteTests(unittest.TestCase):
     def test_campaign_save(self) -> None:
         route = session.ROUTES["campaign_save"]
         events = session.events_of(route).split(";")
-        self.assertEqual(events[0], "on:rom_politics_rome_council")
-        frames = [int(e.split(":", 1)[0]) for e in events[1:]]
+        self.assertEqual(events[:2], ["on:rom_politics_rome_council", "wait:45"])
+        frames = [int(e.split(":", 1)[0]) for e in events[2:]]
         self.assertEqual(frames, sorted(frames))
         self.assertEqual(sum(e.endswith(":key:BACK") for e in events), 40)
         self.assertEqual("".join(e[-1] for e in events if e[-2:-1] == ":" and ":key:" in e), "CSAVE")
-        self.assertEqual(events[-1], f"860:click:1880,1165{session.CLIENT}")
+        self.assertEqual(events[-1], f"660:click:1880,1165{session.CLIENT}")
         args = session.command("s", route)
         for flag, value in (("--mode", "campaign"), ("--mode-arg", "main_rome"), ("--stop-after", "107e6da0+40")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
@@ -220,18 +220,16 @@ class RouteTests(unittest.TestCase):
     def test_campaign_from_menu(self) -> None:
         route = session.ROUTES["campaign_from_menu"]
         events = session.events_of(route).split(";")
-        ons = [k for k, e in enumerate(events) if e.startswith("on:")]
-        self.assertEqual([events[k] for k in ons], ["on:TIME TO FIRST FRAME", "on:rom_politics_rome_council"])
-        for part in (events[1:ons[1]], events[ons[1] + 1:]):
+        ons = [k for k, e in enumerate(events) if e.startswith(("on:", "wait:"))]
+        self.assertEqual([events[k] for k in ons], ["on:TIME TO FIRST FRAME", "on:rom_politics_rome_council", "wait:75"])
+        for part in (events[1:ons[1]], events[ons[2] + 1:]):
             frames = [int(e.split(":", 1)[0]) for e in part]
             self.assertEqual(frames, sorted(frames))
             self.assertTrue(all(e.endswith(session.CLIENT) for e in part))
         self.assertEqual(events[1:4], [e for s in session.ROUTES["frontend_load"].steps[:1] for e in s.events][1:] +
                          [f"310:click:220,967{session.CLIENT}"], "the Campaigns panel as frontend_load opens it")
-        self.assertEqual([e for s in session.shifted(route.steps[-3:], -700) for e in s.events],
-                         [e for s in session.ROUTES["campaign_save"].steps[:1] for e in s.events] +
-                         [f"250:click:3723,2123{session.CLIENT}", f"300:click:1883,1038{session.CLIENT}"],
-                         "t4_next_turn's map steps, 700 frames later: after the new campaign's camera pan")
+        self.assertEqual(events[ons[2] + 1:], [e for s in session.ROUTES["campaign_end_turn"].steps[:3] for e in s.events][2:],
+                         "campaign_end_turn's map steps, after the new campaign's longer camera pan")
         args = session.command("s", route)
         for flag, value in (("--mode", "front_end"), ("--stop-after", "106c3d21+20"), ("--set", "show_cpu_moves_level=0")):
             self.assertEqual(args[args.index(flag) + 1], value, flag)
