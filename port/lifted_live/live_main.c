@@ -1988,6 +1988,31 @@ SHIM(SystemParametersInfoW) {
     }
 }
 
+/* With --player 1 the box is the host's and the guest gets the person's answer; without it the box ends the run. It is
+ * owned by the game's window when this thread has that window: another thread's may be waiting for this one, and owning
+ * sends it messages. The pointer is free and visible while the box is up. */
+static uint32_t message_box(const void *text, const void *title, uint32_t type, int wide) {
+    HWND owner = g_main_hwnd != NULL && GetWindowThreadProcessId(g_main_hwnd, NULL) == GetCurrentThreadId() ? g_main_hwnd : NULL;
+    RECT clip;
+    int shown = 0, clipped = GetClipCursor(&clip), r;
+    ClipCursor(NULL);
+    while (++shown < 64 && ShowCursor(TRUE) < 0) {
+    }
+    if (owner == NULL) {
+        type |= MB_SETFOREGROUND | MB_TOPMOST;
+    }
+    r = wide ? MessageBoxW(owner, text, title, type) : MessageBoxA(owner, text, title, type);
+    LAST_ERROR();
+    while (shown-- > 0) {
+        ShowCursor(FALSE);
+    }
+    if (clipped) {
+        ClipCursor(&clip);
+    }
+    printf("[message] answered %d\n", r);
+    return (uint32_t)r;
+}
+
 SHIM(MessageBoxW) {
     char text[512] = "", title[256] = "";
     if (a[1] != 0u) {
@@ -1995,6 +2020,10 @@ SHIM(MessageBoxW) {
     }
     if (a[2] != 0u) {
         narrow(a[2], title, sizeof title);
+    }
+    if (g_player) {
+        printf("[message] guest MessageBoxW [%s]: %s\n", title, text);
+        return message_box(PTR(a[1]), PTR(a[2]), a[3], 1);
     }
     fprintf(stderr, "guest MessageBoxW [%s]: %s\n", title, text);
     stop("guest called MessageBoxW(%s: %s)", title, text);
@@ -2004,6 +2033,10 @@ SHIM(MessageBoxW) {
 SHIM(MessageBoxA) {
     const char *text = a[1] != 0u ? (const char *)GP(a[1]) : "";
     const char *title = a[2] != 0u ? (const char *)GP(a[2]) : "";
+    if (g_player) {
+        printf("[message] guest MessageBoxA [%s]: %s\n", title, text);
+        return message_box(PTR(a[1]), PTR(a[2]), a[3], 0);
+    }
     fprintf(stderr, "guest MessageBoxA [%s]: %s\n", title, text);
     stop("guest called MessageBoxA(%s: %s)", title, text);
     return IDCANCEL;
