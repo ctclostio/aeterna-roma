@@ -2524,6 +2524,27 @@ Two more, later the same day, both on by default and in both modes:
   of its own on such a file while the guest's mapping object lives, so a guest open that shares the file with nobody
   would fail in that time; the game makes none in these runs.
 
+Then two for what the profile of that build showed, 1,037 samples of the main thread in the battle: 20% in
+ReleaseSemaphore, CreateSemaphoreA and CloseHandle, 7.5% in listing the pages written of the 30 MB vertex ring.
+**Neither has run in the game yet; what they save there is owed.**
+
+- The vertex ring says itself how much was written. `0x1139a1a0` makes it (vtable `0x118b5698`, the buffer's wrapper at
+  +0x10, 30 MiB at +0x14, the offset of the next write at +0x1c), and the 37 places that write to it add count times
+  stride to that offset before they unlock. The bridge finds the ring from the stack at a buffer's first Maps, checks
+  vtable, capacity, resource and offset at every Map, and at the Unmap copies from the offset locked to the offset
+  reached, without `GetWriteWatch` and without the page faults that follow its reset. When anything does not fit it
+  copies the written pages as before. Part of `--d3d11-exact-range 1`; `check` holds the same length against what
+  changed. `test_d3d11_bridge.c` `test_ring_of`: eight ways for a ring to be wrong, each falling back; seven deliberate
+  errors in the lookup, all caught (the test without its window parts).
+- `--fast-sem 1` (the default) keeps a semaphore without a name in the process (`live_sync.c`). A parallel loop of the
+  game (`0x1012e5a0` and its like) makes a semaphore in every job, which nothing waits on, one for its end, and releases
+  one for every worker thread whether it sleeps or not (`0x11386330`). Now only a release that finds a thread asleep,
+  and the sleep itself, call Windows. `--sem-spin N` lets an INFINITE wait look for a count for N time-stamp ticks before it
+  sleeps (0, the default). `WaitForMultipleObjects` and `DuplicateHandle` of such a semaphore stop the run; the image
+  waits on several events only (`0x10f36900`, `0x1167c9e0`) and duplicates only the CRT's files. `check_sync.py` runs
+  them beside Windows' own, the loop pattern and a close under a sleeper among the cases: 1,110 values the same, 11
+  deliberate errors all caught.
+
 Two switches change how the runner answers the game's calls, in both modes:
 `--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
 `CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
