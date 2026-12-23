@@ -379,9 +379,10 @@ layers.
   as the lifted C in every check, the 1,519,358 instructions a battle run
   executes all among them, at 1.69 cycles per instruction against 9.45. In the
   game (2026-12-22) all 388 ticks of the Pydna replay are the original's, the
-  first frame comes after 11 s in place of 79, that battle runs at 94.6 frames a
-  second in place of 20.8 (the original: 213), and an AI round of the campaign
-  takes 7.2 s. It is no
+  first frame comes after 11 s in place of 79, that battle runs at 134 to
+  140 frames a second in place of 20.8 (the original: 213), and an AI round of
+  the campaign takes 5.8 s in place of 217, with the lifted build's checksums,
+  events, log and save. It is no
   decompilation and changes none of the figures above
   (`docs/lifted_tier.md`, "The game's code translated to x64").
 - **Next x64 milestone:** on the lifted tier. The owner's goal for the phase

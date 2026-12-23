@@ -1231,8 +1231,21 @@ evidence: `port/lifted_live/milestones.json`.
     in assembler, without C. 43 million `TlsGetValue` calls in the replay, and
     no difference in cycles a frame (19.8 against 19.9 million), first frame or
     run time (25.5 s each).
-  - Not done: a person's session; alt-tab; the resolution and windowed
-    settings.
+  - A campaign end turn by `campaign_identity.py`, lifted against translated:
+    the same 116 turn checksums, 355 events, 1,157 log lines and autosave.
+    "ROUND TIME for AI" 217.4 s and 5.8 s.
+  - The options' resolution (2560x1440) and "Run in window" work by scripted
+    input; the desktop's mode stays as it was. Not tried: that the choice is
+    there after a restart.
+  - After an Unmap the bridge copies only what the game wrote of a discarded
+    or locked range (`--d3d11-exact-range 1`, now the default): 27.3 million
+    main-thread cycles a frame against 28.8, behind another window. File
+    views are read into guest memory (`--view-read 1`): the first frame at
+    13.9 s against 14.6 (`docs/lifted_tier.md`, "In the game"). Owed: a run
+    with `--d3d11-check-unmaps 1`, and frames a second in front.
+  - Tried and not kept (tag `archive/x64-grid-walk-*`): `0x1018ce70` four
+    cells at a time, 2.5 times as fast alone and no gain in loading.
+  - Not done: a person's session; alt-tab.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
