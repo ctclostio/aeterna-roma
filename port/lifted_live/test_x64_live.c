@@ -436,7 +436,7 @@ static void block_all(void) {
     g_block_sem = call(kernel("CreateSemaphoreA"), 4u, 0u, 0u, 1u, 0u);
     g_block_two = galloc(8u, 1);
     wr32(g_block_two, g_block_event);
-    wr32(g_block_two + 4u, g_block_sem);
+    wr32(g_block_two + 4u, call(kernel("CreateEventW"), 4u, 0u, 1u, 0u, 0u)); /* no semaphore: live_sync.c, --fast-sem */
     g_block_cs = galloc(24u, 1);
     g_block_cv_cs = galloc(24u, 1);
     g_block_srw = galloc(4u, 1);
