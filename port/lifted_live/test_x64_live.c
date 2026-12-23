@@ -380,8 +380,8 @@ static void stop_now(void) {
         Sleep(1u);
     }
     left = g_nworkers;
-    printf("[t] stop: %ld waits ended, %u threads left running, the next guest_call says stopped: %d\n", g_blocked_out, left,
-           guest_call(0x100e81a0u, 0u, NULL));
+    printf("[t] stop%s: %ld waits ended, %u threads left running, the next guest_call says stopped: %d\n",
+           g_blocked_out == (long)BLOCKED && left == 0u ? "" : " FAILED", g_blocked_out, left, guest_call(0x100e81a0u, 0u, NULL));
     printf("[ms] stop: %u of %u threads ran at it, all out after %.1f ms\n", at_stop, BLOCKED + 4u, ms_since(t0));
 }
 
