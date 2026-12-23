@@ -1362,15 +1362,15 @@ evidence: `port/lifted_live/milestones.json`.
     `[esi+0x4c]`, after `0x1038ab99`), which shows when both are NaNs of
     different payloads (`7fe00000`, `ffc00001`). `live_native.obj` keeps the
     original's order at that place; nothing in the C code asks for it.
-  - Owed, for each needs `live.exe`: `verify_native.py replay`, then `admit
-    --iterations 20000` (`live_native.c` and both harnesses are sources of
-    every admission, so none of the 23 stands for these sources and
-    `verify_native.py check` fails until then), `check` and `measure
-    112da500`; the Pydna ticks against the original's run
-    `20261201_212129` and a watched run to the menu for the new build; and
-    `gate.py --record`, which this lane has not passed. If
-    `m_vfs.load_mods` does not come below main's, `0x112da500` leaves
-    `live_ops.NATIVE`.
+  - Run on 2026-12-22 on the lane with main merged: `replay` (388 ticks the
+    same with the stand-ins off and on), `admit --iterations 20000` (all 23,
+    0 mismatches), `check`, and `measure 112da500` in three pairs:
+    `m_vfs.load_mods` 1.32 to 1.38 s with it on and 22.6 to 23.5 s with it
+    off, against main's 8.86 s, so it stays; the first frame at 130 to 134 s
+    against 151 to 155 s. Behind another window, all six.
+  - Owed: the Pydna ticks against the original's run `20261201_212129` and a
+    watched run to the menu for the new build, and `gate.py --record`, which
+    this lane has not passed.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
