@@ -6386,7 +6386,10 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         const LONG timed = g_window_on; /* --import-times */
         const int sited = timed && g_isite_on && c == g_main_ctx; /* --import-sites */
         const uint32_t site = sited ? rd32(esp) : 0u;
-        d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
+        /* guarded shadows (d3d11_bridge.h) */
+        if (!g_d3d11_fast || d3d11_bridge_import_guarded((const uint32_t *)GP(esp + 4u), im->sh->nargs)) {
+            d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs);
+        }
         if (timed) {
             QueryPerformanceCounter(&q0);
         }

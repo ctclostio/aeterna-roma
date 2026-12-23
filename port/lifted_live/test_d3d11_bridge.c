@@ -2246,6 +2246,14 @@ static void test_guarded_regions(void) {
             CHECK(mir->closed[r]);
             /* Without the runner's look at the arguments, the kernel's write fails where the guest's would not. */
             CHECK(!ReadFile(f, GP(m[0] + at), 9000u, &got, NULL) && GetLastError() == ERROR_NOACCESS);
+            {   /* The runner's inline look: only an argument inside the guarded addresses asks for the call. */
+                const uint32_t lo = d3d11_bridge_guard_lo, hi = d3d11_bridge_guard_hi;
+                const uint32_t outside[4] = {0u, lo - 1u, hi, 0xffffffffu}, first[1] = {lo}, last[3] = {0u, 0u, hi - 1u};
+                CHECK(lo <= mir->shadow && hi >= mir->shadow + size && lo != 0u);
+                CHECK(!d3d11_bridge_import_guarded(outside, 4u) && !d3d11_bridge_import_guarded(args, 0u));
+                CHECK(d3d11_bridge_import_guarded(first, 1u) && d3d11_bridge_import_guarded(last, 3u));
+                CHECK(!d3d11_bridge_import_guarded(last, 2u) && d3d11_bridge_import_guarded(args, 5u));
+            }
             d3d11_bridge_before_import(args, 5u);
             /* Open from that region to the end of the shadow; the first region, before it, stays closed. */
             CHECK(r > 0u && mir->closed[0] && closed_regions(mir) == r);
@@ -2299,6 +2307,12 @@ static void test_guarded_regions(void) {
     CHECK(live_maps() == maps);
     free(model);
     no_stop();
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    {   /* Nothing guarded any more: no import call asks for the bridge. */
+        const uint32_t args[3] = {0u, shadow, 0xffffffffu};
+        CHECK(d3d11_bridge_guard_lo == d3d11_bridge_guard_hi && !d3d11_bridge_import_guarded(args, 3u));
+    }
 }
 
 /* Checked Unmaps (d3d11_bridge_check_unmaps): each Unmap of a mirrored dynamic buffer is compared with what the

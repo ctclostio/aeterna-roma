@@ -3377,7 +3377,7 @@ static volatile uint32_t b11_nguarded;           /* slots below it used at some 
 /* Read without the lock (b11_guard_fault, d3d11_bridge_before_import): the guest addresses holding every guarded
  * shadow (equal when none), and each slot's shadow, its address and size (0: a free slot). A slot is written
  * before its mirror's first region closes and cleared after its last one opened again. */
-static volatile uint32_t b11_guard_lo, b11_guard_hi;
+volatile uint32_t d3d11_bridge_guard_lo, d3d11_bridge_guard_hi;
 static volatile uint32_t b11_guard_at[B11_GUARDED_MAX][2];
 static volatile LONG64 b11_guard_n[D3D11_BRIDGE_GUARD_STATS];
 static PVOID b11_guard_veh;
@@ -3417,8 +3417,8 @@ static void b11_guard_bounds(void) {
             hi = m->shadow + (uint32_t)m->size;
         }
     }
-    b11_guard_lo = lo;
-    b11_guard_hi = hi;
+    d3d11_bridge_guard_lo = lo;
+    d3d11_bridge_guard_hi = hi;
 }
 
 static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep);
@@ -3535,7 +3535,7 @@ static int b11_guard_open(uint32_t a, int to_end, uint32_t *opened) {
 /* A write into a closed region: opened, and the write made again. */
 static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    const uint32_t lo = b11_guard_lo, hi = b11_guard_hi;
+    const uint32_t lo = d3d11_bridge_guard_lo, hi = d3d11_bridge_guard_hi;
     uint32_t opened;
     LONG64 t0;
     int held;
@@ -3557,7 +3557,7 @@ static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep) {
 
 /* Called on every import call, on every thread: no lock unless an argument is in a guarded shadow. */
 void d3d11_bridge_before_import(const uint32_t *args, uint32_t n) {
-    const uint32_t lo = b11_guard_lo, span = b11_guard_hi - lo, slots = b11_nguarded;
+    const uint32_t lo = d3d11_bridge_guard_lo, span = d3d11_bridge_guard_hi - lo, slots = b11_nguarded;
     uint32_t i, k, opened, any = 0u;
     for (i = 0u; span != 0u && i < n; ++i) {
         if (args[i] - lo >= span) {
