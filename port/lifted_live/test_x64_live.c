@@ -275,6 +275,9 @@ static int test_body(void) {
     init = call(F_INITTERM_E, 2u, 0x11739430u, 0x11739450u);
     after = call(F_CRT_AFTER_INIT, 0u) & 0xffu;
     printf("[t] C runtime: %u %u %u\n", r, init, after);
+    if (g_x64) {
+        x64_report(); /* check_x64.py live wants entries counted here: every body has run translated code by now */
+    }
     if (what != NULL && strcmp(what, "exit") == 0) {
         uint32_t code = 7u;
         int stopped = guest_call(F_EXIT, 1u, &code);

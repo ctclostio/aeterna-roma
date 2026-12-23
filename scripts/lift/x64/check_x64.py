@@ -641,7 +641,8 @@ def same_records(folder: Path) -> int:
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
     with a guest call nested in every import, the end by _exit and by a shim that crashes both ways, and with a record that
-    ends at a guest address, twice each. They run side by side."""
+    ends at a guest address, twice each. They run side by side. Each --x64 1 run must say that it entered translated
+    code, and no other may."""
     import os
     import shutil
     import subprocess
@@ -671,6 +672,11 @@ def live(build: bool) -> int:
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
+        # the C runtime's start-up, before any body: 5 calls and what they return to after imports; none in a lifted run
+        entered = [int(n) for n in re.findall(r"^x64: entered (\d+) times", text, re.M)]
+        if (min(entered, default=0) > 0) != (runs[name][0] == "1"):
+            bad += 1
+            print(f"  WRONG CODE: --x64 {runs[name][0]}, and translated code was entered {entered or 'no'} times")
         reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
