@@ -87,7 +87,7 @@ typedef struct lift_ctx {
 } lift_ctx;
 static __declspec(thread) lift_ctx g_cpu;
 
-#define GUEST_SIZE (64u << 20)
+#define GUEST_SIZE (192u << 20)
 #ifdef TEST_LIVE
 #define GUEST_WATCH MEM_WRITE_WATCH /* as live_main.c reserves its heap, where the bridge's shadows are */
 #else
@@ -1504,6 +1504,130 @@ static void test_map_counts(void) {
     d3d11_bridge_map_sites(0u, 0u);
     CHECK(RELEASE(buf) == 0u);
     no_stop();
+}
+
+/* One WRITE_NO_OVERWRITE map through the wrappers' frame that writes [at, at + n) and locks what lock_at and
+ * lock_len say, and, when stray is not SIZE_MAX, one byte at stray too. */
+static void ranged_map(uint32_t buf, uint32_t frame, uint32_t site, uint32_t lock_at, uint32_t lock_len, uint32_t type,
+                       uint8_t *model, uint32_t at, uint32_t n, size_t stray) {
+    uint32_t *m = GP(frame);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u,
+                  wrapper_frame(frame, site, lock_at, lock_len, type)));
+    put(m[0], model, at, n, at + n);
+    if (stray != SIZE_MAX) {
+        *(uint8_t *)GP(m[0] + (uint32_t)stray) ^= 0xffu;
+    }
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+}
+
+/* The range a buffer wrapper locks is what its WRITE_NO_OVERWRITE Unmap copies, and nothing else: a mirror copied
+ * whole without it (below B11_WATCH_MIN) and one with a record of written pages (2 MiB and more: guarded). */
+static void test_exact_range_of(uint32_t size) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *space = gmem(0x2000u), *m, *init = gmem(12u), buf, staging, frame, edge, maps = live_maps(), i, k;
+    uint64_t c0[D3D11_BRIDGE_COPY_STATS], c[D3D11_BRIDGE_COPY_STATS], r0[D3D11_BRIDGE_RANGE_STATS], r[D3D11_BRIDGE_RANGE_STATS];
+    uint8_t *model = malloc(size), stray;
+    MUST(model != NULL);
+    for (i = 0u; i < size; ++i) {
+        model[i] = (uint8_t)(i * 13u + (i >> 12));
+    }
+    frame = (G(space) + 0xfffu) & ~0xfffu;
+    m = GP(frame);
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    init[0] = gput(model, size);
+    init[1] = init[2] = 0u;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), G(init), G(g_out)));
+    buf = *g_out;
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    staging = *g_out;
+    d3d11_bridge_map_sites(SITE_A, SITE_B);
+
+    /* Ranged maps at both sites, the first filling the mirror: the buffer holds the model, copied by range. */
+    d3d11_bridge_copy_stats(c0);
+    ranged_map(buf, frame, SITE_A, 100u, 3000u, 5u, model, 100u, 3000u, SIZE_MAX);
+    ranged_map(buf, frame, SITE_B, size - 7u, 7u, 5u, model, size - 7u, 7u, SIZE_MAX);
+    d3d11_bridge_copy_stats(c);
+    CHECK(c[6] - c0[6] == 2u && c[7] - c0[7] == 3007u && c[2] == c0[2] && c[4] == c0[4]);
+    CHECK(buffer_holds(buf, staging, model, size));
+
+    /* A byte written outside the range stays out of the buffer. */
+    stray = model[50000u];
+    ranged_map(buf, frame, SITE_A, 0u, 64u, 5u, model, 0u, 64u, 50000u);
+    CHECK(buffer_holds(buf, staging, model, size));
+    CHECK(*(uint8_t *)GP(m[0] + 50000u) == (uint8_t)(stray ^ 0xffu));
+    *(uint8_t *)GP(m[0] + 50000u) = stray;
+
+    /* No range: size 0, past the end, a size that wraps, another site, another type in the frame, and a frame that
+     * leaves &mapped's page. Each copies as without ranges, so a byte outside what the frame says reaches the buffer. */
+    edge = frame + 0x1000u - 0x40u;
+    {
+        const uint32_t ask[][3] = {{0u, 0u, 5u}, {size - 8u, 16u, 5u}, {16u, 0xfffffff8u, 5u}, {0u, 64u, 5u}, {0u, 64u, 4u}};
+        for (k = 0u; k < 5u; ++k) {
+            d3d11_bridge_copy_stats(c0);
+            ranged_map(buf, frame, k == 3u ? CALLER : SITE_A, ask[k][0], ask[k][1], ask[k][2], model, 70000u + k, 5u, SIZE_MAX);
+            d3d11_bridge_copy_stats(c);
+            CHECK(c[6] == c0[6]);
+            CHECK(buffer_holds(buf, staging, model, size));
+        }
+        d3d11_bridge_copy_stats(c0);
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, edge));
+        put(*(uint32_t *)GP(edge), model, 80000u, 5u, 1u);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+        d3d11_bridge_copy_stats(c);
+        CHECK(c[6] == c0[6]);
+        CHECK(buffer_holds(buf, staging, model, size));
+    }
+
+    /* Maps with and without a range in turn. */
+    for (k = 0u; k < 24u; ++k) {
+        const uint32_t at = (k * 100003u) % (size - 5000u), n = 1u + (k * 977u) % 4999u;
+        ranged_map(buf, frame, k % 3u != 2u ? SITE_A : CALLER, at, n, 5u, model, at, n, SIZE_MAX);
+    }
+    CHECK(buffer_holds(buf, staging, model, size));
+
+    /* The check: writes inside the ranges pass, the copies being those made without ranges. */
+    d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_CHECK);
+    d3d11_bridge_range_stats(r0);
+    d3d11_bridge_copy_stats(c0);
+    ranged_map(buf, frame, SITE_A, 200u, 300u, 5u, model, 200u, 300u, SIZE_MAX);
+    ranged_map(buf, frame, SITE_B, size - 9000u, 9000u, 5u, model, size - 9000u, 9000u, SIZE_MAX);
+    d3d11_bridge_range_stats(r);
+    d3d11_bridge_copy_stats(c);
+    CHECK(r[0] - r0[0] == 2u && r[1] == r0[1] && c[6] == c0[6]);
+    CHECK(buffer_holds(buf, staging, model, size));
+    no_stop();
+    /* A byte just past the range, one just before it and one far from it each stop the run. */
+    for (k = 0u; k < 3u; ++k) {
+        const size_t bad = k == 0u ? 4200u : k == 1u ? 3999u : 90000u;
+        char want[96];
+        stray = model[bad];
+        ranged_map(buf, frame, SITE_A, 4000u, 200u, 5u, model, 4000u, 200u, bad);
+        snprintf(want, sizeof want, "first at offset %zu of a dynamic buffer of %u bytes", bad, size);
+        expect_stop(want);
+        model[bad] = (uint8_t)(stray ^ 0xffu); /* copied all the same, as without ranges */
+        CHECK(buffer_holds(buf, staging, model, size));
+    }
+    d3d11_bridge_range_stats(r);
+    CHECK(r[0] - r0[0] == 5u && r[1] - r0[1] == 3u);
+
+    d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_OFF);
+    d3d11_bridge_copy_stats(c0);
+    ranged_map(buf, frame, SITE_A, 0u, 64u, 5u, model, 0u, 64u, SIZE_MAX);
+    d3d11_bridge_copy_stats(c);
+    CHECK(c[6] == c0[6]);
+    d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
+    d3d11_bridge_map_sites(0u, 0u);
+    CHECK(live_maps() == maps);
+    CHECK(RELEASE(buf) == 0u && RELEASE(staging) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    no_stop();
+    free(model);
+}
+
+static void test_exact_range(void) {
+    test_exact_range_of(100000u);
+    test_exact_range_of((3u << 20) + 100u);
 }
 
 static void test_shared_page(void) {
@@ -2940,6 +3064,7 @@ int main(int argc, char **argv) {
     test_dynamic_maps();
     test_facts();
     test_map_counts();
+    test_exact_range();
     test_shared_page();
     test_checked_unmaps();
     test_guarded_regions();

@@ -14,6 +14,8 @@
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
  * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
  * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
+ * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only the range
+ * they locked (1, the default), and whether writes outside it stop the run (check; d3d11_bridge.h).
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -132,6 +134,7 @@ static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
+static int g_d3d11_range = 1; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -5570,9 +5573,10 @@ static void report_window(void) {
     ReleaseSRWLockShared(&g_workers_lock);
     d3d11_bridge_copy_stats(copies);
     printf("window d3d11 bridge copies:   Map fills %llu (%llu bytes), Unmap whole %llu (%llu bytes), Unmap written pages %llu "
-           "(%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
+           "(%llu bytes), Unmap locked range %llu (%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
            (unsigned long long)(copies[2] - g_window_copies0[2]), (unsigned long long)(copies[3] - g_window_copies0[3]),
-           (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]));
+           (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]),
+           (unsigned long long)(copies[6] - g_window_copies0[6]), (unsigned long long)(copies[7] - g_window_copies0[7]));
     {
         uint64_t t[D3D11_BRIDGE_UNMAP_TIMES];
         d3d11_bridge_unmap_times(t);
@@ -7066,6 +7070,12 @@ static void report(int stopped) {
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
     }
+    if (g_d3d11_range == D3D11_BRIDGE_RANGE_CHECK) {
+        uint64_t k[D3D11_BRIDGE_RANGE_STATS];
+        d3d11_bridge_range_stats(k);
+        printf("d3d11 range check:            %llu Unmaps with a locked range compared, %llu written outside it\n",
+               (unsigned long long)k[0], (unsigned long long)k[1]);
+    }
     if (g_d3d11_check) {
         uint64_t k[D3D11_BRIDGE_CHECK_STATS];
         d3d11_bridge_check_stats(k);
@@ -7376,6 +7386,10 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--d3d11-check-unmaps") == 0) {
             g_d3d11_check = atoi(argv[i + 1]) != 0;
             d3d11_bridge_check_unmaps(g_d3d11_check);
+        } else if (strcmp(argv[i], "--d3d11-exact-range") == 0) {
+            const char *v = argv[i + 1];
+            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0, 1 (the default) or check");
+            g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--probe-trace") == 0) {
@@ -7459,6 +7473,9 @@ int main(int argc, char **argv) {
             "  --probe-trace <path>   write every probe hit (time, thread, registers) and every Present's time there\n"
             "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
             "  --import-times-at A:N  time import calls from the N-th hit of the probe at A (with --probe-trace) to the report\n"
+            "  --d3d11-exact-range V  a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies the range they locked\n"
+            "                         (1, the default), as every other Unmap (0), or as 0 and stops where the game wrote\n"
+            "                         outside the range (check): port/lifted_live/d3d11_bridge.h\n"
             "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
             INP_STOP_USAGE
             INP_USAGE);
@@ -7466,6 +7483,9 @@ int main(int argc, char **argv) {
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
         strcpy(g_game_dir, path);
     }
+    /* The pinned DLL's two buffer Map wrappers, returning from their call of 0x114633d0 (d3d11_bridge.c). */
+    d3d11_bridge_map_sites(0x11474878u, 0x11474998u);
+    d3d11_bridge_exact_range(g_d3d11_range);
 
     if (g_x64) {
         x64_options();

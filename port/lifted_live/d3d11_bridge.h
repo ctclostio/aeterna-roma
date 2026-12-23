@@ -164,8 +164,9 @@ void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out);
 /* What ID3D11DeviceContext::Map and Unmap copied between the guest's shadows and the host's mappings since the
  * start, as pairs of (copies, bytes): [0..1] Map filling a shadow from the host mapping, [2..3] Unmap copying a
  * whole shadow back, [4..5] Unmap copying back only the pages written since the last one (d3d11_bridge.c, above
- * B11_WATCH_MIN). live.exe's report gives them for the --import-times window. */
-#define D3D11_BRIDGE_COPY_STATS 6u
+ * B11_WATCH_MIN), [6..7] Unmap copying back only the range a buffer Map wrapper of the game's was given
+ * (d3d11_bridge_exact_range). live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_COPY_STATS 8u
 void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 
 /* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
@@ -198,6 +199,21 @@ uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max);
 /* The guest return addresses inside the game's two buffer Map wrappers (0: none), at which Map's &mapped lies in
  * the frame d3d11_bridge.c reads above b11_frame_site. Call before the first Map. */
 void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
+
+/* What the Unmap of a WRITE_NO_OVERWRITE map of a mirrored buffer made at those sites copies back:
+ * _OFF what every other Unmap does (the pages written, or the whole shadow);
+ * _ON (the default) exactly the offset and size the wrapper was given, when they lie in the buffer and the size is
+ *     not 0. It takes that the game writes nothing outside them;
+ * _CHECK what _OFF does, and the run stops, with the call sites, when the bytes it would have copied outside the
+ *     range differ from what the buffer held: the bridge keeps a second copy of every mirror to compare with.
+ * Call before the first Map. d3d11_bridge_range_stats: [0] Unmaps with a range compared by _CHECK, [1] of them
+ * with bytes changed outside the range. */
+#define D3D11_BRIDGE_RANGE_OFF 0
+#define D3D11_BRIDGE_RANGE_ON 1
+#define D3D11_BRIDGE_RANGE_CHECK 2
+void d3d11_bridge_exact_range(int mode);
+#define D3D11_BRIDGE_RANGE_STATS 2u
+void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
 
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
