@@ -169,6 +169,7 @@ typedef struct ops {
     int (*reset_event)(uint32_t h);
     int (*release_mutex)(uint32_t h);
     int (*release_sem)(uint32_t h, int32_t n, uint32_t *prev); /* *prev keeps its value unless written */
+    int (*close_sem)(uint32_t h);
     uint32_t (*wait1)(uint32_t h, uint32_t ms, int alertable);
     uint32_t (*waitn)(uint32_t n, const uint32_t *hs, int all, uint32_t ms, int alertable);
     /* the two the CRT's table of newer Windows functions looks up by GetProcAddress */
@@ -269,6 +270,7 @@ static uint32_t w_sem_new(int32_t initial, int32_t max, const char *name) {
 static int w_set_event(uint32_t h) { return SetEvent(H(h)) != 0; }
 static int w_reset_event(uint32_t h) { return ResetEvent(H(h)) != 0; }
 static int w_release_mutex(uint32_t h) { return ReleaseMutex(H(h)) != 0; }
+static int w_close_sem(uint32_t h) { return CloseHandle(H(h)); }
 static int w_release_sem(uint32_t h, int32_t n, uint32_t *prev) {
     LONG p = (LONG)*prev;
     BOOL ok = ReleaseSemaphore(H(h), n, &p);
@@ -295,7 +297,7 @@ static const ops WINDOWS = {
     w_cv_wake, w_cv_wake_all, w_cv_sleep, w_srw_new, w_srw_acquire, w_srw_release, w_word, w_long_new, w_inc,
     w_dec, w_xchg, w_xadd, w_cmpxchg, w_sl_new, w_sl_entry, w_sl_push, w_sl_pop, w_sl_flush, w_sl_next,
     w_sl_index, w_sl_depth, w_tls_alloc, w_tls_set, w_tls_get, w_fls_alloc, w_fls_set, w_fls_get, w_event_new,
-    w_mutex_new, w_sem_new, w_set_event, w_reset_event, w_release_mutex, w_release_sem, w_wait1, w_waitn,
+    w_mutex_new, w_sem_new, w_set_event, w_reset_event, w_release_mutex, w_release_sem, w_close_sem, w_wait1, w_waitn,
     w_srw_try, w_cv_sleep_srw,
 };
 
@@ -403,6 +405,17 @@ static uint32_t s_sem_new(int32_t initial, int32_t max, const char *name) {
 static int s_set_event(uint32_t h) { return sh_SetEvent(NULL, A(h)) != 0u; }
 static int s_reset_event(uint32_t h) { return sh_ResetEvent(NULL, A(h)) != 0u; }
 static int s_release_mutex(uint32_t h) { return sh_ReleaseMutex(NULL, A(h)) != 0u; }
+/* As live_main.c's CloseHandle. */
+static int s_close_sem(uint32_t h) {
+    if (psem_handle(h)) {
+        return psem_close(h) != 0u;
+    }
+    if (!CloseHandle(H(h))) {
+        LAST_ERROR();
+        return 0;
+    }
+    return 1;
+}
 static int s_release_sem(uint32_t h, int32_t n, uint32_t *prev) {
     uint32_t p = scratch() + 0xc00u, ok;
     wr32(p, *prev);
@@ -430,7 +443,7 @@ static const ops SHIMS = {
     s_cv_wake, s_cv_wake, s_cv_sleep, s_srw_new, s_srw_acquire, s_srw_release, s_word, s_long_new, s_inc,
     s_dec, s_xchg, s_xadd, s_cmpxchg, s_sl_new, s_sl_entry, s_sl_push, s_sl_pop, s_sl_flush, s_sl_next,
     s_sl_index, s_sl_depth, s_tls_alloc, s_tls_set, s_tls_get, s_fls_alloc, s_fls_set, s_fls_get, s_event_new,
-    s_mutex_new, s_sem_new, s_set_event, s_reset_event, s_release_mutex, s_release_sem, s_wait1, s_waitn,
+    s_mutex_new, s_sem_new, s_set_event, s_reset_event, s_release_mutex, s_release_sem, s_close_sem, s_wait1, s_waitn,
     s_srw_try, s_cv_sleep_srw,
 };
 
@@ -1551,7 +1564,7 @@ static void sc_event_pingpong(void) {
                                                    && O->wait1((uint32_t)S.event[1], 0u, 0) == WAIT_TIMEOUT);
     CloseHandle(H((uint32_t)S.event[0]));
     CloseHandle(H((uint32_t)S.event[1]));
-    CloseHandle(H((uint32_t)S.sem));
+    O->close_sem((uint32_t)S.sem);
 }
 
 static DWORD WINAPI mutex_take_thread(void *p) {
@@ -1663,7 +1676,8 @@ static void sc_semaphore(void) {
     put("wait(0)", O->wait1(s, 0u, 0));
     put("wait(0)", O->wait1(s, 0u, 0));
     put("wait(0)", O->wait1(s, 0u, 0));
-    CloseHandle(H(s));
+    O->set_error(0x4321u);
+    put("close", (uint32_t)O->close_sem(s));
     O->set_error(0u);
     put("(5, 3)", O->sem_new(5, 3, NULL));
     put("  last error", O->get_error());
@@ -1679,8 +1693,8 @@ static void sc_semaphore(void) {
     s2 = O->sem_new(5, 10, name);
     put("named, again: last error", O->get_error());
     put("  the same semaphore: wait(0)", O->wait1(s2, 0u, 0));
-    CloseHandle(H(s));
-    CloseHandle(H(s2));
+    O->close_sem(s);
+    O->close_sem(s2);
 }
 
 static DWORD WINAPI sem_producer_thread(void *p) {
@@ -1719,7 +1733,242 @@ static void sc_semaphore_stress(void) {
     check("every release and wait succeeded", S.violations == 0);
     check("every count consumed", S.consumed == 4L * S.iters);
     put("count left: wait(0)", O->wait1((uint32_t)S.sem, 0u, 0));
-    CloseHandle(H((uint32_t)S.sem));
+    O->close_sem((uint32_t)S.sem);
+}
+
+/* A thread that sleeps on a semaphore, and what ends its sleep. */
+typedef struct sem_x {
+    uint32_t s, ms, r, err;
+    int alertable;
+    volatile long in, apcs;
+} sem_x;
+static void CALLBACK sem_apc(ULONG_PTR p) { _InterlockedIncrement(&((sem_x *)p)->apcs); }
+static DWORD WINAPI sem_sleeper_thread(void *p) {
+    sem_x *x = p;
+    O->set_error(0x4321u);
+    x->in = 1;
+    x->r = O->wait1(x->s, x->ms, x->alertable);
+    x->err = O->get_error();
+    return 0;
+}
+static HANDLE sem_sleep(sem_x *x, uint32_t s, uint32_t ms, int alertable) {
+    HANDLE t;
+    memset(x, 0, sizeof *x);
+    x->s = s;
+    x->ms = ms;
+    x->alertable = alertable;
+    t = spawn(sem_sleeper_thread, x);
+    reach(&x->in, 1, 5000u);
+    Sleep(60u); /* it sleeps by now */
+    return t;
+}
+static void sc_semaphore_sleepers(void) {
+    uint32_t s = O->sem_new(0, 5, NULL), prev = 0xaaaau, n[3];
+    sem_x x, y;
+    HANDLE t = sem_sleep(&x, s, INFINITE, 0), u;
+    put("release 3 with one asleep", (uint32_t)O->release_sem(s, 3, &prev));
+    put("  previous count", prev);
+    join(t);
+    put("  the sleeper", x.r);
+    put("  its last error", x.err);
+    put("  left: wait(0)", O->wait1(s, 0u, 0));
+    put("  left: wait(0)", O->wait1(s, 0u, 0));
+    put("  left: wait(0)", O->wait1(s, 0u, 0));
+    t = sem_sleep(&x, s, INFINITE, 0);
+    u = sem_sleep(&y, s, INFINITE, 0);
+    O->set_error(0u);
+    put("release 6 past the maximum, two asleep", (uint32_t)O->release_sem(s, 6, &prev));
+    put("  last error", O->get_error());
+    put("release 5 with two asleep", (uint32_t)O->release_sem(s, 5, &prev));
+    put("  previous count", prev);
+    join(t);
+    join(u);
+    put("release 3 more", (uint32_t)O->release_sem(s, 3, &prev));
+    put("release 2 more", (uint32_t)O->release_sem(s, 2, &prev));
+    put("  previous count", prev);
+    while (O->wait1(s, 0u, 0) == WAIT_OBJECT_0) {
+    }
+    t = sem_sleep(&x, s, 120u, 0);
+    join(t);
+    put("wait(120)", x.r);
+    put("  last error", x.err);
+    put("release 1 after it", (uint32_t)O->release_sem(s, 1, &prev));
+    put("  previous count", prev);
+    put("  wait(0)", O->wait1(s, 0u, 0));
+    put("  wait(0)", O->wait1(s, 0u, 0));
+    t = sem_sleep(&x, s, INFINITE, 1);
+    QueueUserAPC(sem_apc, t, (ULONG_PTR)&x);
+    join(t);
+    put("an alertable wait, a queued call", x.r);
+    put("  calls run", (uint32_t)x.apcs);
+    put("release 1 after it", (uint32_t)O->release_sem(s, 1, &prev));
+    put("  previous count", prev);
+    put("  wait(0)", O->wait1(s, 0u, 0));
+    /* Closed under a sleeper: it goes on waiting, and nothing done to semaphores made since wakes it. */
+    t = sem_sleep(&x, s, 400u, 0);
+    put("close under a sleeper", (uint32_t)O->close_sem(s));
+    for (int i = 0; i < 3; ++i) {
+        n[i] = O->sem_new(0, 2, NULL);
+        O->release_sem(n[i], 1, &prev);
+    }
+    join(t);
+    put("  the sleeper", x.r);
+    for (int i = 0; i < 3; ++i) {
+        put("  one made since: wait(0)", O->wait1(n[i], 0u, 0));
+        put("  one made since: wait(0)", O->wait1(n[i], 0u, 0));
+        O->close_sem(n[i]);
+    }
+    s = n[0];
+    O->set_error(0u);
+    put("wait on a closed one", O->wait1(s, 0u, 0));
+    put("  last error", O->get_error());
+    O->set_error(0u);
+    put("release a closed one", (uint32_t)O->release_sem(s, 1, &prev));
+    put("  last error", O->get_error());
+    O->set_error(0u);
+    put("close a closed one", (uint32_t)O->close_sem(s));
+    put("  last error", O->get_error());
+}
+
+/* Short waits against releases: a count given while its waiter gives up is neither lost nor taken twice. */
+static DWORD WINAPI sem_timeout_thread(void *p) {
+    uint32_t k = (uint32_t)(uintptr_t)p;
+    while (S.consumed < 4L * S.iters && S.arrived == 0) {
+        const uint32_t r = O->wait1((uint32_t)S.sem, k++ % 4u == 0u ? 0u : 1u, (int)(k & 1u));
+        if (r == WAIT_OBJECT_0) {
+            _InterlockedIncrement(&S.consumed);
+        } else if (r != WAIT_TIMEOUT) {
+            _InterlockedIncrement(&S.violations);
+        }
+    }
+    return 0;
+}
+static DWORD WINAPI sem_pacer_thread(void *p) {
+    int i;
+    uint32_t prev = 0u;
+    (void)p;
+    for (i = 0; i < S.iters; ++i) {
+        if (!O->release_sem((uint32_t)S.sem, 1, &prev)) {
+            _InterlockedIncrement(&S.violations);
+        }
+        if (i % 16 == 0) {
+            Sleep(1u);
+        }
+    }
+    return 0;
+}
+static void sc_semaphore_timeouts(void) {
+    HANDLE t[8];
+    int i;
+    memset(&S, 0, sizeof S);
+    S.iters = 2000 * g_scale;
+    S.sem = O->sem_new(0, 0x7fffffff, NULL);
+    for (i = 0; i < 4; ++i) {
+        t[i] = spawn(sem_timeout_thread, (void *)(uintptr_t)i);
+        t[4 + i] = spawn(sem_pacer_thread, NULL);
+    }
+    join_all(t + 4, 4);
+    check("every count consumed in the end", reach(&S.consumed, 4L * S.iters, 20000u));
+    S.arrived = 1;
+    join_all(t, 4);
+    check("no wait failed", S.violations == 0);
+    put("counts consumed", (uint32_t)S.consumed);
+    put("count left: wait(0)", O->wait1((uint32_t)S.sem, 0u, 0));
+    O->close_sem((uint32_t)S.sem);
+}
+
+/* The game's parallel loops (0x1012e5a0, 0x101865d0, 0x1137f700): jobs with a semaphore each that nothing waits on, one
+ * semaphore for the end of a loop, closed as soon as its waiter is back, and one for every worker, released whether
+ * the worker sleeps or not and past its maximum of 2. A wake-up meant for an older semaphore of the same place would
+ * let a loop end with jobs left. */
+#define LOOP_WORKERS 6
+#define LOOP_JOBS 12
+typedef struct loop_job {
+    uint32_t sem;
+    struct loop_end *end;
+} loop_job;
+typedef struct loop_end {
+    volatile long left;
+    uint32_t sem;
+} loop_end;
+static struct {
+    SRWLOCK lock;
+    loop_job job[LOOP_JOBS];
+    int n;
+    uint32_t wake[LOOP_WORKERS];
+    volatile long stop, bad, ran;
+} L;
+static void loop_run(void) {
+    for (;;) {
+        loop_job j;
+        AcquireSRWLockExclusive(&L.lock);
+        if (L.n == 0) {
+            ReleaseSRWLockExclusive(&L.lock);
+            return;
+        }
+        j = L.job[--L.n];
+        ReleaseSRWLockExclusive(&L.lock);
+        _InterlockedIncrement(&L.ran);
+        if (_InterlockedDecrement(&j.end->left) == 0) {
+            uint32_t prev = 0u;
+            if (!O->release_sem(j.end->sem, 1, &prev) || prev != 0u) {
+                _InterlockedIncrement(&L.bad);
+            }
+        }
+        if (!O->close_sem(j.sem)) {
+            _InterlockedIncrement(&L.bad);
+        }
+    }
+}
+static DWORD WINAPI loop_worker(void *p) {
+    const uint32_t s = L.wake[(uintptr_t)p];
+    while (O->wait1(s, INFINITE, 0) == WAIT_OBJECT_0 && L.stop == 0) {
+        loop_run();
+    }
+    return 0;
+}
+static void sc_semaphore_loops(void) {
+    HANDLE t[LOOP_WORKERS];
+    const int rounds = 4000 * g_scale;
+    int i, k;
+    uint32_t prev;
+    memset(&L, 0, sizeof L);
+    for (i = 0; i < LOOP_WORKERS; ++i) {
+        L.wake[i] = O->sem_new(0, 2, NULL);
+        t[i] = spawn(loop_worker, (void *)(uintptr_t)i);
+    }
+    for (k = 0; k < rounds; ++k) {
+        loop_end end;
+        end.left = LOOP_JOBS;
+        end.sem = O->sem_new(0, LOOP_JOBS, NULL);
+        AcquireSRWLockExclusive(&L.lock);
+        for (i = 0; i < LOOP_JOBS; ++i) {
+            L.job[i].sem = O->sem_new(0, 2, NULL);
+            L.job[i].end = &end;
+        }
+        L.n = LOOP_JOBS;
+        ReleaseSRWLockExclusive(&L.lock);
+        for (i = 0; i < LOOP_WORKERS; ++i) {
+            O->release_sem(L.wake[i], 1, &prev);
+        }
+        loop_run();
+        if (O->wait1(end.sem, INFINITE, 0) != WAIT_OBJECT_0 || end.left != 0) {
+            _InterlockedIncrement(&L.bad);
+        }
+        if (!O->close_sem(end.sem)) {
+            _InterlockedIncrement(&L.bad);
+        }
+    }
+    L.stop = 1;
+    for (i = 0; i < LOOP_WORKERS; ++i) {
+        O->release_sem(L.wake[i], 1, &prev);
+    }
+    join_all(t, LOOP_WORKERS);
+    for (i = 0; i < LOOP_WORKERS; ++i) {
+        O->close_sem(L.wake[i]);
+    }
+    check("every loop ended with its jobs done, by its own semaphore", L.bad == 0);
+    put("jobs run", (uint32_t)L.ran);
 }
 
 /* ---- waits ---------------------------------------------------------------------------------------------------- */
@@ -2158,6 +2407,9 @@ static const struct {
     {"mutex", sc_mutex},
     {"semaphore", sc_semaphore},
     {"semaphore stress", sc_semaphore_stress},
+    {"semaphore sleepers", sc_semaphore_sleepers},
+    {"semaphore timeouts", sc_semaphore_timeouts},
+    {"semaphore loops", sc_semaphore_loops},
     {"wait errors", sc_wait_errors},
     {"wait last error", sc_wait_last_error},
     {"wait for any and all", sc_wait_any_all},
@@ -2236,12 +2488,18 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < 2u * sizeof SCENARIOS / sizeof SCENARIOS[0]; ++k) {
-        const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]);
-        const int one_wait = k != sc; /* the second round: the scenarios that wait on kernel objects, with --one-wait 1 */
+    for (k = 0u; k < 4u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
+        /* The second round: the scenarios that wait on kernel objects, with --one-wait 1; then those of the semaphores
+         * with a spin before they sleep, and with Windows' semaphores. */
+        static const char *const MODE[4] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)"};
+        const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]), mode = k / (sizeof SCENARIOS / sizeof SCENARIOS[0]);
+        const int one_wait = mode == 1u;
         char name[96];
         int bad = 0, differ = 0, j;
-        snprintf(name, sizeof name, "%s%s", SCENARIOS[sc].name, one_wait ? " (--one-wait 1)" : "");
+        snprintf(name, sizeof name, "%s%s", SCENARIOS[sc].name, MODE[mode]);
+        if (mode > 1u && strstr(SCENARIOS[sc].name, "semaphore") == NULL) {
+            continue;
+        }
         if (only != NULL && strstr(SCENARIOS[sc].name, only) == NULL) {
             continue;
         }
@@ -2252,8 +2510,12 @@ int main(int argc, char **argv) {
         ++ran;
         run_on((intptr_t)sc, &WINDOWS, &w);
         g_one_wait = one_wait;
+        g_sem_spin = mode == 2u ? 20000u : 0u;
+        g_fast_sem = mode != 3u;
         run_on((intptr_t)sc, &SHIMS, &s);
         g_one_wait = 0;
+        g_sem_spin = 0u;
+        g_fast_sem = 1;
         bad = w.broken || s.broken;
         if (w.n != s.n) {
             printf("FAILED   %s: %d values on Windows, %d on the shims\n", name, w.n, s.n);

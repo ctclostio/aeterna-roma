@@ -365,9 +365,216 @@ SHIM(CreateMutexW) {
     return r;
 }
 SHIM(ReleaseMutex) { uint32_t r = (uint32_t)ReleaseMutex(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
+/* --fast-sem 1: a semaphore without a name is a place in g_psem, not a kernel object. The battle's jobs
+ * (0x1012e5a0 and its like) make and close about a thousand a frame, one in each job, that nothing waits on, and wake
+ * every worker thread by a semaphore of its own whether it sleeps or not (0x11386330). Here making, closing and
+ * releasing one, and a wait that finds a count, stay in the process; a release calls Windows only for a thread that
+ * sleeps.
+ *
+ * count is what a wait can take; below 0 it is minus the sleepers no release has served. A thread that has to sleep
+ * takes 1 from it and waits on the place's host semaphore, and a release that finds it below 0 posts there for as many
+ * as it serves: posts and served sleepers are always equally many. A sleeper that gives up (a time-out, a queued call)
+ * puts its 1 back while count is below 0; when it is not, a release has served it, so it takes its post instead. The
+ * host semaphore is made at the place's first sleep and stays with the place.
+ *
+ * state: 1 while the handle is open, and 2 for each thread that sleeps or is about to. A place is used again only when
+ * both are gone, so no post meant for one semaphore's sleeper can wake one of the next in the same place.
+ *
+ * Only this file and CloseHandle know these handles. The image's two WaitForMultipleObjects(Ex) users (0x10f36900,
+ * 0x1167c9e0) wait on events, and its one DuplicateHandle is the CRT's, for files: with a semaphore of this kind they
+ * stop the run. With a name, with counts Windows refuses, or with every place taken, the semaphore is Windows'. */
+#define PSEM_LO 0x00c00000u /* below live_main.c's other handles of its own; a host handle there would be the three-millionth */
+#define PSEM_N 0x10000u
+#define PSEM_OPEN 1L
+#define PSEM_SLEEPER 2L
+typedef struct __declspec(align(64)) psem {
+    volatile LONG count, state;
+    LONG max;
+    uint32_t next; /* a free place: the next one's number + 1 */
+    HANDLE volatile host;
+} psem;
+static int g_fast_sem = 1;             /* --fast-sem */
+static uint64_t g_sem_spin;            /* --sem-spin: time-stamp ticks an INFINITE wait looks for a count before it sleeps */
+static psem g_psem[PSEM_N];
+static volatile LONG g_psem_top;       /* places ever used */
+static volatile LONG64 g_psem_free;    /* the first free place's number + 1, and above it a count of the changes */
+
+static int psem_handle(uint32_t h) { return h - PSEM_LO < PSEM_N * 4u; }
+static psem *psem_of(uint32_t h) {
+    psem *p = &g_psem[(h - PSEM_LO) >> 2];
+    if ((p->state & PSEM_OPEN) != 0) {
+        return p;
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+    return NULL;
+}
+static void psem_give(psem *p) {
+    LONG64 head = g_psem_free, seen;
+    for (;;) {
+        p->next = (uint32_t)head;
+        seen = _InterlockedCompareExchange64(&g_psem_free, (LONG64)(((uint64_t)head >> 32) + 1u) << 32 | (uint32_t)(p - g_psem + 1), head);
+        if (seen == head) {
+            return;
+        }
+        head = seen;
+    }
+}
+static uint32_t psem_new(LONG initial, LONG max) {
+    LONG64 head = g_psem_free, seen;
+    psem *p;
+    while ((uint32_t)head != 0u) {
+        p = &g_psem[(uint32_t)head - 1u];
+        seen = _InterlockedCompareExchange64(&g_psem_free, (LONG64)(((uint64_t)head >> 32) + 1u) << 32 | p->next, head);
+        if (seen == head) {
+            break;
+        }
+        head = seen;
+    }
+    if ((uint32_t)head == 0u) {
+        LONG i = g_psem_top < (LONG)PSEM_N ? _InterlockedExchangeAdd(&g_psem_top, 1) : (LONG)PSEM_N;
+        if (i >= (LONG)PSEM_N) {
+            return 0u;
+        }
+        p = &g_psem[i];
+    }
+    p->count = initial;
+    p->max = max;
+    _InterlockedExchange(&p->state, PSEM_OPEN);
+    return PSEM_LO + ((uint32_t)(p - g_psem) << 2);
+}
+static uint32_t psem_close(uint32_t h) {
+    psem *p = psem_of(h);
+    LONG old;
+    if (p == NULL) {
+        return 0u;
+    }
+    old = _InterlockedAnd(&p->state, ~PSEM_OPEN);
+    if ((old & PSEM_OPEN) == 0) { /* another thread has closed it since */
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    if (old == PSEM_OPEN) {
+        psem_give(p);
+    }
+    return 1u;
+}
+static uint32_t psem_release(uint32_t h, LONG n, LONG *previous) {
+    psem *p = psem_of(h);
+    LONG old, seen;
+    if (p == NULL) {
+        return 0u;
+    }
+    if (n <= 0) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    for (old = p->count;; old = seen) {
+        if (n > p->max - (old > 0 ? old : 0)) {
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_TOO_MANY_POSTS);
+            return 0u;
+        }
+        seen = _InterlockedCompareExchange(&p->count, old + n, old);
+        if (seen == old) {
+            break;
+        }
+    }
+    if (old < 0) {
+        ReleaseSemaphore(p->host, n < -old ? n : -old, NULL);
+    }
+    if (previous != NULL) {
+        *previous = old > 0 ? old : 0;
+    }
+    return 1u;
+}
+static int psem_take(psem *p) {
+    LONG old = p->count, seen;
+    while (old > 0) {
+        seen = _InterlockedCompareExchange(&p->count, old - 1, old);
+        if (seen == old) {
+            return 1;
+        }
+        old = seen;
+    }
+    return 0;
+}
+/* The thread sleeps no more on p; the last to leave a closed place frees it. */
+static void psem_awake(psem *p) {
+    if (_InterlockedExchangeAdd(&p->state, -PSEM_SLEEPER) == PSEM_SLEEPER) {
+        psem_give(p);
+    }
+}
+static uint32_t wait_host(HANDLE h, uint32_t ms, uint32_t alertable);
+static uint32_t psem_wait(uint32_t h, uint32_t ms, uint32_t alertable) {
+    psem *p = psem_of(h);
+    LONG old, seen;
+    uint32_t r;
+    if (p == NULL) {
+        return WAIT_FAILED;
+    }
+    if (psem_take(p)) {
+        return WAIT_OBJECT_0;
+    }
+    if (ms == 0u && !alertable) {
+        return WAIT_TIMEOUT;
+    }
+    if (ms == INFINITE && !alertable && g_sem_spin != 0u) {
+        const uint64_t t0 = __rdtsc();
+        do {
+            _mm_pause();
+            if (p->count > 0 && psem_take(p)) {
+                return WAIT_OBJECT_0;
+            }
+        } while (__rdtsc() - t0 < g_sem_spin);
+    }
+    for (old = p->state;; old = seen) {
+        if ((old & PSEM_OPEN) == 0) {
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+        seen = _InterlockedCompareExchange(&p->state, old + PSEM_SLEEPER, old);
+        if (seen == old) {
+            break;
+        }
+    }
+    if (p->host == NULL) {
+        HANDLE made = CreateSemaphoreA(NULL, 0, 0x7fffffff, NULL);
+        if (made == NULL) {
+            stop("no host semaphore for a wait (error %lu)", GetLastError());
+            psem_awake(p);
+            return WAIT_FAILED;
+        }
+        if (_InterlockedCompareExchangePointer((void *volatile *)&p->host, made, NULL) != NULL) {
+            CloseHandle(made);
+        }
+    }
+    if (_InterlockedExchangeAdd(&p->count, -1) > 0) {
+        psem_awake(p);
+        return WAIT_OBJECT_0;
+    }
+    r = wait_host(p->host, ms, alertable);
+    if (r == WAIT_TIMEOUT || r == WAIT_IO_COMPLETION) {
+        for (old = p->count; old < 0; old = seen) {
+            seen = _InterlockedCompareExchange(&p->count, old + 1, old);
+            if (seen == old) {
+                psem_awake(p);
+                return r;
+            }
+        }
+        r = wait_host(p->host, INFINITE, 0u);
+    }
+    psem_awake(p);
+    return r;
+}
+
 SHIM(CreateSemaphoreA) {
     char n[PRIVATE_NAME_CAP];
-    uint32_t r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], private_name_a(PTR(a[3]), n)));
+    uint32_t r;
+    if (g_fast_sem && a[3] == 0u && (LONG)a[2] > 0 && (LONG)a[1] >= 0 && (LONG)a[1] <= (LONG)a[2] &&
+        (r = psem_new((LONG)a[1], (LONG)a[2])) != 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, 0u);
+        return r;
+    }
+    r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], private_name_a(PTR(a[3]), n)));
     LAST_ERROR();
     return r;
 }
@@ -378,21 +585,25 @@ SHIM(CreateSemaphoreW) {
     return r;
 }
 SHIM(ReleaseSemaphore) {
-    uint32_t r = (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2]));
+    uint32_t r;
+    if (psem_handle(a[0])) {
+        return psem_release(a[0], (LONG)a[1], PTR(a[2]));
+    }
+    r = (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2]));
     if (r == 0u) {
         LAST_ERROR();
     }
     return r;
 }
-SHIM(WaitForSingleObjectEx) {
+static uint32_t wait_host(HANDLE h, uint32_t ms, uint32_t alertable) {
     /* --one-wait 1: no time-out and no alert, so one object will do; a wait of 0 ms never blocks and needs no stop */
-    if (g_one_wait && !a[2] && (a[1] == 0u || (a[1] == INFINITE && wait_thread_listed()))) {
+    if (g_one_wait && !alertable && (ms == 0u || (ms == INFINITE && wait_thread_listed()))) {
         DWORD r;
         do {
             if (g_stopping != 0) {
                 return WAIT_FAILED;
             }
-            r = WaitForSingleObjectEx(H(a[0]), a[1], a[1] == INFINITE);
+            r = WaitForSingleObjectEx(h, ms, ms == INFINITE);
         } while (r == WAIT_IO_COMPLETION);
         if (r == WAIT_FAILED) {
             LAST_ERROR();
@@ -400,8 +611,8 @@ SHIM(WaitForSingleObjectEx) {
         return r;
     }
     if (g_stop_event != NULL) {
-        HANDLE hh[2] = {H(a[0]), g_stop_event};
-        DWORD r = WaitForMultipleObjectsEx(2u, hh, FALSE, a[1], (BOOL)a[2]);
+        HANDLE hh[2] = {h, g_stop_event};
+        DWORD r = WaitForMultipleObjectsEx(2u, hh, FALSE, ms, (BOOL)alertable);
         if (r == WAIT_OBJECT_0 + 1u) {
             return WAIT_FAILED;
         }
@@ -411,12 +622,15 @@ SHIM(WaitForSingleObjectEx) {
         return r;
     }
     {
-        uint32_t r = WaitForSingleObjectEx(H(a[0]), a[1], (BOOL)a[2]);
+        uint32_t r = WaitForSingleObjectEx(h, ms, (BOOL)alertable);
         if (r == WAIT_FAILED) {
             LAST_ERROR();
         }
         return r;
     }
+}
+SHIM(WaitForSingleObjectEx) {
+    return psem_handle(a[0]) ? psem_wait(a[0], a[1], a[2]) : wait_host(H(a[0]), a[1], a[2]);
 }
 SHIM(WaitForSingleObject) {
     uint32_t ex_args[3] = {a[0], a[1], 0u};
@@ -431,6 +645,10 @@ SHIM(WaitForMultipleObjectsEx) {
     }
     for (i = 0u; i < n; ++i) {
         handles[i] = H(rd32(a[1] + 4u * i));
+        if (psem_handle(rd32(a[1] + 4u * i))) {
+            stop("WaitForMultipleObjects on a semaphore of --fast-sem 1");
+            return WAIT_FAILED;
+        }
     }
     if (!a[2] && n < MAXIMUM_WAIT_OBJECTS && g_stop_event != NULL) {
         handles[n] = g_stop_event;
