@@ -6,6 +6,7 @@ r"""Starts the pinned 2023 Rome2.exe unattended, with every watcher armed, and e
     --lock-wait S    exit 3, nothing started, when the machine's live-run slots are not all free within S seconds
     python scripts/lift/run_original.py replay --replay FILE --ticks N    one replay played, its first N ticks logged
     python scripts/lift/run_original.py battle [--battle XML] --ticks N   one battle started, its first N ticks logged
+    python scripts/lift/run_original.py campaign [--after-ticks-seconds S]  a new campaign as Rome, left on its map for S s
     python scripts/lift/run_original.py manifest                     rewrite STATE/MANIFEST.tsv; launches nothing
 
 --records defaults to the canonical records folder X:\Sandbox\aeterna-k\records (STATE). Whatever it names, the stop
@@ -237,6 +238,7 @@ QUOTE_VALUES = ("last_quote_was_advice", "quote_index") + tuple(f"advice_{name}_
 QUOTE_ANSWER = "the owner, 2026-12-01 ~23:15: \"Yes, allow and log them\""
 RUNNERS = ("rome2.exe", "live.exe", "orig32.exe")
 MENU = "TIME TO FIRST FRAME"
+CAMPAIGN_LINE = "rom_politics_rome_council"  # the new campaign's first event on the map (session.py waits for the same line)
 DIALOG_CLASSES = ("#32770", "mod_question_dlg")
 STATE = Path(r"X:\Sandbox\aeterna-k\records")  # the canonical records folder; the stop note and the last look are kept here
 BLOCKED = "run_original.blocked"
@@ -954,6 +956,7 @@ class Launch:
         self.quotes_line = ""  # the loading_screen_quotes line of the provenances, once both registry looks are done
         self.owner_states: dict[str, dict | None] = {}  # look -> preferences_state of the owner's file
         self.menu = threading.Event()
+        self.campaign = threading.Event()  # campaign: the game's log has CAMPAIGN_LINE
         self.tail = ""
         self.blockers: list[str] = []
         self.lock = threading.Lock()
@@ -979,6 +982,9 @@ class Launch:
         seen, self.tail = menu_seen(self.tail, text)
         if "Finished VFS load_release" in text:
             self.event("the game's log: " + text.strip()[:160])
+        if self.mode == "campaign" and CAMPAIGN_LINE in text and not self.campaign.is_set():
+            self.campaign.set()
+            self.event("the game's log: " + next((ln.strip()[:160] for ln in text.splitlines() if CAMPAIGN_LINE in ln), CAMPAIGN_LINE))
         if seen and not self.menu.is_set():
             self.menu.set()
             self.event("the game's log: " + next((ln.strip() for ln in self.tail.splitlines() if MENU in ln), MENU))
@@ -1370,6 +1376,11 @@ class Launch:
                     menu_at = now
                 if menu_at is not None and now - menu_at >= self.menu_seconds:
                     return self.end(proc, f"{self.menu_seconds:.0f} s after the menu line")
+            elif self.mode == "campaign":  # the campaign map's first event, then --after-ticks-seconds
+                if self.campaign.is_set() and menu_at is None:
+                    menu_at = now
+                if menu_at is not None and now - menu_at >= self.after_ticks_seconds:
+                    return self.end(proc, f"{self.after_ticks_seconds:.0f} s after the line {CAMPAIGN_LINE}")
             else:  # battle or replay: the last tick log asked for, then --after-ticks-seconds
                 last = last_tick(self.ticks, self.replay is not None)
                 logs = PROFILE_ROOT / RUN_PROFILE / "logs"
@@ -1382,7 +1393,8 @@ class Launch:
                     return self.end(proc, f"{self.after_ticks_seconds:.0f} s after {last}")
             if now >= self.max_seconds:
                 return self.end(proc, f"--max-seconds {self.max_seconds:.0f}" + (
-                    "" if menu_at is not None else " without the menu line" if self.mode == "menu" else " without the last tick log"))
+                    "" if menu_at is not None else " without the menu line" if self.mode == "menu" else
+                    f" without the line {CAMPAIGN_LINE}" if self.mode == "campaign" else " without the last tick log"))
             time.sleep(0.5)
         return f"the game ended by itself {time.monotonic() - self.t0:.1f} s after start, exit code {proc.returncode}"
 
@@ -1444,7 +1456,7 @@ class Launch:
         self.report["ended"] = ended
         self.report["exit_code"] = proc.returncode if proc is not None else None
         self.report["events"] = self.events
-        if self.mode != "menu" and proc is not None:
+        if self.mode in ("replay", "battle") and proc is not None:
             self.collect_ticks(ended)
         if "result" in held:
             lines, messages, dropped = held["result"]
@@ -1674,13 +1686,13 @@ class Launch:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", nargs="?", choices=("menu", "replay", "battle", "manifest"),
+    ap.add_argument("verb", nargs="?", choices=("menu", "replay", "battle", "campaign", "manifest"),
                     help="menu: one launch to the main menu; replay, battle: one launch that logs ticks (module text); "
                          "manifest: rewrite the records folder's MANIFEST.tsv (without a verb: --check)")
     ap.add_argument("--replay", type=Path, help="replay: the .replay file to play (copied as det_input.replay)")
     ap.add_argument("--battle", default="script\\py_pydna\\py_battle.xml", help="battle: the battle to start (game_startup_mode battle)")
     ap.add_argument("--ticks", type=int, help="replay, battle: DUMP_TICKLOGS, the ticks to log; the game is ended after the last")
-    ap.add_argument("--after-ticks-seconds", type=float, default=30.0, help="replay, battle: end the game this long after the last tick log")
+    ap.add_argument("--after-ticks-seconds", type=float, default=30.0, help="replay, battle: end the game this long after the last tick log; campaign: after the map's first event")
     ap.add_argument("--check", action="store_true", help="the pre-flight checks only; nothing is started")
     ap.add_argument("--exe", type=Path, default=EXE, help="the Rome2.exe to start; refused unless it and its empire.retail.dll are the pinned ones")
     ap.add_argument("--records", type=Path, default=STATE,
@@ -1711,6 +1723,8 @@ def main(argv=None) -> int:
         if args.verb == "replay" and not (args.replay and args.replay.is_file()):
             ap.error("replay needs --replay FILE, an existing .replay file")
         lines = battle_ticks.switches(args.ticks, args.verb == "replay", args.battle)
+    if args.verb == "campaign":  # a new campaign as Rome, left on its map: nothing is clicked (its load time and frames)
+        lines = battle_ticks.switches(None, mode="campaign", mode_arg="main_rome", extra=["show_cpu_moves_level 0"], force_exit=False)
     if args.check or not args.verb:
         refusals, notes = checks(args.exe, records, False, waiting=True)
         for note in notes:
