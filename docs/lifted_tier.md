@@ -2470,9 +2470,11 @@ In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lift
 | `compare_orig.py`: DLL start-up, `entry_point` to 100ed3c0 and to 1169b63d | 0 dwords differ; 61,265 and 61,471 import calls in the same order | the same | |
 | Pydna replay, 388 ticks against `20261201_212129` | 388 identical | 388 identical | |
 | the game's TIME TO FIRST FRAME | 11 s | 79 s (2026-12-21) | 9 s |
-| the replay's battle, frames 250-1200, in front | 94.6 a second | 20.8 | 213 |
+| the replay's battle, in front | 134 and 140 a second (ticks 285-385, two runs, after the four changes below; 94.6 before them) | 20.8 | 213 |
 | ticks a second in it | 10.05 | 7.8 (it lost the foreground) | 10.16 |
-| campaign end turn, "ROUND TIME for AI" | 7.2 s | 272 s (the whole turn) | not measured |
+| campaign end turn, "ROUND TIME for AI" | 5.8 s | 217.4 s | not measured |
+| the same end turn by `campaign_identity.py` (`docs/gameplay_identity.md`) | the lifted build's | the reference | not compared |
+| options: resolution 2560x1440, and "Run in window" | both work; the desktop's mode is left as it was | not run | |
 
 `session.py` routes whole with `--x64 1`: `frontend_pydna` (menu, battle, results, menu, quit, exit code 0; 135 s),
 `custom_battle`, `campaign_end_turn`, `campaign_save`, `frontend_load` (that save from the menu), `campaign_from_menu` (a
@@ -2499,16 +2501,37 @@ original's in every run:
 | `--one-wait 1` | 30.2 | 96 |
 | all four off | 36.2 (one run) | 106 |
 
-The exact range costs more than it saves, so it is off by default since. It was safe: `--d3d11-exact-range check` compared
+The exact range, which then copied all of the range the game had locked, cost more than it saved. It was safe: `--d3d11-exact-range check` compared
 187,841 locked ranges of the replay and found nothing written outside one, and `--d3d11-check-unmaps 1` found no byte of
-122,330 Unmaps different on the GPU. Frames a second with the window in front have not been measured since these changes.
+122,330 Unmaps different on the GPU. With the window in front (two runs) the battle made 134 and 140 frames a second,
+at 19.9 million main-thread cycles a frame, 39% of them translated code, 27% the Direct3D bridge, 18% import shims
+(most of it semaphores made and released) and 12% waits.
+
+Two more, later the same day, both on by default and in both modes:
+
+- `--d3d11-exact-range 1` copies less. In 145 frames of the battle the bridge's Unmaps copied 1,620 MB of whole
+  shadows and 998 MB of written pages. Most of it was not needed: after a `WRITE_DISCARD` map what the game did not
+  write is undefined, and it wrote 1% of the 5.6 MB texture it discards once a frame and 85.8 MB of the 513 MB of its
+  discarded vertex buffers (it says which: the range it locks); and of the ranges it locks in the `WRITE_NO_OVERWRITE`
+  maps of its 30 MB ring, 155 KB on average, it writes 10 KB. Now the first is copied by page as written, the second by its
+  range, and the third by the written pages inside the range, without the guarded regions. The main thread took 27.3
+  million cycles a frame against 28.8 with 0 (three runs each, behind another window, ticks 285-385; 388 ticks the
+  original's in each). `check` compared 302,733 locked ranges, those of the `WRITE_DISCARD` maps among them: 0 written
+  outside. `--d3d11-check-unmaps 1` fills what a discard leaves undefined with 0xcc and compares the rest.
+- `--view-read 1` reads a view of a file mapped for reading with `ReadFile` straight into guest memory, in place of
+  mapping it on the host, copying it and unmapping it: 43,900 views and 2.7 GB in a run, 0.87 s in place of 1.60. The
+  first frame came at 13.9 s against 14.6 with 0 (four runs each, 13.8-14.0 and 14.4-14.8). The runner keeps a handle
+  of its own on such a file while the guest's mapping object lives, so a guest open that shares the file with nobody
+  would fail in that time; the game makes none in these runs.
 
 Two switches change how the runner answers the game's calls, in both modes:
 `--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
 `CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
 Windows for the one object of an `INFINITE` wait that is not alertable, alertably, instead of for it and the stop event;
 the stop wakes such a thread with an APC (`live_sync.c`, `stop_waits`). A user APC that something else queues to it
-runs during that wait, which it would not### One function as native C (`--x64-native`, on by default)
+runs during that wait, which it would not on Windows.
+
+### One function as native C (`--x64-native`, on by default)
 
 The texel loop of `0x1156d710` runs in `port/native/tile_feedback.h` in place of its translated code. `x64_rt.h` puts an
 INT3 at its two resume points after the map call (`0x1156d749`, `0x1156d87c`), `run()` calls the core there, and
@@ -2521,7 +2544,14 @@ the function alone, both ways in `test_x64.exe` (`check_x64.py nativebench`): th
 it with the translated code from 2,000 made-up states and the recorded calls at those two points (0 differences);
 `test_native32` and `test_native64` hold the core to the original's bytes and the lifted function (`<image> tiles`).
 
- on Windows.
+Tried and not kept, each correct and without a measurable gain; each is a tag of the repository it was made in:
+
+- `archive/x64-import-stubs-*`: `TlsGetValue`, `GetLastError`, `GetCurrentThreadId` and the critical sections in
+  assembler.
+- `archive/x64-grid-walk-*`: `0x1018ce70` four cells at a time, entered through a call written over the poll at a
+  function's entry. 0 differences in 20,000 made-up and 10,205 recorded calls, 1.03 us a call against 0.41; the first
+  frame at 12.7 s with it and 12.8 without. Its 1.9 s of processor time in loading are spread over 16 threads that run
+  at once, 0.12 s of the wait: read `samples.tsv` by thread before choosing a function for the loading time.
 
 Not done: the gate with `--x64 1`; `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and

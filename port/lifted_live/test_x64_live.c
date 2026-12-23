@@ -510,6 +510,59 @@ static void places(void) {
            r[2] != 0u, e[2]);
 }
 
+/* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
+ * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
+static void file_views(void) {
+    static const uint32_t part[][2] = {{0u, 0u}, {0u, 5u}, {0x10000u, 0x10000u}, {0x20000u, 0u}, {0x20000u, 0x1235u}};
+    enum { SIZE = 0x21234 };
+    lift_ctx *c = g_c;
+    const int was = g_view_read;
+    static uint8_t bytes[SIZE];
+    char dir[MAX_PATH], path[MAX_PATH];
+    uint32_t i, k, read = 0u;
+    int ok = 1;
+    HANDLE f;
+    DWORD n = 0u;
+    for (i = 0u; i < SIZE; ++i) {
+        bytes[i] = (uint8_t)(i * 2654435761u >> 24);
+    }
+    GetTempPathA(sizeof dir, dir);
+    GetTempFileNameA(dir, "x64", 0u, path);
+    f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+    ok &= WriteFile(f, bytes, SIZE, &n, NULL) && n == SIZE;
+    CloseHandle(f);
+    for (k = 0u; k < 2u; ++k) {
+        uint32_t h;
+        g_view_read = (int)k;
+        f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+        SetFilePointer(f, 77, NULL, FILE_BEGIN);
+        h = sh_CreateFileMappingA(c, (uint32_t[]){HANDLE32(f), 0u, PAGE_READONLY, 0u, 0u, 0u});
+        ok &= h != 0u && (g_maps[(h - 0x00e00000u) >> 2].file != NULL) == (int)k;
+        for (i = 0u; i < sizeof part / sizeof part[0]; ++i) {
+            const uint32_t off = part[i][0], size = part[i][1] == 0u || off + part[i][1] > SIZE ? SIZE - off : part[i][1];
+            const uint32_t v = sh_MapViewOfFile(c, (uint32_t[]){h, FILE_MAP_READ, 0u, off, part[i][1]});
+            uint32_t z;
+            ok &= v != 0u && memcmp(GP(v), bytes + off, size) == 0;
+            for (z = size; v != 0u && (z & 0xfffu) != 0u; ++z) {
+                ok &= *(const uint8_t *)GP(v + z) == 0u;
+            }
+            ok &= sh_UnmapViewOfFile(c, &v) != 0u;
+            if (i == 1u) {
+                ok &= SetFilePointer(f, 0, NULL, FILE_CURRENT) == 77u;
+                CloseHandle(f);
+            }
+            ++read;
+        }
+        ok &= sh_CloseHandle(c, &h) != 0u;
+        f = CreateFileA(path, GENERIC_READ, 0u, NULL, OPEN_EXISTING, 0u, NULL); /* shares with nobody: no handle is left */
+        ok &= f != INVALID_HANDLE_VALUE;
+        CloseHandle(f);
+    }
+    ok &= DeleteFileA(path);
+    g_view_read = was;
+    printf("[t] file views: %u %s\n", read, ok ? "with the file's bytes" : "FAILED");
+}
+
 /* 0x1156d710's texel loop from the resume point after its map call, over made-up texels in runs, to the call after
  * the last row (the object at 0x120f5ccc is made up: its method +0x9c is the return). --x64 1 runs the loop through
  * run() in native code (--x64-native, x64_rt.h). */
@@ -608,6 +661,7 @@ static int test_body(void) {
         return 0;
     }
     places();
+    file_views();
     files();
     strings();
     g_eh_test_at = "-"; /* no import's name: import_call makes the second throw inside the first call, and starts nothing itself */
