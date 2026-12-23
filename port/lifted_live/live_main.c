@@ -462,8 +462,10 @@ static uint32_t vm_alloc_locked(uint32_t addr, uint32_t size, uint32_t type) {
     if (size == 0u || size > g_vm_hi - VM_LO) {
         return 0u;
     }
-    if (addr == 0u || ((type & MEM_RESERVE) != 0u && g_pstate[addr >> 12] == PG_FREE)) {
-        /* New allocation, 64 KiB aligned: at addr, or first fit from the bottom (from the top for MEM_TOP_DOWN). */
+    if (addr == 0u || (type & MEM_RESERVE) != 0u) {
+        /* New allocation, 64 KiB aligned: at addr, or first fit from the bottom (from the top for MEM_TOP_DOWN). At an
+         * addr that is not free it fails, with MEM_COMMIT too: the game finds a place for a file view by reserving and
+         * freeing it (0x10102f90), and another thread may have it by the time it asks for it. */
         uint32_t pages = (uint32_t)(((uint64_t)size + (addr & 0xffffu) + 0xffffu) >> 16) << 4, run = 0u;
         if (addr != 0u) {
             lo = addr & ~0xffffu;
@@ -2237,9 +2239,13 @@ static uint32_t map_view(const uint32_t *a) {
         return 0u;
     }
     size = (uint32_t)size64;
+    if ((a[5] & 0xffffu) != 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MAPPED_ALIGNMENT);
+        return 0u;
+    }
     guest = vm_alloc(a[5], size, MEM_RESERVE | MEM_COMMIT);
     if (guest == 0u) {
-        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        wr32(FS_BASE + TEB_LAST_ERROR, a[5] != 0u ? ERROR_INVALID_ADDRESS : ERROR_NOT_ENOUGH_MEMORY);
         return 0u;
     }
     if (g_maps[i].hmap != NULL) {

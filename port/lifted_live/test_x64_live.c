@@ -265,6 +265,32 @@ static void stop_now(void) {
     printf("[ms] stop: %u of 4 threads ran at it, all out after %.1f ms\n", at_stop, ms_since(t0));
 }
 
+/* A place another thread has taken is refused, as on Windows (measured there: error 487 for each of the three, 1132 for
+ * an address that is no multiple of 64 KiB); the game's file views go to one it has just freed (0x10102f90). */
+static void places(void) {
+    lift_ctx *c = g_c;
+    const uint32_t both = MEM_RESERVE | MEM_COMMIT, err = FS_BASE + TEB_LAST_ERROR;
+    uint32_t p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x20000u, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS});
+    uint32_t h = sh_CreateFileMappingA(c, (uint32_t[]){0xffffffffu, 0u, PAGE_READWRITE, 0u, 0x20000u, 0u}), r[3], e[3], i;
+    int ok = p != 0u && h != 0u;
+    for (i = 0u; i < 3u; ++i) {
+        wr32(err, 0u);
+        r[i] = i == 0u ? sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, both, PAGE_READWRITE})
+             : i == 1u ? sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, MEM_RESERVE, PAGE_READWRITE})
+                       : sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p});
+        e[i] = rd32(err);
+        ok &= r[i] == 0u && e[i] == ERROR_INVALID_ADDRESS;
+    }
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READWRITE}) == p;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p + 0x1000u}) == 0u && rd32(err) == ERROR_MAPPED_ALIGNMENT;
+    ok &= sh_MapViewOfFileEx(c, (uint32_t[]){h, FILE_MAP_READ, 0u, 0u, 0x10000u, p}) == p;
+    ok &= sh_UnmapViewOfFile(c, &p) != 0u;
+    sh_CloseHandle(c, &h);
+    printf("[t] a taken place: %s (%x/%u, %x/%u, %x/%u)\n", ok ? "refused" : "FAILED", r[0] != 0u, e[0], r[1] != 0u, e[1],
+           r[2] != 0u, e[2]);
+}
+
 static int test_body(void) {
     const char *what = getenv("X64_LIVE_BODY");
     LARGE_INTEGER t0;
@@ -302,6 +328,7 @@ static int test_body(void) {
         fflush(stdout);
         return 0;
     }
+    places();
     files();
     strings();
     g_eh_test_at = "-"; /* no import's name: import_call makes the second throw inside the first call, and starts nothing itself */

@@ -677,6 +677,9 @@ def live(build: bool) -> int:
         if (min(entered, default=0) > 0) != (runs[name][0] == "1"):
             bad += 1
             print(f"  WRONG CODE: --x64 {runs[name][0]}, and translated code was entered {entered or 'no'} times")
+        failed = [line for line in said[name] if "FAILED" in line]  # what a run says of itself, the same both ways or not
+        bad += len(failed)
+        print("".join(f"  {line}\n" for line in failed), end="")
         reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
