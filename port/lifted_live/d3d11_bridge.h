@@ -232,7 +232,8 @@ void d3d11_bridge_speed(unsigned mask);
 
 /* Less work of the bridge's own on the calls the game makes thousands of a frame (on by default; live.exe
  * --d3d11-fast-calls 0 turns it off): a Map record is reused instead of allocated and freed (d3d11_bridge.c, above
- * b11_map_record). The results are the same either way. */
+ * b11_map_record), and the host pointer behind a guest object is kept per thread instead of looked up in the table under
+ * the bridge's lock each time (above b11_cached). The results are the same either way. */
 void d3d11_bridge_fast_calls(int on);
 
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by

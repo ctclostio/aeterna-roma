@@ -1432,11 +1432,29 @@ static void b11_dead_push(uint32_t p) {
     b11_dead[b11_dead_n++] = p;
 }
 
+static int b11_fast = 1;
+void d3d11_bridge_fast_calls(int on) { b11_fast = on; }
+
+/* b11_host_of's answers, kept per thread, so that the game's thousands of calls a frame do not take b11_lock for
+ * them (d3d11_bridge_fast_calls). An entry is made under b11_lock and answers while b11_gen is what it was then.
+ * b11_retire is the only place an object's entry loses its host pointer and guest address, and it moves b11_gen, so
+ * no released object is answered for; the table's growth moves entries but not what they hold, and a widened kind
+ * (b11_wrap_part) is still every interface it was. Direct-mapped: a miss goes the whole way again. */
+#define B11_CACHE 2048u
+typedef struct b11_cached {
+    uint32_t guest, gen;
+    void *host;
+    int kind;
+} b11_cached;
+static volatile uint32_t b11_gen = 1u; /* 1: no zeroed entry answers */
+static __declspec(thread) b11_cached b11_cache[B11_CACHE];
+
 /* Forgets an object, and with a reflection its constant buffers and strings; the guest memory is freed by
  * the next b11_drain. b11_lock held. */
 static void b11_retire(b11_object *o) {
     uint32_t self = (uint32_t)(o - b11_obj) + 1u, *link = b11_bucket_for(o->host), i, kept = 0u;
     const uint32_t parts_of = o->kind == K_Reflection ? o->serial : 0u;
+    ++b11_gen; /* no thread's cached answer is taken from here on */
     while (*link != self) {
         link = &b11_obj[*link - 1u].next;
     }
@@ -1744,8 +1762,15 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
     b11_object *o;
     IUnknown *host = NULL;
     int kind = -1;
+    b11_cached *known = NULL;
     if (b11_dead_n != 0u) {
         b11_drain();
+    }
+    if (f == NULL && b11_fast) { /* a caller that wants the entry's facts asks the table */
+        known = &b11_cache[((guest >> 3) ^ (guest >> 14)) & (B11_CACHE - 1u)];
+        if (known->guest == guest && known->gen == b11_gen && b11_is_a(known->kind, need)) {
+            return known->host;
+        }
     }
     EnterCriticalSection(&b11_lock);
     o = b11_object_at(guest);
@@ -1760,6 +1785,9 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
                 f->blob = o->blob;
                 f->kind = kind;
                 f->facts = o->facts;
+            }
+            if (known != NULL) {
+                *known = (b11_cached){guest, b11_gen, host, kind};
             }
         }
     }
@@ -3226,9 +3254,6 @@ typedef struct b11_mapping {
     struct b11_mirror *mirror; /* the shadow is this mirror's: not freed at Unmap */
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
-
-static int b11_fast = 1;
-void d3d11_bridge_fast_calls(int on) { b11_fast = on; }
 
 /* Map's records. An Unmap leaves its record on its thread's list and that thread's next Map takes it, so the game's
  * hundreds of Map/Unmap pairs a frame make no heap call; Map sets every field. A list keeps at most

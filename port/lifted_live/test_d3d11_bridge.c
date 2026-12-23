@@ -117,11 +117,25 @@ static uint32_t rd32(uint32_t a) {
     return *(uint32_t *)GP(a);
 }
 
-/* Never reuses an address and poisons what is freed, so a stale guest object cannot pass for a live one. */
+/* Never reuses an address unless g_reuse names one, and poisons what is freed, so a stale guest object cannot pass
+ * for a live one. */
+static uint32_t g_reuse; /* a freed block of the bridge's: its next allocation of that size gets this address again */
 static uint32_t guest_alloc(uint32_t size, int zero, int by_bridge) {
-    uint32_t addr;
+    uint32_t addr, i;
     block *b;
     EnterCriticalSection(&g_lock);
+    for (i = 0u; by_bridge && g_reuse != 0u && i < g_nblocks; ++i) {
+        b = &g_blocks[i];
+        if (b->addr == g_reuse && b->size == size && !b->live) {
+            memset(GP(g_reuse), zero ? 0 : 0xcd, size);
+            b->zero = zero;
+            b->live = 1;
+            addr = g_reuse;
+            g_reuse = 0u;
+            LeaveCriticalSection(&g_lock);
+            return addr;
+        }
+    }
     addr = g_top;
     b = &g_blocks[g_nblocks];
     MUST(g_nblocks < sizeof g_blocks / sizeof g_blocks[0]);
@@ -1868,6 +1882,104 @@ static void test_map_records(int fast) {
     free(model);
 }
 
+/* The answers b11_host_of keeps per thread (d3d11_bridge.c, above b11_cached): none for a released object, none for
+ * another interface than the object's, and the new object's for a guest address used again. */
+typedef struct cache_thread {
+    uint32_t buf, *desc;
+    HANDLE looked, released;
+} cache_thread;
+static void bind_vertex_buffer(uint32_t buf) {
+    uint32_t *arr = gmem(4u), *strides = gmem(4u), *offsets = gmem(4u);
+    *arr = buf;
+    *strides = 4u;
+    CALL(g_ctx, ID3D11DeviceContext, IASetVertexBuffers, 0u, 1u, G(arr), G(strides), G(offsets));
+}
+static uint32_t buffer_of(uint32_t size) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    return *g_out;
+}
+/* Unbinds, releases and lets the host destroy, then a bridge call that frees the guest's object. */
+static void destroy(uint32_t obj) {
+    const uint32_t objects = live_objects();
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CHECK(RELEASE(obj) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CHECK(live_objects() == objects - 1u);
+}
+static DWORD WINAPI look_twice(void *p) {
+    cache_thread *t = p;
+    bind_vertex_buffer(t->buf);
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    SetEvent(t->looked);
+    WaitForSingleObject(t->released, 120000);
+    bind_vertex_buffer(t->buf);
+    return 0u;
+}
+static void test_lookup_cache(int fast) {
+    D3D11_BUFFER_DESC *got = gmem(sizeof *got);
+    D3D11_RASTERIZER_DESC *rd = gmem(sizeof *rd);
+    uint32_t a, b, state, other;
+    cache_thread t;
+    HANDLE h;
+    d3d11_bridge_fast_calls(fast);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+
+    /* Looked up, released: not found again, here or by a thread that had looked it up. */
+    a = buffer_of(64u);
+    CALL(a, ID3D11Buffer, GetDesc, G(got));
+    bind_vertex_buffer(a);
+    bind_vertex_buffer(a);
+    no_stop();
+    t.buf = a;
+    t.looked = CreateEventA(NULL, FALSE, FALSE, NULL);
+    t.released = CreateEventA(NULL, FALSE, FALSE, NULL);
+    h = CreateThread(NULL, 0u, look_twice, &t, 0u, NULL);
+    CHECK(h != NULL && WaitForSingleObject(t.looked, 120000) == WAIT_OBJECT_0);
+    destroy(a);
+    bind_vertex_buffer(a);
+    expect_stop("is not a bridged Direct3D object");
+    SetEvent(t.released);
+    CHECK(WaitForSingleObject(h, 120000) == WAIT_OBJECT_0);
+    expect_stop("is not a bridged Direct3D object");
+    CloseHandle(h);
+    CloseHandle(t.looked);
+    CloseHandle(t.released);
+
+    /* Another object at the same guest address: it is the one answered for. */
+    g_reuse = a;
+    b = buffer_of(128u);
+    CHECK(b == a && g_reuse == 0u);
+    memset(got, 0, sizeof *got);
+    CALL(b, ID3D11Buffer, GetDesc, G(got));
+    CHECK(got->ByteWidth == 128u);
+    destroy(b);
+    memset(rd, 0, sizeof *rd);
+    rd->FillMode = D3D11_FILL_SOLID;
+    rd->CullMode = D3D11_CULL_NONE;
+    g_reuse = a;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateRasterizerState, G(rd), G(g_out)));
+    state = *g_out;
+    CHECK(state == a && g_reuse == 0u);
+    CALL(g_ctx, ID3D11DeviceContext, RSSetState, state);
+    no_stop();
+    bind_vertex_buffer(state);
+    expect_stop("is bridged as ID3D11RasterizerState where ID3D11Buffer is expected");
+    destroy(state);
+
+    /* Cached as what it is, asked for as something else. */
+    other = buffer_of(64u);
+    bind_vertex_buffer(other);
+    bind_vertex_buffer(other);
+    CALL(g_ctx, ID3D11DeviceContext, RSSetState, other);
+    expect_stop("is bridged as ID3D11Buffer where ID3D11RasterizerState is expected");
+    destroy(other);
+    d3d11_bridge_fast_calls(1);
+    no_stop();
+}
+
 static void test_exact_range(void) {
     uint64_t k0[D3D11_BRIDGE_CHECK_STATS], k1[D3D11_BRIDGE_CHECK_STATS];
     d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
@@ -3457,6 +3569,8 @@ int main(int argc, char **argv) {
     test_threads();
     test_map_records(0); /* after test_threads: the record numbers threads in the order of their first call */
     test_map_records(1);
+    test_lookup_cache(0);
+    test_lookup_cache(1);
     test_stops();
     test_teardown();
     test_trace();
