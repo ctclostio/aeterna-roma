@@ -1153,9 +1153,8 @@ evidence: `port/lifted_live/milestones.json`.
     an Adapter where the lifted run creates a 2560x1440 texture); TIME TO
     FIRST FRAME 79 s; the battle probe at 176.482 s; 536 frames, none in the
     background; the display mode the same before and after.
-- [ ] The game's code translated to x64 on `lane/v-raise` (2026-12-21 and 22),
-  not landed: two runs and the gate are owed (below),
-  from `origin/main` `97a0a60`:
+- [x] The game's code translated to x64, landed from `lane/v-raise`
+  (2026-12-21 and 22), from `origin/main` `97a0a60`:
   - `live.exe --x64 1` (off by default) runs the image's 6,829,104
     instructions translated one at a time into x64 machine code, in place of
     the lifted C (`59bc305`; `docs/lifted_tier.md`, "The game's code
@@ -1219,10 +1218,11 @@ evidence: `port/lifted_live/milestones.json`.
     each, 0 mismatches; the replay's 388 ticks the same with them off and on).
   - `gate.py --record` (2026-12-22, 18 of its 19 steps passed) failed its run
     step: VFS, adapter enumeration, device, window and battle are lost, their
-    records being of t-integ's build. Owed before landing, on the final build:
-    `battle_ticks.py run br_windowed --windowed` (the replay, 388 ticks)
-    against `20261201_212129`, `watch_lifted.py --menu
-    --original-conditions`, then `gate.py --record` again.
+    records being of t-integ's build. With the replay and the watched menu
+    run made on this build, it passed (all 19 steps, `730feae`; run log
+    `20261222-194717-730feaeab6`): 8 of 9 rungs compared, first Present
+    reached and not compared (260 lines against 267); the battle probe at
+    184.052 s; the display mode the same before and after.
   - Not done: a person's session; alt-tab; the resolution and windowed
     settings; frames a second with the window in front since the four lanes.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
