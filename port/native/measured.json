@@ -5593,6 +5593,1048 @@
       "written": "2026-12-12T14:15:41"
     },
     {
+      "entry": "112da500",
+      "core": "port/native/vfs_refresh.h",
+      "default": "on",
+      "sources": {
+        "port/native/live_native.c": "698a56edd86fccf0bc4924cc0b64a8f2dc7a62e27a38bcd2af98bf009efdafab",
+        "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
+        "port/native/vfs_refresh.h": "de0ebf413812a35d1e4d158a5911c95821fbbcb2e42f693241a635638f9e2155",
+        "port/native/native_cases.h": "b0352f485ab67d0e1136b5baaee48b05de0eddf9adfabac90c5ae5599a59d4ca",
+        "port/native/test_native32.c": "26bacaed2faa40759019845c25240d8fc412b2ed9bb4e1325b3d260f44addc0f",
+        "port/native/test_native64.c": "54a194f7095eff1d43173726d9da07cb5048d2190248ef8122f500fc3e401cd4"
+      },
+      "replay": {
+        "path": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\pydna_I.replay",
+        "sha256": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
+        "ticks": 388
+      },
+      "from_tick": 280,
+      "pairs": 3,
+      "order": [
+        "on 1",
+        "off 1",
+        "off 2",
+        "on 2",
+        "on 3",
+        "off 3"
+      ],
+      "build": {
+        "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+        "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+        "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+        "source_changed": true
+      },
+      "window": "behind another window at every look of every run",
+      "sides": {
+        "on": {
+          "load_s": {
+            "values": [
+              54.0,
+              54.0,
+              53.7
+            ],
+            "mean": 53.9,
+            "min": 53.7,
+            "max": 54.0
+          },
+          "last_tick_s": {
+            "values": [
+              141.9,
+              145.8,
+              143.9
+            ],
+            "mean": 143.867,
+            "min": 141.9,
+            "max": 145.8
+          },
+          "ticks_per_s": {
+            "values": [
+              10.205,
+              10.219,
+              10.218
+            ],
+            "mean": 10.214,
+            "min": 10.205,
+            "max": 10.219
+          },
+          "fps": {
+            "values": [
+              25.46,
+              23.88,
+              24.05
+            ],
+            "mean": 24.463,
+            "min": 23.88,
+            "max": 25.46
+          }
+        },
+        "off": {
+          "load_s": {
+            "values": [
+              53.0,
+              53.6,
+              54.0
+            ],
+            "mean": 53.533,
+            "min": 53.0,
+            "max": 54.0
+          },
+          "last_tick_s": {
+            "values": [
+              162.4,
+              166.3,
+              166.4
+            ],
+            "mean": 165.033,
+            "min": 162.4,
+            "max": 166.4
+          },
+          "ticks_per_s": {
+            "values": [
+              10.276,
+              10.198,
+              10.218
+            ],
+            "mean": 10.231,
+            "min": 10.198,
+            "max": 10.276
+          },
+          "fps": {
+            "values": [
+              23.82,
+              23.46,
+              24.65
+            ],
+            "mean": 23.977,
+            "min": 23.46,
+            "max": 24.65
+          }
+        }
+      },
+      "effect": {
+        "load_s": {
+          "on_minus_off": 0.367,
+          "on_over_off": 1.0069
+        },
+        "last_tick_s": {
+          "on_minus_off": -21.166,
+          "on_over_off": 0.8717
+        },
+        "ticks_per_s": {
+          "on_minus_off": -0.017,
+          "on_over_off": 0.9983
+        },
+        "fps": {
+          "on_minus_off": 0.486,
+          "on_over_off": 1.0203
+        }
+      },
+      "runs": [
+        {
+          "side": "on",
+          "pair": 1,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_on_1",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 142.7,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797996391.985516,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 76.8 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 391,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 287,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 32596,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 5152514,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13481154,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447705,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541370539,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 7993,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 182945,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 379287,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 508644,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 527228,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604526,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 1336637,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53650190,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7487924,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 76.3,
+          "first_frame_s": 130.3,
+          "last_tick": 387,
+          "last_tick_s": 141.9,
+          "load_s": 54.0,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.205,
+          "tick_median_s": 0.089,
+          "tick_longest_s": 0.165,
+          "frames": 200,
+          "fps": 25.46,
+          "fps_span_s": 7.9,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043"
+        },
+        {
+          "side": "off",
+          "pair": 1,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_off_1",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 163.5,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797996536.2433488,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 97.9 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 381,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 278,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 31436,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 4968602,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13480718,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447575,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541273468,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 7722,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 176395,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 369277,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 495598,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 508628,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604540,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53625067,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7488029,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "112da500"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 97.8,
+          "first_frame_s": 150.8,
+          "last_tick": 387,
+          "last_tick_s": 162.4,
+          "load_s": 53.0,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.4,
+          "ticks_per_s": 10.276,
+          "tick_median_s": 0.088,
+          "tick_longest_s": 0.178,
+          "frames": 200,
+          "fps": 23.82,
+          "fps_span_s": 8.4,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043-2"
+        },
+        {
+          "side": "off",
+          "pair": 2,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_off_2",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 167.6,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797996701.460951,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 101.9 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 382,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 278,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 31552,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 4986771,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13480761,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447553,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541277383,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 7736,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 176395,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 370012,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 497048,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 510488,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604502,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53624796,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7488109,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "112da500"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 101.0,
+          "first_frame_s": 154.6,
+          "last_tick": 387,
+          "last_tick_s": 166.3,
+          "load_s": 53.6,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.198,
+          "tick_median_s": 0.09,
+          "tick_longest_s": 0.179,
+          "frames": 200,
+          "fps": 23.46,
+          "fps_span_s": 8.5,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043-3"
+        },
+        {
+          "side": "on",
+          "pair": 2,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_on_2",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 147.5,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797996870.7536867,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 80.7 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 396,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 293,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 33292,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 5262853,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13481408,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447788,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541398132,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 8162,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 186875,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 387778,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 521339,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 538388,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604516,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 1336637,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53667461,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7488325,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 80.2,
+          "first_frame_s": 134.2,
+          "last_tick": 387,
+          "last_tick_s": 145.8,
+          "load_s": 54.0,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.219,
+          "tick_median_s": 0.088,
+          "tick_longest_s": 0.179,
+          "frames": 200,
+          "fps": 23.88,
+          "fps_span_s": 8.4,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043-4"
+        },
+        {
+          "side": "on",
+          "pair": 3,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_on_3",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 145.6,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797997020.0166004,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 78.7 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 396,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 292,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 33176,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 5243756,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13481364,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447781,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541394351,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 8133,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 185565,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 386546,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 519650,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 536528,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604520,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 1336637,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53662333,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7488305,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 78.6,
+          "first_frame_s": 132.3,
+          "last_tick": 387,
+          "last_tick_s": 143.9,
+          "load_s": 53.7,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.218,
+          "tick_median_s": 0.089,
+          "tick_longest_s": 0.178,
+          "frames": 200,
+          "fps": 24.05,
+          "fps_span_s": 8.3,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043-5"
+        },
+        {
+          "side": "off",
+          "pair": 3,
+          "run": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\battle_ticks\\measure_112da500_off_3",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 167.6,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "af44fa4bb853bfaa5e23ac3d15314c9de678b36e1e7c84af7a44a0d97caa3f9e",
+          "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
+          "source_commit": "f5e2bea0432ffe77ad7157d27d40b8c817c23a29",
+          "source_changed": true,
+          "started_at": 1797997167.2321668,
+          "foreground": "live.exe's window in the foreground at 0 of 22 looks (every 3 s from the first tick log); behind from 100.9 s",
+          "in_front": [
+            0,
+            22
+          ],
+          "presented": 391,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 288,
+              "handed_back": 0
+            },
+            "11357e10": {
+              "ran": 32596,
+              "handed_back": 0
+            },
+            "11448aa0": {
+              "ran": 5152511,
+              "handed_back": 0
+            },
+            "1038a6a0": {
+              "ran": 917411,
+              "handed_back": 0
+            },
+            "103c0230": {
+              "ran": 13481152,
+              "handed_back": 0
+            },
+            "100ff8f0": {
+              "ran": 49447689,
+              "handed_back": 0
+            },
+            "100f28a0": {
+              "ran": 541292809,
+              "handed_back": 0
+            },
+            "10d99350": {
+              "ran": 6080122,
+              "handed_back": 0
+            },
+            "10d9a080": {
+              "ran": 501673,
+              "handed_back": 0
+            },
+            "11450ea0": {
+              "ran": 8008,
+              "handed_back": 0
+            },
+            "113e1550": {
+              "ran": 182945,
+              "handed_back": 0
+            },
+            "1033fd90": {
+              "ran": 650898,
+              "handed_back": 0
+            },
+            "11464310": {
+              "ran": 380938,
+              "handed_back": 0
+            },
+            "11464040": {
+              "ran": 511295,
+              "handed_back": 0
+            },
+            "11456d10": {
+              "ran": 527228,
+              "handed_back": 0
+            },
+            "10340da0": {
+              "ran": 3831697,
+              "handed_back": 0
+            },
+            "112c1130": {
+              "ran": 604504,
+              "handed_back": 0
+            },
+            "112da500": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "112ddee0": {
+              "ran": 167293,
+              "handed_back": 252
+            },
+            "100ef2c0": {
+              "ran": 53651461,
+              "handed_back": 0
+            },
+            "100ef330": {
+              "ran": 7488084,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "112da500"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 100.8,
+          "first_frame_s": 154.8,
+          "last_tick": 387,
+          "last_tick_s": 166.4,
+          "load_s": 54.0,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.218,
+          "tick_median_s": 0.088,
+          "tick_longest_s": 0.176,
+          "frames": 200,
+          "fps": 24.65,
+          "fps_span_s": 8.1,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261222-204217-f5e2bea043-6"
+        }
+      ],
+      "written": "2026-12-22T20:42:16"
+    },
+    {
       "entry": "11357e10",
       "core": "port/native/layer_blend.h",
       "default": "on",
