@@ -607,6 +607,7 @@ def build_live_test() -> Path:
     import build_lua
     import toolchain
     out, exe = build_live.OUT, build_live.OUT / "test_x64_live.exe"
+    toolchain.run_tool(["ml64", "/nologo", "/c", f"/Fo{out / 'x64_stubs.obj'}", str(build_live.LIVE_DIR / "x64_stubs.asm")], cwd=out)
     toolchain.run_tool(["cl", *build_live.EXE_CFLAGS, "/DLIVE_LUA_BIND", "/DLIVE_X64", f"/I{toolchain.RUNTIME_DIR}",
                         f"/Fo{out / 'test_x64_live.obj'}", f"/Fe{exe}", str(build_live.LIVE_DIR / "test_x64_live.c"), "/link",
                         "/INCREMENTAL:NO", f"/STACK:{build_live.STACK}", str(out / "lifted.lib"), str(out / "lua_bind.obj"),

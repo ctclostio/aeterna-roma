@@ -1223,8 +1223,16 @@ evidence: `port/lifted_live/milestones.json`.
     `20261222-194717-730feaeab6`): 8 of 9 rungs compared, first Present
     reached and not compared (260 lines against 267); the battle probe at
     184.052 s; the display mode the same before and after.
+  - With the window in front (two runs, 388 ticks the same in each): 134 and
+    140 frames a second over ticks 285-385 of the Pydna battle, 19.9 million
+    main-thread cycles a frame.
+  - Tried and not kept (tag `archive/x64-import-stubs-*`): `TlsGetValue`,
+    `GetLastError`, `GetCurrentThreadId` and the critical sections answered
+    in assembler, without C. 43 million `TlsGetValue` calls in the replay, and
+    no difference in cycles a frame (19.8 against 19.9 million), first frame or
+    run time (25.5 s each).
   - Not done: a person's session; alt-tab; the resolution and windowed
-    settings; frames a second with the window in front since the four lanes.
+    settings.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
