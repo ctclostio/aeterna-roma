@@ -22,6 +22,7 @@
  *   S+0x20 return address;   S+0x24 the ring;   S+0x28 the rows, then scratch: b3 into its low byte at each texel
  *   (0x1156d788), a count's address before a push (0x1156d7f0), which 0x100eaf40 reads through its argument.
  *
+ * With live.exe --x64 1 the core runs from the translated code at 0x1156d749 and 0x1156d87c (lifted_live/x64_rt.h).
  * The stand-in (live_native.c) takes over where the lifted function resumes after 0x1156df00 (0x1156d749,
  * 0x1156d87c) and after 0x100eaf40 (0x1156d7fd, 0x1156d93d), runs the loop with every register as the original has
  * it, and gives the lifted function back the state at one of these instructions:

@@ -265,6 +265,47 @@ static void stop_now(void) {
     printf("[ms] stop: %u of 4 threads ran at it, all out after %.1f ms\n", at_stop, ms_since(t0));
 }
 
+/* 0x1156d710's texel loop from the resume point after its map call, over made-up texels in runs, to the call after
+ * the last row (the object at 0x120f5ccc is made up: its method +0x9c is the return). --x64 1 runs the loop through
+ * run() in native code (--x64-native, x64_rt.h). */
+static void tiles(void) {
+    enum { W = 64, H = 16 };
+    const uint32_t obj = galloc(0x14u, 1), grid = galloc(16u, 1), cells = galloc(2u * 16u * 16u, 1), data = galloc(4u * 1024u, 1),
+                   tex = galloc(4u * W * H, 1), device = galloc(0x100u, 1), was = rd32(NATIVE_TILES_DEVICE);
+    uint32_t args[10] = {0u}, i, t = 0u;
+    int stopped;
+    for (i = 0u; i < W * H; ++i) {
+        if (i % 23u == 0u) { /* b3 0 or 1; x 0-16 (16 is outside the grid), y 0-7 */
+            t = (i % 5u == 0u ? 0u : 1u << 24) | (i / 23u % 17u) | (i / 23u % 8u) << 8;
+        }
+        wr32(tex + 4u * i, t);
+    }
+    wr32(grid, cells);
+    wr32(grid + 4u, 16u);
+    wr32(grid + 8u, 16u);
+    wr32(obj, grid);
+    wr32(obj + 4u, 1u);
+    wr32(obj + 8u, 1024u);
+    wr32(obj + 0x10u, data);
+    wr32(device, device + 0x10u);
+    wr32(device + 0x10u + 0x9cu, RET_SENTINEL);
+    wr32(NATIVE_TILES_DEVICE, device);
+    args[3] = W;            /* [esp+0x10] texels a row */
+    args[6] = W;            /* [esp+0x1c] the pitch in dwords */
+    args[7] = RET_SENTINEL; /* [esp+0x20] */
+    args[9] = H;            /* [esp+0x28] rows */
+    g_c->r[LM_EAX] = tex;
+    g_c->r[LM_ESI] = obj;
+    stopped = guest_call(NATIVE_TILES_MAPPED_A, 10u, args);
+    printf("[t] tiles: stopped %d, %u cells listed, counts %08x, list %08x, edi %u, ebp %u, edx %u\n", stopped,
+           rd32(obj + 0xcu), digest(cells, 2u * 16u * 16u), digest(data, 4u * 1024u) ^ digest(tex, 4u * W * H),
+           g_c->r[LM_EDI] - tex, g_c->r[LM_EBP], g_c->r[LM_EDX]);
+    if (g_x64) {
+        printf("[ms] tiles: the native loop ran %lld times, declined %lld\n", g_x64_native_ran[0], g_x64_native_declined[0]);
+    }
+    wr32(NATIVE_TILES_DEVICE, was);
+}
+
 static int test_body(void) {
     const char *what = getenv("X64_LIVE_BODY");
     LARGE_INTEGER t0;
@@ -305,6 +346,7 @@ static int test_body(void) {
     printf("[t] exceptions: %s\n", eh_selftest(g_c) ? g_stop : "passed");
     retry();
     twice();
+    tiles();
     threads();
     times();
     printf("[ms] all of it %.1f\n", ms_since(t0));

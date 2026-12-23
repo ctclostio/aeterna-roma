@@ -5863,6 +5863,11 @@ static int run(uint32_t ceil) {
                 continue;
             }
         }
+        if (lifted_next && x64_native_run(c)) { /* --x64-native: translated code goes on at c->eip */
+            lifted_next = 0;
+            last_eip = 0u;
+            continue;
+        }
         lifted_next = 0;
         fn = find_fn(eip);
         if (fn < 0) {
@@ -7301,6 +7306,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--x64") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64: 0 (off, the default) or 1 (on)");
             g_x64 = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--x64-native") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--x64-native: 0 (off) or 1 (on, the default)");
+            g_x64_native = argv[i + 1][0] == '1';
         } else if (strcmp(argv[i], "--x64-file") == 0) {
             snprintf(g_x64_path, sizeof g_x64_path, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--lua-native") == 0) {
@@ -7409,6 +7417,8 @@ int main(int argc, char **argv) {
             "                        default) or leave every call to the dispatch loop (0), as live_only.h says\n"
             "  --x64 0|1              run the game's code translated to x64 machine code (1) or as lifted functions (0, the\n"
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
+            "  --x64-native 0|1       with --x64 1, the texel loop of 0x1156d710 runs as native C (1, the default) or\n"
+            "                        translated (0)\n"
             "  --x64-file <path>      that translation (default ..\\x64\\game_x64.bin beside live.exe's folder)\n"
             "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
             "                        the default): port/lifted_live/lua_bind.c\n"
@@ -7550,6 +7560,7 @@ int main(int argc, char **argv) {
     }
     if (g_x64) {
         x64_init(g_probe_addrs, g_probe_n);
+        x64_natives(g_x64_native);
     }
     link_init();
     QueryPerformanceCounter(&g_started);

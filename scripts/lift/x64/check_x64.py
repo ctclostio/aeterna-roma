@@ -1,6 +1,6 @@
 """Checks generated/lifted/x64/game_x64.bin (translate.py) against the game's image, without starting the game.
 
-    python scripts/lift/x64/check_x64.py [code|entries|step|calls|nest|stop|bench|cases|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
+    python scripts/lift/x64/check_x64.py [code|entries|step|calls|nest|stop|bench|cases|native|nativebench|mutants] [--jobs N] [--limit N] [--rounds N] [--seed N]
                                          [--cores efficiency|performance] [--address A]
 
 code      every translated instruction: its x64 code is disassembled again (capstone, 64-bit) and must be the text this
@@ -16,6 +16,9 @@ mutants   translations with one deliberate mistake each (MUTANTS): code, and ste
 calls     the same program: each function run from random states through both, with everything it calls.
 nest      calls, with imports that call the game back, leave such a call for a frame above it and end the thread.
 bench     calls, and the time per instruction both ways of the runs of 500 instructions or more.
+native    the same program: the native functions of live.exe --x64-native (x64_rt.h) against the same translated code
+          without them, from made-up states and from the calls --cases recorded at their resume points, when it is there.
+nativebench  the same program: those calls (without them a made-up frame), timed both ways on the first processor.
 cases     the same program: calls the game made, recorded by live.exe --native-capture, run again both ways, compared and
           timed, and timed with the native stand-ins on. --rounds N: the first N of each entry point (0: all).
           Both run below normal priority on the efficiency cores of a hybrid processor, out of the way of what the user
@@ -717,7 +720,26 @@ def profile(build: bool) -> int:
 
 # all: what each check runs with, side by side; about a minute on 16 efficiency cores.
 ALL = (["code", "--jobs", "10"], ["entries"], ["stop", "--jobs", "2"], ["step", "--jobs", "4"], ["calls", "--jobs", "4", "--rounds", "2"],
-       ["nest", "--jobs", "4", "--rounds", "2"], ["live"])
+       ["nest", "--jobs", "4", "--rounds", "2"], ["native"], ["live"])
+
+
+def native(what: str, file: Path, rounds: int, seed: int, build: bool, cases: Path) -> int:
+    """test_x64.exe native / nativebench, one process; nativebench on the first processor, a performance core here."""
+    import ctypes  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    import build_live  # noqa: PLC0415
+    exe, live = build_test() if build else translate.OUT.parent / "test_x64.exe", build_live.OUT
+    if what == "nativebench":
+        ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(-1), ctypes.c_size_t(1))
+    run = subprocess.run([str(exe), str(live / "image.bin"), str(file), str(build_live.stack_bytes_table()), what, "0", "1",
+                          str(rounds), str(seed), "0", "1", *([str(cases)] if cases.exists() else [])],
+                         env={**os.environ, "PATH": f"{live};{os.environ['PATH']}"}, capture_output=True, text=True, errors="replace")
+    lines = (run.stdout + run.stderr).strip().splitlines()
+    summary = [line for line in lines if line.startswith(("DIFF", "BENCH", "x64_flags_of", f"{what}: "))]
+    print("\n".join(summary if run.returncode == 0 else lines[-30:]))
+    return run.returncode != 0
 
 
 def everything(seed: int, build: bool) -> int:
@@ -743,7 +765,7 @@ def everything(seed: int, build: bool) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "mutants", "live", "profile", "all", "left"), default="code")
+    ap.add_argument("what", nargs="?", choices=("code", "entries", "step", "calls", "nest", "stop", "bench", "cases", "native", "nativebench", "mutants", "live", "profile", "all", "left"), default="code")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only every Nth block of instructions or functions")
     ap.add_argument("--rounds", type=int, default=1, help="step, calls: random states per instruction or function")
@@ -764,6 +786,8 @@ def main(argv=None) -> int:
         return left(args.file, args.live_cov)
     if args.what == "all":
         return everything(args.seed, not args.no_build)
+    if args.what in ("native", "nativebench"):
+        return native(args.what, args.file, args.rounds if args.rounds > 1 else 2000, args.seed, not args.no_build, args.cases)
     if args.what == "live":
         return live(not args.no_build)
     if args.what == "mutants":

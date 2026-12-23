@@ -11,11 +11,15 @@
  * hands the instruction to its lifted function, which faults again and is handled as it always was. That is how page
  * protections, guard pages, divide errors and unmasked floating-point exceptions reach the guest.
  *
+ * --x64-native: a few resume points of game functions have native C in place of their translated code (x64_natives).
+ *
  * Stops: every translated function reads the poll word as it is entered. guest_interrupt takes that page away, so the
  * read faults and the thread comes back to run(), which looks at g_stopping and g_exit_tid.
  */
 #ifndef ROME2_X64_RT_H
 #define ROME2_X64_RT_H
+
+#include "../native/tile_feedback.h"
 
 #define X64_MAGIC 0x34365841u
 #define X64_VERSION 2u
@@ -78,6 +82,76 @@ static uint64_t x64_host(uint32_t eip) {
     return h == (uint64_t)(uintptr_t)x64_exit ? 0u : h;
 }
 
+/* ---- native C at resume points (--x64-native 1) ------------------------------------------------------------
+ * A row: up to two guest addresses whose translated code gets an INT3, and the function run() then calls in place of
+ * the lifted one. It runs from c->eip, leaves the guest's state at the address where translated code goes on and
+ * returns 1; 0: it declines, having written nothing, and the lifted function runs from c->eip. Another native
+ * function is another row. */
+
+/* The status flags of a + b (add 1) or a - b (0), 32 bits. */
+static void x64_flags_of(lift_ctx *c, uint32_t add, uint32_t a, uint32_t b) {
+    const uint32_t r = add ? a + b : a - b;
+    uint32_t p = r & 0xffu;
+    p ^= p >> 4;
+    c->cf = (uint8_t)(add ? r < a : a < b);
+    c->pf = (uint8_t)(~(0x6996u >> (p & 0xfu)) & 1u); /* 0x6996: the nibbles with an odd number of ones */
+    c->af = (uint8_t)(((a ^ b ^ r) >> 4) & 1u);
+    c->zf = (uint8_t)(r == 0u);
+    c->sf = (uint8_t)(r >> 31);
+    c->of = (uint8_t)(((add ? ~(a ^ b) : a ^ b) & (a ^ r)) >> 31);
+}
+
+/* 0x1156d710's texel loop (port/native/tile_feedback.h). Not at the resume points after a push that grows the array
+ * (0x1156d7fd / 0x1156d93d): the translated loop passes them once a texel, and goes on itself from there. */
+static int x64_tiles(lift_ctx *c) {
+    native_tiles_out o;
+    if (!native_tiles_run(c->pt, c->eip, c->r, &o)) {
+        return 0;
+    }
+    memcpy(c->r, o.r, sizeof o.r);
+    x64_flags_of(c, o.fl_add, o.fl_a, o.fl_b);
+    c->eip = o.eip;
+    return 1;
+}
+
+static const struct x64_native {
+    uint32_t at[2]; /* 0: none */
+    int (*run)(lift_ctx *c);
+} g_x64_natives[] = {
+    {{NATIVE_TILES_MAPPED_A, NATIVE_TILES_MAPPED_B}, x64_tiles},
+};
+#define X64_NATIVES (sizeof g_x64_natives / sizeof g_x64_natives[0])
+
+static int g_x64_native = 1;       /* --x64-native 0|1 */
+static int g_x64_natives_in;       /* the INT3s are in the translation */
+static uint8_t g_x64_native_was[X64_NATIVES][2];
+static volatile LONG64 g_x64_native_ran[X64_NATIVES], g_x64_native_declined[X64_NATIVES];
+
+/* The row whose native code is in place at eip, or -1. */
+static int x64_native_at(uint32_t eip) {
+    uint32_t i;
+    for (i = 0u; g_x64_natives_in && i < X64_NATIVES; ++i) {
+        if (eip != 0u && (eip == g_x64_natives[i].at[0] || eip == g_x64_natives[i].at[1])) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* For run(), when the instruction at c->eip was handed to it: 1 when native code has run from there. */
+static int x64_native_run(lift_ctx *c) {
+    const int i = x64_native_at(c->eip);
+    if (i < 0) {
+        return 0;
+    }
+    if (!g_x64_natives[i].run(c)) {
+        _InterlockedIncrement64(&g_x64_native_declined[i]);
+        return 0;
+    }
+    _InterlockedIncrement64(&g_x64_native_ran[i]);
+    return 1;
+}
+
 static LONG CALLBACK x64_fault(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
     CONTEXT *hc = ep->ContextRecord;
@@ -98,7 +172,9 @@ static LONG CALLBACK x64_fault(EXCEPTION_POINTERS *ep) {
         VirtualProtect(GP(where & ~0xfffull), LM_PAGE, host_prot(g_pprot[where >> 12]), &old);
     }
     hc->Rip = (uint64_t)(uintptr_t)x64_fallback;
-    _InterlockedIncrement64(&g_x64_faults);
+    if (er->ExceptionCode != EXCEPTION_BREAKPOINT || x64_native_at((uint32_t)hc->R8) < 0) {
+        _InterlockedIncrement64(&g_x64_faults);
+    }
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
@@ -139,6 +215,9 @@ static int x64_run(lift_ctx *c, uint64_t host) {
     _InterlockedIncrement64(&g_x64_enters);
     if ((fl & 0x10000u) == 0u) {
         return 0;
+    }
+    if (x64_native_at(c->eip) >= 0) { /* counted by x64_native_run */
+        return 1;
     }
     _InterlockedIncrement64(&g_x64_lifted);
     for (i = 0u; i < sizeof g_x64_lifted_at / sizeof g_x64_lifted_at[0]; ++i) {
@@ -274,24 +353,57 @@ static void x64_init(const uint32_t *probes, uint32_t n_probes) {
 /* Hands the guest instruction at eip to run() every time translated code reaches it: an INT3 in the place of its code, which
  * x64_fault treats as an instruction that faults. run() looks at every address it is handed (--record-stop) and has the
  * lifted function run it. */
-static void x64_break(uint32_t eip) {
-    uint8_t *at = (uint8_t *)(uintptr_t)x64_host(eip);
+static uint8_t x64_poke(uint32_t eip, uint8_t byte) {
+    uint8_t *at = (uint8_t *)(uintptr_t)x64_host(eip), was;
     DWORD old;
     if (at == NULL) {
-        return; /* no translated code there: run() gets the address as it is */
+        return 0u; /* no translated code there: run() gets the address as it is */
     }
     if (!VirtualProtect(at, 1u, PAGE_EXECUTE_WRITECOPY, &old)) {
         die("--x64 1: cannot write to the translation");
     }
-    *at = 0xccu;
+    was = *at;
+    *at = byte;
     VirtualProtect(at, 1u, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, 1u);
+    return was;
+}
+
+static void x64_break(uint32_t eip) {
+    (void)x64_poke(eip, 0xccu);
+}
+
+/* Puts the native functions' INT3s into the translation (on 1) or takes them out. While no guest code runs. */
+static void x64_natives(int on) {
+    uint32_t i, k;
+    if (on == g_x64_natives_in) {
+        return;
+    }
+    for (i = 0u; i < X64_NATIVES; ++i) {
+        for (k = 0u; k < 2u; ++k) {
+            const uint32_t at = g_x64_natives[i].at[k];
+            if (at != 0u && on) {
+                g_x64_native_was[i][k] = x64_poke(at, 0xccu);
+            } else if (at != 0u) {
+                (void)x64_poke(at, g_x64_native_was[i][k]);
+            }
+        }
+    }
+    g_x64_natives_in = on;
 }
 
 static void x64_report(void) {
     uint32_t i;
     printf("x64: entered %lld times from the dispatch loop, %lld instructions run lifted (%lld of them after a fault), %lld "
            "stops at a function's entry\n", g_x64_enters, g_x64_lifted, g_x64_faults, g_x64_polled);
+    for (i = 0u; i < X64_NATIVES; ++i) {
+        if (g_x64_natives_in) {
+            printf("x64: native code at %08x: ran %lld times, declined %lld\n", g_x64_natives[i].at[0], g_x64_native_ran[i],
+                   g_x64_native_declined[i]);
+        } else {
+            printf("x64: native code at %08x: off (--x64-native 0)\n", g_x64_natives[i].at[0]);
+        }
+    }
     for (i = 0u; i < sizeof g_x64_lifted_at / sizeof g_x64_lifted_at[0] && g_x64_lifted_at[i].at != 0; ++i) {
         printf("[x64-lifted] %08lx %ld\n", (unsigned long)g_x64_lifted_at[i].at, g_x64_lifted_at[i].n);
     }

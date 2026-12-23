@@ -2463,6 +2463,18 @@ About 130 cycles of each x64 call are the way in and out, which calls between tr
 647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
 to frames, ticks and loading is not known until it runs in the game.
 
+### One function as native C (`--x64-native`, on by default)
+
+The texel loop of `0x1156d710` runs in `port/native/tile_feedback.h` in place of its translated code. `x64_rt.h` puts an
+INT3 at its two resume points after the map call (`0x1156d749`, `0x1156d87c`), `run()` calls the core there, and
+translated code goes on at the address the core hands back. A row of `g_x64_natives` is one function; there is one. The
+core applies a run of equal texels in one step (the recorded frame: 960 x 540 texels, mean run 39.7). After a push that
+grows the array the rest of that call runs translated. `--x64-native 0` turns it off. Measured 2026-12-22 on one core,
+the function alone, both ways in `test_x64.exe` (`check_x64.py nativebench`): the recorded frame 1,804 us translated and
+266 us native (6.8x), a made-up one 1,355 and 292 us (4.6x). **Not measured in the game.** `check_x64.py native` compares
+it with the translated code from 2,000 made-up states and the recorded calls at those two points (0 differences);
+`test_native32` and `test_native64` hold the core to the original's bytes and the lifted function (`<image> tiles`).
+
 Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
 `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
