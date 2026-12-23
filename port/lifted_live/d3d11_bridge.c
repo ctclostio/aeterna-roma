@@ -50,6 +50,7 @@
 #include <d3dcompiler.h>
 #include <dxgi.h>
 #include <dxgidebug.h>
+#include <immintrin.h>
 #pragma warning(pop)
 
 #undef INITGUID
@@ -1325,6 +1326,14 @@ typedef struct b11_notifier {
     uint32_t index, serial; /* the object entry this stands for */
 } b11_notifier;
 
+/* What Map asks about a resource, none of which changes while it lives: read at its first Map (b11_read_facts) and
+ * kept in its object's entry, which b11_retire clears. */
+typedef struct b11_facts {
+    uint8_t known, dim, usage, planar; /* D3D11_RESOURCE_DIMENSION, D3D11_USAGE */
+    uint32_t units; /* buffer: ByteWidth; 2D texture: the rows of subresource 0's mapping; 3D: its depth */
+    struct b11_mirror *mirror; /* once made: the resource's private data, so it lives as long as the resource */
+} b11_facts;
+
 /* A guest object is two dwords of guest memory: the guest vtable, and the index of its entry here. */
 typedef struct b11_object {
     IUnknown *host; /* NULL: free entry */
@@ -1335,6 +1344,7 @@ typedef struct b11_object {
     uint32_t owner;  /* serial of the object this one is a part of and goes with; 0: a COM object of its own */
     uint32_t next;   /* index + 1 of the next entry in the hash chain, or in the free list */
     uint8_t kind;    /* widest interface this pointer has been handed to the guest as */
+    b11_facts facts; /* of an ID3D11Resource */
 } b11_object;
 
 /* A string a reflection returned, copied to guest memory for as long as the reflection lives. */
@@ -1607,6 +1617,7 @@ static uint32_t b11_vtbl_of(int kind) {
 typedef struct b11_found {
     uint32_t index, serial, owner, blob;
     int kind;
+    b11_facts facts;
 } b11_found;
 
 static int b11_alive(const b11_found *f) { return b11_obj[f->index].host != NULL && b11_obj[f->index].serial == f->serial; }
@@ -1748,6 +1759,7 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
                 f->owner = o->owner;
                 f->blob = o->blob;
                 f->kind = kind;
+                f->facts = o->facts;
             }
         }
     }
@@ -3076,16 +3088,128 @@ void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]) {
     }
 }
 
+/* The game maps its buffers through two wrappers, 0x11474840 and 0x11474960, (ctx, offset, size, type, &ptr,
+ * flags), which call 0x114633d0 (at 0x11474873 and 0x11474993), which calls Map (at 0x114633f6) with &mapped at
+ * its own stack pointer: with E the wrapper's stack pointer on entry, &mapped is E - 0x38. So the return address
+ * into the wrapper is at &mapped + 0x0c, the wrapper's own at + 0x38, and offset, size and type at + 0x40, + 0x44
+ * and + 0x48: a call pushes its return address on the guest's stack in lifted and in translated code alike. They
+ * are read only when all of them lie in &mapped's page, which is mapped, so any other caller's &mapped reads what
+ * is there and no more. */
+#define B11_FRAME 0x4cu
+static uint32_t b11_sites[2];
+void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b) {
+    b11_sites[0] = ret_a;
+    b11_sites[1] = ret_b;
+}
+static uint32_t b11_frame_site(uint32_t mapped) { return (mapped & 0xfffu) + B11_FRAME <= 0x1000u ? b11_rd32(mapped + 0x0cu) : 0u; }
+static int b11_wrapper_site(uint32_t site) { return site != 0u && (site == b11_sites[0] || site == b11_sites[1]); }
+
+/* WRITE_NO_OVERWRITE leaves the rest of the buffer as it is, and after every Unmap the buffer holds what the shadow
+ * does, so the range the game locked is all there is to copy, if the game writes only inside it. Direct3D would
+ * take a write outside it; here it would stay in the shadow until a later Unmap that copies more. _CHECK looks
+ * for one. The range is taken only at the wrappers' sites, for a buffer with a mirror, when the frame's type is
+ * the Map's and the size lies in the buffer and is not 0. No page is listed for such an Unmap, so the record of
+ * written pages stays a superset and a later Unmap without a range still copies every page that may differ. */
+static int b11_range_mode = D3D11_BRIDGE_RANGE_ON;
+static volatile LONG64 b11_range_n[D3D11_BRIDGE_RANGE_STATS];
+void d3d11_bridge_exact_range(int mode) { b11_range_mode = mode; }
+void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]) {
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_RANGE_STATS; ++k) {
+        out[k] = (uint64_t)b11_range_n[k];
+    }
+}
+
+/* A locked range being checked, and the first byte changed outside it, SIZE_MAX for none. */
+typedef struct b11_range {
+    size_t at, len, bad;
+} b11_range;
+
+static void b11_first_change(b11_range *r, const uint8_t *seen, const uint8_t *now, size_t from, size_t to) {
+    if (from < to && memcmp(seen + from, now + from, to - from) != 0) {
+        while (seen[from] == now[from] && from + 1u < to) {
+            ++from;
+        }
+        if (from < r->bad) {
+            r->bad = from;
+        }
+    }
+}
+
+/* Map and Unmap by call site (d3d11_bridge.h). */
+static int b11_counting;
+static SRWLOCK b11_row_lock = SRWLOCK_INIT;
+static d3d11_bridge_map_row_t b11_rows[D3D11_BRIDGE_MAP_ROWS];
+static uint32_t b11_nrows;
+void d3d11_bridge_count_maps(int on) { b11_counting = on; }
+uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max) {
+    uint32_t n;
+    AcquireSRWLockShared(&b11_row_lock);
+    n = b11_nrows < max ? b11_nrows : max;
+    memcpy(out, b11_rows, n * sizeof *out);
+    ReleaseSRWLockShared(&b11_row_lock);
+    return n;
+}
+
+/* Counts a Map of `size` bytes and returns its row. site is b11_frame_site(mapped). */
+static int b11_count_map(uint32_t site, uint32_t mapped, uint32_t type, uint32_t dim, uint32_t usage, size_t size) {
+    d3d11_bridge_map_row_t *r;
+    uint32_t i;
+    AcquireSRWLockExclusive(&b11_row_lock);
+    for (i = 0u; i < b11_nrows; ++i) {
+        r = &b11_rows[i];
+        if (r->site == site && r->type == type && r->dimension == dim && r->usage == usage) {
+            break;
+        }
+    }
+    if (i == b11_nrows) {
+        if (b11_nrows < D3D11_BRIDGE_MAP_ROWS - 1u) {
+            r = &b11_rows[b11_nrows++];
+            r->site = site;
+            r->type = type;
+            r->dimension = dim;
+            r->usage = usage;
+        } else {
+            i = D3D11_BRIDGE_MAP_ROWS - 1u;
+            b11_rows[i].site = 0xffffffffu;
+            b11_nrows = D3D11_BRIDGE_MAP_ROWS;
+        }
+    }
+    r = &b11_rows[i];
+    ++r->maps;
+    r->mapped_bytes += size;
+    if (b11_wrapper_site(site)) {
+        const uint32_t at = b11_rd32(mapped + 0x40u), len = b11_rd32(mapped + 0x44u);
+        r->asked_bytes += len;
+        r->buffer_bytes += size;
+        r->zero_asks += len == 0u;
+        r->over_asks += (uint64_t)at + len > size;
+    }
+    ReleaseSRWLockExclusive(&b11_row_lock);
+    return (int)i;
+}
+
+static void b11_count_row_copy(int row, unsigned kind, size_t bytes, LONG64 qpc) {
+    AcquireSRWLockExclusive(&b11_row_lock);
+    ++b11_rows[row].copies[kind];
+    b11_rows[row].bytes[kind] += bytes;
+    b11_rows[row].qpc[kind] += (uint64_t)qpc;
+    ReleaseSRWLockExclusive(&b11_row_lock);
+}
+
 typedef struct b11_mapping {
     struct b11_mapping *next;
     ID3D11DeviceContext *ctx;
     ID3D11Resource *res;
     UINT sub;
-    uint32_t shadow;
+    uint32_t shadow, raw; /* the address the guest has and, for a temporary shadow, the block it is in */
     void *host;
     size_t size;
     int write;
     UINT type; /* D3D11_MAP */
+    int row;   /* of b11_rows, -1 when the Map was not counted */
+    uint32_t at, len;      /* the range locked, len 0 when none was taken */
+    uint32_t site, caller; /* of a taken range: the return addresses into the wrapper and of the wrapper */
     struct b11_mirror *mirror; /* the shadow is this mirror's: not freed at Unmap */
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
@@ -3093,7 +3217,8 @@ typedef struct b11_mapping {
 typedef struct b11_mirror {
     IUnknown iface;
     volatile LONG ref;
-    uint32_t shadow;
+    uint32_t shadow, raw; /* as b11_mapping's */
+    uint8_t *seen;        /* _CHECK: what the buffer holds, as the last Unmap left it */
     size_t size;
     int filled;
     /* The pages wholly inside the shadow when the host watches them and the mirror is large enough to pay
@@ -3442,11 +3567,12 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
             ReleaseSRWLockExclusive(&b11_guard_lock);
         }
         if (m->shadow != 0u) {
-            b11_host.gfree(m->shadow);
+            b11_host.gfree(m->raw);
             InterlockedDecrement(&b11_mirror_n);
             b11_held(&b11_mirror_bytes, &b11_mirror_peak, -(LONG64)m->size);
         }
         free(m->pages);
+        free(m->seen);
         if (m->check != NULL) {
             ID3D11Buffer_Release(m->check);
         }
@@ -3456,20 +3582,46 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
 }
 static IUnknownVtbl b11_mirror_vtbl = {b11_mirror_qi, b11_mirror_addref, b11_mirror_release};
 
-static int b11_dynamic(ID3D11Resource *res) {
-    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-    ID3D11Resource_GetType(res, &dim);
-    if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
-        D3D11_BUFFER_DESC d;
-        ID3D11Buffer_GetDesc((ID3D11Buffer *)res, &d);
-        return d.Usage == D3D11_USAGE_DYNAMIC;
+static unsigned b11_speed_on = D3D11_BRIDGE_SPEED_ALIGN | D3D11_BRIDGE_SPEED_FACTS | D3D11_BRIDGE_SPEED_FILL;
+void d3d11_bridge_speed(unsigned mask) { b11_speed_on = mask; }
+
+/* Fills a shadow from a host mapping. The mapping of a WRITE map of a staging resource is write-combined, where each
+ * plain load waits for memory and a streaming load takes a whole line; on cached memory, a READ map's, a streaming
+ * load is a load. test_d3d11_bridge.c --bench fill, 2.5 MiB from an RTX 4090's staging buffers: 6.5 GB/s against
+ * memcpy's 0.2 from a WRITE mapping, 9.2 against 8.3 from a READ mapping. The fence keeps a line already in a
+ * streaming buffer from standing for what was written since. */
+static void b11_read_mapped(void *to, const void *from, size_t n) {
+    uint8_t *d = to;
+    const uint8_t *s = from;
+    size_t head = (size_t)(0u - (uintptr_t)s) & 31u;
+    if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FILL) || n < 256u || !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) {
+        memcpy(d, s, n);
+        return;
     }
-    if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
-        D3D11_TEXTURE2D_DESC d;
-        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
-        return d.Usage == D3D11_USAGE_DYNAMIC;
+    memcpy(d, s, head);
+    d += head;
+    s += head;
+    n -= head;
+    _mm_mfence();
+    for (; n >= 128u; n -= 128u, s += 128, d += 128) {
+        const __m256i a = _mm256_stream_load_si256((const __m256i *)s), b = _mm256_stream_load_si256((const __m256i *)(s + 32));
+        const __m256i c = _mm256_stream_load_si256((const __m256i *)(s + 64)), e = _mm256_stream_load_si256((const __m256i *)(s + 96));
+        _mm256_storeu_si256((__m256i *)d, a);
+        _mm256_storeu_si256((__m256i *)(d + 32), b);
+        _mm256_storeu_si256((__m256i *)(d + 64), c);
+        _mm256_storeu_si256((__m256i *)(d + 96), e);
     }
-    return 0;
+    _mm256_zeroupper();
+    memcpy(d, s, n);
+}
+
+/* A guest block for a shadow of `size` bytes at an address aligned to 64 bytes (the guest heap's are 8 mod 16;
+ * a host mapping is aligned to at least 16): returns that address, and *raw is the block to free; 0 when there is
+ * none. */
+static uint32_t b11_shadow_alloc(size_t size, uint32_t *raw) {
+    const uint32_t pad = b11_speed_on & D3D11_BRIDGE_SPEED_ALIGN ? 63u : 0u;
+    *raw = b11_host.galloc((size != 0u ? (uint32_t)size : 1u) + pad, 0);
+    return *raw != 0u && pad != 0u ? (*raw + 63u) & ~63u : *raw;
 }
 
 /* The resource's mirror of `size` bytes, made on first use; NULL when it cannot have one. The returned
@@ -3490,7 +3642,7 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
     m->iface.lpVtbl = &b11_mirror_vtbl;
     m->ref = 1;
     m->size = size;
-    m->shadow = b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+    m->shadow = b11_shadow_alloc(size, &m->raw);
     if (m->shadow != 0u) {
         InterlockedIncrement(&b11_mirror_n);
         b11_held(&b11_mirror_bytes, &b11_mirror_peak, (LONG64)size);
@@ -3532,10 +3684,25 @@ static void b11_watch_reset(b11_mirror *m) {
     }
 }
 
+/* [from, from + n) of a shadow to the host mapping. With a second copy of the mirror (_CHECK), the bytes are first
+ * compared with it outside the range, when the Unmap has one, and then kept in it. */
+static void b11_put(const b11_mirror *m, uint32_t shadow, void *host, size_t from, size_t n, b11_range *range) {
+    const uint8_t *src = B11_GP(shadow);
+    if (m != NULL && m->seen != NULL) {
+        if (range != NULL) {
+            const size_t end = from + n, to = range->at + range->len;
+            b11_first_change(range, m->seen, src, from, end < range->at ? end : range->at);
+            b11_first_change(range, m->seen, src, from > to ? from : to, end);
+        }
+        memcpy(m->seen + from, src + from, n);
+    }
+    memcpy((uint8_t *)host + from, src + from, n);
+}
+
 /* A WRITE_NO_OVERWRITE Unmap of a watched mirror: the shadow's parts of the pages at either end, which the
  * record leaves out, and the pages written since the record's last reset, the reset done first, copied to
  * the host mapping in runs. 0 (nothing copied) when the host cannot say. *watch: the ticks GetWriteWatch took. */
-static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch) {
+static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch, size_t *bytes, b11_range *range) {
     const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), hi = lo + m->size;
     const uintptr_t in_lo = (uintptr_t)m->page0, in_hi = in_lo + m->span;
     ULONG_PTR count = 0u, i, j;
@@ -3560,15 +3727,16 @@ static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch) {
         m->pages = NULL;
         return 0;
     }
-    memcpy(host, (const void *)lo, in_lo - lo);
-    memcpy((uint8_t *)host + (in_hi - lo), (const void *)in_hi, hi - in_hi);
+    b11_put(m, m->shadow, host, 0u, in_lo - lo, range);
+    b11_put(m, m->shadow, host, in_hi - lo, hi - in_hi, range);
     for (i = 0u; i < count; i = j) {
         const uintptr_t from = (uintptr_t)m->pages[i];
         for (j = i + 1u; j < count && (uintptr_t)m->pages[j] == from + (j - i) * B11_PAGE; ++j) {
         }
-        memcpy((uint8_t *)host + (from - lo), (const void *)from, (j - i) * B11_PAGE);
+        b11_put(m, m->shadow, host, from - lo, (j - i) * B11_PAGE, range);
     }
-    b11_count_copy(2u, (in_lo - lo) + (hi - in_hi) + (size_t)count * B11_PAGE);
+    *bytes = (in_lo - lo) + (hi - in_hi) + (size_t)count * B11_PAGE;
+    b11_count_copy(2u, *bytes);
     return 1;
 }
 static b11_mapping *b11_maps;
@@ -3634,19 +3802,88 @@ static int b11_map_size(ID3D11Resource *res, UINT sub, const D3D11_MAPPED_SUBRES
     }
 }
 
+static void b11_read_facts(ID3D11Resource *res, b11_facts *f) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    memset(f, 0, sizeof *f);
+    f->known = 1u;
+    ID3D11Resource_GetType(res, &dim);
+    f->dim = (uint8_t)dim;
+    switch (dim) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER: {
+        D3D11_BUFFER_DESC d;
+        ID3D11Buffer_GetDesc((ID3D11Buffer *)res, &d);
+        f->units = d.ByteWidth;
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D: {
+        D3D11_TEXTURE1D_DESC d;
+        ID3D11Texture1D_GetDesc((ID3D11Texture1D *)res, &d);
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D: {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
+        f->units = d.Height != 0u ? d.Height : 1u;
+        if (b11_block_compressed(d.Format)) {
+            f->units = (f->units + 3u) / 4u;
+        }
+        f->planar = (uint8_t)planar(d.Format);
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D: {
+        D3D11_TEXTURE3D_DESC d;
+        ID3D11Texture3D_GetDesc((ID3D11Texture3D *)res, &d);
+        f->units = d.Depth != 0u ? d.Depth : 1u;
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* The mapped bytes of a subresource: b11_map_size, without asking the resource again for subresource 0. */
+static int b11_size_of(const b11_facts *f, ID3D11Resource *res, UINT sub, const D3D11_MAPPED_SUBRESOURCE *m, size_t *size) {
+    if (sub != 0u) {
+        return b11_map_size(res, sub, m, size);
+    }
+    switch (f->dim) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER:
+        *size = f->units;
+        return 1;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
+        *size = m->RowPitch;
+        return m->RowPitch != 0u;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+        *size = (size_t)m->RowPitch * f->units;
+        return m->RowPitch != 0u && !f->planar;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
+        *size = (size_t)m->DepthPitch * f->units;
+        return m->DepthPitch != 0u;
+    default:
+        return 0;
+    }
+}
+
 B11_FN(ID3D11DeviceContext, Map) {
     g32_D3D11_MAPPED_SUBRESOURCE *g = B11_P(5);
     D3D11_MAPPED_SUBRESOURCE m;
-    ID3D11Resource *res;
+    ID3D11Resource *res = NULL;
     b11_mapping *map;
     b11_mirror *mir;
     size_t size = 0u;
-    uint32_t shadow = 0u;
-    int bad = 0;
+    uint32_t shadow = 0u, raw = 0u;
+    b11_found found;
+    b11_facts facts;
+    size_t filled = 0u;
+    LONG64 c0;
     HRESULT hr;
     B11_SELF(ID3D11DeviceContext)
-    res = b11_arg(a[1], K_ID3D11Resource, &bad);
-    if (bad) {
+    memset(&found, 0, sizeof found);
+    if (a[1] != 0u && (res = b11_lookup(a[1], K_ID3D11Resource, &found)) == NULL) {
         return (uint32_t)E_INVALIDARG;
     }
     memset(&m, 0, sizeof m);
@@ -3656,11 +3893,19 @@ B11_FN(ID3D11DeviceContext, Map) {
     }
     map = malloc(sizeof *map);
     mir = NULL;
-    if (map != NULL && b11_map_size(res, a[2], &m, &size) && size <= 0x7fffffffu) {
-        if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && b11_dynamic(res)) {
-            mir = b11_mirror_of(res, size);
+    if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FACTS)) {
+        memset(&found.facts, 0, sizeof found.facts); /* asked anew */
+    }
+    facts = found.facts;
+    if (!facts.known) {
+        b11_read_facts(res, &facts);
+    }
+    if (map != NULL && b11_size_of(&facts, res, a[2], &m, &size) && size <= 0x7fffffffu) {
+        if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && facts.usage == D3D11_USAGE_DYNAMIC &&
+            (facts.dim == D3D11_RESOURCE_DIMENSION_BUFFER || facts.dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D)) {
+            mir = facts.mirror != NULL && facts.mirror->size == size ? facts.mirror : b11_mirror_of(res, size);
         }
-        shadow = mir != NULL ? mir->shadow : b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+        shadow = mir != NULL ? mir->shadow : b11_shadow_alloc(size, &raw);
     }
     if (shadow == 0u) {
         free(map);
@@ -3669,24 +3914,58 @@ B11_FN(ID3D11DeviceContext, Map) {
                     m.RowPitch, m.DepthPitch);
         return (uint32_t)E_OUTOFMEMORY;
     }
+    if (!found.facts.known || (mir != NULL && found.facts.mirror != mir)) {
+        facts.mirror = mir != NULL ? mir : facts.mirror;
+        EnterCriticalSection(&b11_lock);
+        if (b11_alive(&found)) {
+            b11_obj[found.index].facts = facts;
+        }
+        LeaveCriticalSection(&b11_lock);
+    }
     if (mir == NULL) {
         b11_held(&b11_map_bytes, &b11_map_peak, (LONG64)size);
     }
+    map->row = b11_counting ? b11_count_map(b11_frame_site(a[5]), a[5], a[3], facts.dim, facts.usage, size) : -1;
+    c0 = map->row >= 0 ? b11_qpc() : 0;
     if (mir != NULL) {
         if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
-            memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
+            b11_read_mapped(B11_GP(shadow), m.pData, size); /* the initial data, once */
             b11_count_copy(0u, size);
+            filled = size;
             b11_watch_reset(mir);
         }
         mir->filled = 1;
     } else if (a[3] != D3D11_MAP_WRITE_DISCARD) {
-        memcpy(B11_GP(shadow), m.pData, size);
+        b11_read_mapped(B11_GP(shadow), m.pData, size);
         b11_count_copy(0u, size);
+        filled = size;
+    }
+    if (mir != NULL && mir->seen == NULL && b11_range_mode == D3D11_BRIDGE_RANGE_CHECK) {
+        if ((mir->seen = malloc(size != 0u ? size : 1u)) != NULL) {
+            memcpy(mir->seen, B11_GP(shadow), size);
+        } else {
+            b11_host.stop("D3D11 range check: no host memory for a second copy of a dynamic buffer of %zu bytes", size);
+        }
+    }
+    map->at = map->len = map->site = map->caller = 0u;
+    if (b11_range_mode != D3D11_BRIDGE_RANGE_OFF && a[3] == D3D11_MAP_WRITE_NO_OVERWRITE && mir != NULL &&
+        facts.dim == D3D11_RESOURCE_DIMENSION_BUFFER && b11_wrapper_site(b11_frame_site(a[5])) && b11_rd32(a[5] + 0x48u) == a[3]) {
+        const uint32_t at = b11_rd32(a[5] + 0x40u), len = b11_rd32(a[5] + 0x44u);
+        if (len != 0u && at <= size && len <= size - at) {
+            map->at = at;
+            map->len = len;
+            map->site = b11_frame_site(a[5]);
+            map->caller = b11_rd32(a[5] + 0x38u);
+        }
+    }
+    if (map->row >= 0 && filled != 0u) {
+        b11_count_row_copy(map->row, 0u, filled, b11_qpc() - c0);
     }
     map->ctx = self;
     map->res = res;
     map->sub = a[2];
     map->shadow = shadow;
+    map->raw = raw;
     map->host = m.pData;
     map->size = size;
     map->write = a[3] != D3D11_MAP_READ;
@@ -3776,6 +4055,9 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     b11_mirror *checked = NULL;
     UINT type = 0u;
     LONG64 t0, t1, watch = 0;
+    b11_range range = {0u, 0u, SIZE_MAX};
+    uint32_t site = 0u, caller = 0u;
+    size_t of = 0u;
     int bad = 0;
     B11_SELF(ID3D11DeviceContext)
     res = b11_arg(a[1], K_ID3D11Resource, &bad);
@@ -3793,12 +4075,37 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     LeaveCriticalSection(&b11_lock);
     t0 = b11_qpc();
     if (map != NULL) {
-        if (map->write && (map->written == NULL || map->written->pages == NULL || !b11_copy_written(map->written, map->host, &watch))) {
-            memcpy(map->host, B11_GP(map->shadow), map->size);
-            b11_count_copy(1u, map->size);
+        if (map->write) {
+            const LONG64 c0 = map->row >= 0 ? b11_qpc() : 0;
+            unsigned kind = 2u;
+            size_t bytes = 0u;
+            b11_range *check = NULL;
+            if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_CHECK && map->mirror->seen != NULL) {
+                range.at = map->at;
+                range.len = map->len;
+                site = map->site;
+                caller = map->caller;
+                of = map->size;
+                check = &range;
+            }
+            if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_ON) {
+                b11_put(map->mirror, map->shadow, map->host, map->at, map->len, NULL);
+                kind = 3u;
+                bytes = map->len;
+                b11_count_copy(kind, bytes);
+            } else if (map->written == NULL || map->written->pages == NULL ||
+                       !b11_copy_written(map->written, map->host, &watch, &bytes, check)) {
+                b11_put(map->mirror, map->shadow, map->host, 0u, map->size, check);
+                kind = 1u;
+                bytes = map->size;
+                b11_count_copy(kind, bytes);
+            }
+            if (map->row >= 0) {
+                b11_count_row_copy(map->row, kind, bytes, b11_qpc() - c0);
+            }
         }
         if (map->mirror == NULL) {
-            b11_host.gfree(map->shadow);
+            b11_host.gfree(map->raw);
             b11_held(&b11_map_bytes, &b11_map_peak, -(LONG64)map->size);
         } else if (b11_check && map->write) {
             checked = map->mirror;
@@ -3811,6 +4118,15 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
     InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
     InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    if (of != 0u) {
+        InterlockedIncrement64(&b11_range_n[0]);
+        if (range.bad != SIZE_MAX) {
+            InterlockedIncrement64(&b11_range_n[1]);
+            b11_host.stop("D3D11 range check: the game wrote outside the range it locked, first at offset %zu of a dynamic buffer of "
+                          "%zu bytes; locked: %zu bytes at offset %zu (Map wrapper returning to %08x, called from %08x)",
+                          range.bad, of, range.len, range.at, site, caller);
+        }
+    }
     if (checked != NULL) {
         b11_check_unmap(self, res, checked, type);
     }
