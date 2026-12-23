@@ -2568,6 +2568,29 @@ Windows for the one object of an `INFINITE` wait that is not alertable, alertabl
 the stop wakes such a thread with an APC (`live_sync.c`, `stop_waits`). A user APC that something else queues to it
 runs during that wait, which it would not on Windows.
 
+### A contended critical section is spun on first (`--cs-spin`, `--sem-spin-main`)
+
+The shim's `EnterCriticalSection` put a thread to sleep the moment another held the section; Windows spins first, for
+the count in the section's `SpinCount` field. The job pool is where that shows: its threads (loop `0x1137f700`, 23 of
+them in the profiled battle) each enter the queue's section at `pool+0x24` (`0x1137f74c`) at every wake and every job.
+The pool's constructor makes it with `InitializeCriticalSection` (`0x113565f6`), so its count is Windows' default, 2000.
+The suspicion is that the sleeps and wakes are part of the main thread's longer wait at the joins of the game's
+parallel loops. Now `--cs-spin 1` (the default) spins for the section's own count, `0` never (the behaviour before), `N > 1`
+at most N, and N where the count is 0. A spinner is not registered in `LockCount`; it takes a free section, or a
+wake-up nobody has taken yet, as a running thread may on Windows. Windows' dynamic adjustment of the count is not
+copied. The run's report has the entries that found a section taken, how many got it after a spin and how many slept,
+the five most contended sections, and the main thread's sleeps in semaphore waits and in critical sections.
+`--sem-spin-main N` is `--sem-spin` for the main thread alone (0, the default: off).
+
+`check_sync.py` runs the critical section and condition variable scenarios with `--cs-spin` 1, 0 and 200000 against
+Windows, a new one with 16 threads on three sections, and checks of the shims alone (spinner unregistered, the cap, the
+stop, a wake-up taken by a spinner, the main thread's look and sleep counts): 1,562 values the same, 21 of 21 deliberate
+errors caught. In replays behind other windows the ticks did not differ from the original's (`--cs-spin` 1 and 0 twice
+each, `--sem-spin-main 20000` once; `compare` calls the comparison void because the recorded run's preferences and
+command line differ). With the spin 2.9% to 3.2% of the contended entries slept, without it 40%; the main thread slept
+30 to 78 ms in critical sections against 175 to 210 ms, and 1.3 to 3.2 s in semaphore waits in all of them. Those runs
+made different numbers of frames, so the totals are not a comparison of speed. **Its effect on frames in front is owed.**
+
 ### One function as native C (`--x64-native`, on by default)
 
 The texel loop of `0x1156d710` runs in `port/native/tile_feedback.h` in place of its translated code. `x64_rt.h` puts an
