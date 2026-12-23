@@ -1980,6 +1980,33 @@ static void test_lookup_cache(int fast) {
     no_stop();
 }
 
+/* Unmap is timed while calls are counted, or with the fast calls off; else no clock is read. */
+static void test_unmap_times(void) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *m = gmem(12u), dyn, k, i;
+    uint64_t t0[D3D11_BRIDGE_UNMAP_TIMES], t[D3D11_BRIDGE_UNMAP_TIMES];
+    *bd = (D3D11_BUFFER_DESC){1u << 20, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    dyn = *g_out;
+    for (k = 0u; k < 3u; ++k) { /* 0: fast; 1: fast and counting; 2: not fast */
+        d3d11_bridge_fast_calls(k != 2u);
+        d3d11_bridge_count_maps(k == 1u);
+        d3d11_bridge_unmap_times(t0);
+        for (i = 0u; i < 8u; ++i) {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, dyn, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+            memset(GP(m[0]), (int)i, 1u << 20);
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, dyn, 0u);
+        }
+        d3d11_bridge_unmap_times(t);
+        CHECK(k == 0u ? t[0] == t0[0] && t[1] == t0[1] && t[2] == t0[2] : t[1] > t0[1]);
+    }
+    d3d11_bridge_fast_calls(1);
+    d3d11_bridge_count_maps(0);
+    CHECK(RELEASE(dyn) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    no_stop();
+}
+
 static void test_exact_range(void) {
     uint64_t k0[D3D11_BRIDGE_CHECK_STATS], k1[D3D11_BRIDGE_CHECK_STATS];
     d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
@@ -3585,6 +3612,7 @@ int main(int argc, char **argv) {
     test_map_records(1);
     test_lookup_cache(0);
     test_lookup_cache(1);
+    test_unmap_times();
     test_stops();
     test_teardown();
     test_trace();

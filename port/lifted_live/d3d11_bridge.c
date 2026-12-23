@@ -4220,7 +4220,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     b11_range range = {0u, 0u, SIZE_MAX};
     uint32_t site = 0u, caller = 0u;
     size_t of = 0u;
-    int bad = 0;
+    int bad = 0, timed;
     B11_SELF(ID3D11DeviceContext)
     res = b11_arg(a[1], K_ID3D11Resource, &bad);
     if (bad) {
@@ -4235,7 +4235,8 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
     }
     LeaveCriticalSection(&b11_lock);
-    t0 = b11_qpc();
+    timed = !b11_fast || b11_counting; /* d3d11_bridge_unmap_times */
+    t0 = timed ? b11_qpc() : 0;
     if (map != NULL) {
         if (map->write) {
             const LONG64 c0 = map->row >= 0 ? b11_qpc() : 0;
@@ -4295,11 +4296,13 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
         b11_map_done(map);
     }
-    t1 = b11_qpc();
+    t1 = timed ? b11_qpc() : 0;
     ID3D11DeviceContext_Unmap(self, res, a[2]);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    if (timed) {
+        InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
+        InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
+        InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    }
     if (of != 0u) {
         InterlockedIncrement64(&b11_range_n[0]);
         if (range.bad != SIZE_MAX) {

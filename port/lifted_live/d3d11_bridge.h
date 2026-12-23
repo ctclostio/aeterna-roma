@@ -174,7 +174,8 @@ void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 /* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
  * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies (for a guarded mirror, also
  * closing its idle regions: d3d11_bridge_guard_stats [3]), [1] the copies back to the host mapping, [2] the host's
- * Unmap. live.exe's report gives them for the --import-times window. */
+ * Unmap. live.exe's report gives them for the --import-times window. With d3d11_bridge_fast_calls, the default, only
+ * the Unmaps made while d3d11_bridge_count_maps is on, as that window has it, are timed. */
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
 
@@ -234,7 +235,8 @@ void d3d11_bridge_speed(unsigned mask);
  * --d3d11-fast-calls 0 turns it off): a Map record is reused instead of allocated and freed (d3d11_bridge.c, above
  * b11_map_record), and the host pointer behind a guest object is kept per thread instead of looked up in the table under
  * the bridge's lock each time (above b11_cached); live.exe also
- * calls d3d11_bridge_before_import only when d3d11_bridge_import_guarded says there is something to do. The results are the same either way. */
+ * calls d3d11_bridge_before_import only when d3d11_bridge_import_guarded says there is something to do; and Unmap
+ * reads no clock unless calls are being counted (d3d11_bridge_unmap_times). The results are the same either way. */
 void d3d11_bridge_fast_calls(int on);
 
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
