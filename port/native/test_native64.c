@@ -692,6 +692,22 @@ static uint32_t t_texel(uint32_t b3, uint32_t x, uint32_t y, int swap) {
     return swap ? (hi | mid << 8 | lo << 16 | b3 << 24) : (lo | mid << 8 | hi << 16 | b3 << 24);
 }
 
+/* Runs of equal texels, which the core applies in one step: in every second case a texel repeats the one before it
+ * in its row 7 times in 8. From a sequence of its own, so that every other draw stays. */
+static void t_runs(uint32_t tex, uint32_t width, uint32_t rows, uint32_t pitchd) {
+    static uint32_t n;
+    uint32_t q = ++n * 2654435761u, i, c;
+    for (i = 0u; (n & 1u) != 0u && i < rows; ++i) {
+        for (c = 1u; c < width; ++c) {
+            const uint32_t a = tex + 4u * (i * pitchd + c);
+            q = q * 1664525u + 1013904223u;
+            if ((q >> 29) != 0u) {
+                G32(a) = G32(a - 4u);
+            }
+        }
+    }
+}
+
 static void make_tiles(start_state *s, int bench) {
     static const uint32_t entries[4] = {NATIVE_TILES_MAPPED_A, NATIVE_TILES_PUSHED_A, NATIVE_TILES_MAPPED_B, NATIVE_TILES_PUSHED_B};
     uint32_t at = bench ? 0u : rnd() % 4u, swap = at >= 2u, kind = bench ? 99u : rnd() % 24u, S, obj, grids, count, reach;
@@ -760,6 +776,7 @@ static void make_tiles(start_state *s, int bench) {
             G32(a) = t_texel(b3, x & 0xfffu, y & 0xfffu, (int)swap);
         }
     }
+    if (!bench) t_runs(tex, width, rows, pitchd);
     cap = bench ? 4096u : rnd() % 5u == 0u ? 0u : rnd() % 8u;
     size = bench ? 0u : cap != 0u ? rnd() % (cap + 1u) : 0u;
     if (!bench && rnd() % 16u == 0u) size = cap + rnd() % 3u;
@@ -3309,6 +3326,14 @@ int main(int argc, char **argv) {
     set_pages(PAIRS_T_LO, PAIRS_T_HI - PAIRS_T_LO);
     g_snap_data = malloc(DATA_SIZE);
     g_snap_stack = malloc(STACK_SIZE);
+    if (argc > 2 && strcmp(argv[2], "tiles") == 0) { /* 0x1156d710's cases alone */
+        int fb;
+        iterations = argc > 3 ? atoi(argv[3]) : iterations;
+        bad = differential("0x1156d710", make_tiles, iterations, &fb, 5);
+        printf("0x1156d710: %d cases, %d mismatches, %d handed to the lifted body, %d wrote memory\n", iterations, bad, fb,
+               g_changed);
+        return bad != 0;
+    }
     if (argc > 2 && strcmp(argv[2], "bench") == 0) {
         int f1, f2, f3, f4;
         double l1 = bench_one(make_dxt, 0, 400, &f1), n1 = bench_one(make_dxt, 1, 400, &f2);
