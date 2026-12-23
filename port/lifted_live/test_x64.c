@@ -31,6 +31,14 @@
  * stop (the same arguments): with the page of the poll word taken away, as guest_interrupt of live_main.c does to stop the
  * guest's threads, every function must leave at its entry with the state it was entered with.
  *
+ *     test_x64.exe <image.bin> <game_x64.bin> <stack_bytes.tsv> native|nativebench 0 1 <rounds> <seed> 0 1 [cases.bin]
+ *
+ * native: the native functions of --x64-native (x64_rt.h) against the same translated code without them, from the
+ * resume points they are entered at: <rounds> made-up states of 0x1156d710, and the calls cases.bin recorded there,
+ * their array given room so that the loop runs to its end.
+ * Compared as calls does, the dead stack below the final ESP aside. nativebench: the recorded calls, or without them a
+ * made-up 960 x 540 frame, timed both ways on the core the process is on.
+ *
  * address: only that instruction or function (hexadecimal; 0: all). exact: 1 on a performance core, whose undefined flags
  * the lifted code has (docs/lifted_tier.md); 0 elsewhere, where step does not compare them.
  *
@@ -1135,6 +1143,10 @@ static int call_run(lift_ctx *c, int x64, uint32_t ceil) {
                 continue;
             }
         }
+        if (x64 && lifted_next && x64_native_run(c)) {
+            lifted_next = 0;
+            continue;
+        }
         if (lifted_next) {
             const uint8_t *raw = g_pristine + (eip - LM_IMAGE_BASE);
             raw += raw[0] == 0x9bu;
@@ -1206,9 +1218,128 @@ static bench_row *row_of(uint32_t entry) {
 }
 
 /* What a run finds in memory besides the pages' own values. */
+/* ---- native and nativebench: made-up states of 0x1156d710 ----
+ * The frame at S in the test's stack, the object, grids, counts, array and texels in pages of their own, and the object
+ * at 0x120f5ccc whose method +0x9c is the sentinel: the run ends at the first call after the last row. */
+#define SY_OBJ 0x40000000u
+#define SY_GRIDS 0x40001000u
+#define SY_DEVICE 0x40002000u
+#define SY_DATA 0x40004000u
+#define SY_CELLS 0x40010000u /* 0x2000 a grid */
+#define SY_TEX 0x40100000u
+#define SY_S (STACK_LO + 3u * LM_PAGE)
+static int g_ab;             /* native, nativebench: run_both is translated without and with the native functions */
+static int g_synth;          /* the state run_both is given is a made-up one of these */
+static uint32_t g_synth_seed, g_synth_width, g_synth_rows;
+static uint32_t g_sy;
+
+static uint32_t sy(uint32_t n) {
+    g_sy += 0x9e3779b9u;
+    return mix(g_sy) % n;
+}
+
+static void put32(uint32_t a, uint32_t v) {
+    memcpy(GP(a), &v, 4u);
+}
+
+/* The object at 0x120f5ccc, whose method +0x9c is the sentinel: a run ends at the call after the last row. */
+static void end_at_vcall(void) {
+    put32(NATIVE_TILES_DEVICE, SY_DEVICE);
+    put32(SY_DEVICE, SY_DEVICE + 0x10u);
+    put32(SY_DEVICE + 0x10u + 0x9cu, RET_SENTINEL);
+}
+
+/* The state of g_synth_seed: its memory, and in *s its registers. */
+static void synth(state *s) {
+    const uint32_t swap = (g_sy = g_synth_seed, sy(2u)), S = SY_S - 4u * sy(8u);
+    const uint32_t width = g_synth_width != 0u ? g_synth_width : 1u + sy(64u), rows = g_synth_rows != 0u ? g_synth_rows : 1u + sy(8u);
+    const uint32_t pitch = width + sy(3u), grids = 1u + sy(6u), big = g_synth_width != 0u;
+    /* runs: a texel repeats the one before it in its row, big frames as the recorded one (a run of 40 texels) */
+    const uint32_t repeat = big ? 975u : sy(2u) != 0u ? 875u : 300u;
+    uint32_t gw[6], gh[6], i, c, t = 0u, size = sy(4u), cap = size + (big ? 4096u : sy(4u) == 0u ? sy(3u) : 256u), data = SY_DATA;
+    for (i = 0u; i < grids; ++i) {
+        const uint32_t cells = SY_CELLS + 0x2000u * i + (sy(4u) == 0u ? 1u : 0u);
+        gw[i] = big ? 64u : sy(8u) == 0u ? 0u : 1u + sy(10u);
+        gh[i] = big ? 64u : sy(8u) == 0u ? 0u : 1u + sy(10u);
+        for (c = 0u; c < gw[i] * gh[i]; ++c) {
+            static const uint16_t k[] = {0u, 0u, 0u, 0u, 1u, 2u, 0xfffdu, 0xfffeu, 0xffffu};
+            const uint16_t v = sy(5u) == 0u ? (uint16_t)sy(0x10000u) : k[sy(sizeof k / sizeof k[0])];
+            memcpy(GP(cells + 2u * c), &v, 2u);
+        }
+        put32(SY_GRIDS + 16u * i, cells);
+        put32(SY_GRIDS + 16u * i + 4u, gw[i]);
+        put32(SY_GRIDS + 16u * i + 8u, gh[i]);
+    }
+    if (!big && gw[0] * gh[0] != 0u && sy(8u) == 0u) {
+        data = SY_CELLS + 2u * sy(gw[0] * gh[0]) - 4u * size; /* a slot over a count */
+        cap = size + 1u + sy(4u);
+    }
+    for (i = 0u; i < rows; ++i) {
+        for (c = 0u; c < width; ++c) {
+            if (c == 0u ? (i == 0u || sy(2u) == 0u) : sy(1000u) >= repeat) {
+                const uint32_t b3 = sy(10u) < 3u ? 0u : sy(20u) == 0u ? 1u + sy(255u) : 1u + sy(grids);
+                const uint32_t g = b3 != 0u && b3 <= grids ? b3 - 1u : 0u;
+                const uint32_t x = sy(10u) == 0u ? gw[g] + sy(3u) : sy(gw[g] + 1u), y = sy(10u) == 0u ? gh[g] + sy(3u) : sy(gh[g] + 1u);
+                const uint32_t lo = x & 0xffu, mid = y & 0xffu, hi = ((x >> 8) & 0xfu) | ((y >> 8) & 0xfu) << 4;
+                t = swap ? (hi | mid << 8 | lo << 16 | b3 << 24) : (lo | mid << 8 | hi << 16 | b3 << 24);
+            }
+            put32(SY_TEX + 4u * (i * pitch + c), t);
+        }
+    }
+    put32(SY_OBJ, SY_GRIDS);
+    put32(SY_OBJ + 4u, grids);
+    put32(SY_OBJ + 8u, cap);
+    put32(SY_OBJ + 0xcu, size);
+    put32(SY_OBJ + 0x10u, data);
+    end_at_vcall();
+    for (i = 0u; i < 0x2cu; i += 4u) {
+        put32(S + i, mix(g_synth_seed + i));
+    }
+    put32(S + (swap ? 0x18u : 0x10u), width);
+    put32(S + 0x1cu, pitch);
+    put32(S + 0x20u, RET_SENTINEL);
+    put32(S + 0x28u, rows);
+    for (i = 0u; i < 8u; ++i) {
+        s->r[i] = mix(g_synth_seed ^ (i + 1u));
+    }
+    s->r[LM_EAX] = SY_TEX;
+    s->r[LM_ESP] = S;
+    s->r[LM_ESI] = SY_OBJ;
+    s->eip = swap ? NATIVE_TILES_MAPPED_B : NATIVE_TILES_MAPPED_A;
+    s->mxcsr = 0x1f80u;
+    s->x87[0] = 0x7fu;
+    s->x87[1] = 0x02u;
+}
+
+/* The stack below the final ESP is dead: the translated loop's pushes are there, and the native code makes none. */
+static void dead_stack(uint32_t esp) {
+    const uint32_t lo = esp - 0x200u;
+    uint32_t i;
+    for (i = 0u; i < BASE_PAGES + g_n_extra; ++i) {
+        const uint32_t page = (i < BASE_PAGES ? g_base[i] : g_extra[i - BASE_PAGES]) << 12;
+        const uint32_t from = page > lo ? page : lo, to = page + LM_PAGE < esp ? page + LM_PAGE : esp;
+        uint32_t w;
+        if (from >= to) {
+            continue;
+        }
+        for (w = 0u; w < 2u; ++w) {
+            if (!g_written[w][i]) {
+                memcpy(g_after[w] + (size_t)i * LM_PAGE, page_before(i), LM_PAGE);
+                g_written[w][i] = 1u;
+            }
+        }
+        memcpy(g_after[1] + (size_t)i * LM_PAGE + (from - page), g_after[0] + (size_t)i * LM_PAGE + (from - page), to - from);
+    }
+}
+
 static void put_memory(const state *s) {
     const uint8_t *p = (const uint8_t *)(g_case + 1);
     uint32_t i, frame = 0u;
+    if (g_synth) {
+        static state made;
+        synth(&made);
+        return;
+    }
     if (g_case == NULL) {
         *(uint32_t *)GP(s->r[LM_ESP]) = RET_SENTINEL;
         return;
@@ -1223,6 +1354,11 @@ static void put_memory(const state *s) {
             frame = r->addr + r->len - s->r[LM_ESP];
         }
         p += (r->len + 3u) & ~3u;
+    }
+    if (g_ab) { /* the recorded frame's loop to its end: its array is empty and would grow at the first push */
+        put32(s->r[LM_ESI] + 8u, 0x100000u);
+        put32(s->r[LM_ESI] + 0x10u, SY_DATA);
+        end_at_vcall();
     }
     g_case_slot = case_slot(s->r[LM_ESP], frame);
     g_case_ret = g_case_slot != 0u ? *(const uint32_t *)GP(g_case_slot) : 0u;
@@ -1325,7 +1461,8 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     g_now_seed = seed;
     g_since = g_case == NULL ? (LONG64)GetTickCount64() : 0;
     probes_from(0);
-    end = whole_run(g_c, 0);
+    x64_natives(0);
+    end = whole_run(g_c, g_ab);
     g_since = 0;
     steps = g_c->steps;
     finish(&a, g_c->in_trial == 0u);
@@ -1343,12 +1480,16 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
     g_env_ran = 0;
     g_since = (LONG64)GetTickCount64();
     probes_from(1);
+    x64_natives(g_ab);
     end2 = whole_run(g_c, 1);
     g_since = 0;
     finish(&b, g_c->in_trial == 0u);
     memory_after(1);
     cov_done(0);
     g_nan += same_nans(&a, &b);
+    if (g_ab) {
+        dead_stack(a.r[LM_ESP]);
+    }
     if (end != end2) {
         sprintf(detail, "%d %d at %08x %08x", end, end2, a.eip, b.eip);
         what = "how the run ended";
@@ -1365,7 +1506,7 @@ static void run_both(const state *s, uint32_t at, uint32_t seed) {
         memory_done();
         return;
     }
-    if (what != NULL && !g_tracing && !g_env_ran) {
+    if (what != NULL && !g_tracing && !g_env_ran && !g_ab) {
         /* the lifted run again, an instruction at a time, with the calls made that its hot code runs in place */
         memset(g_written[1] + BASE_PAGES + g_n_extra, 0, PAGE_CAP - g_n_extra); /* pages only this run may touch */
         put_memory(s);
@@ -1625,6 +1766,138 @@ static void new_epoch(uint32_t epoch) {
     }
 }
 
+/* ---- native and nativebench ---- */
+/* x64_flags_of against the processor: add / sub, then pushfq. */
+LIFT_THUNK(t_add_fl) = {0x8b, 0xc1, 0x03, 0xc2, 0x9c, 0x58, 0xc3}; /* mov eax, ecx; add eax, edx; pushfq; pop rax; ret */
+LIFT_THUNK(t_sub_fl) = {0x8b, 0xc1, 0x2b, 0xc2, 0x9c, 0x58, 0xc3}; /* mov eax, ecx; sub eax, edx; pushfq; pop rax; ret */
+
+static uint32_t flags_differences(uint32_t n) {
+    static const uint32_t edge[] = {0u, 1u, 2u, 0xfu, 0x10u, 0x7fffffffu, 0x80000000u, 0x80000001u, 0xfffffffeu, 0xffffffffu};
+    uint32_t i, bad = 0u;
+    g_sy = 1u;
+    for (i = 0u; i < n; ++i) {
+        const uint32_t add = i & 1u, a = sy(2u) != 0u ? edge[sy(10u)] : mix(sy(1u << 30) + 1u), b = sy(2u) != 0u ? edge[sy(10u)] : mix(i);
+        const uint32_t f = ((uint32_t(*)(uint32_t, uint32_t))(uintptr_t)(add ? t_add_fl : t_sub_fl))(a, b);
+        lift_ctx c;
+        x64_flags_of(&c, add, a, b);
+        bad += c.cf != (f & 1u) || c.pf != (f >> 2 & 1u) || c.af != (f >> 4 & 1u) || c.zf != (f >> 6 & 1u) || c.sf != (f >> 7 & 1u)
+               || c.of != (f >> 11 & 1u);
+    }
+    return bad;
+}
+
+/* One run of s, translated without (on 0) or with the native functions: the time of the run alone, in microseconds. */
+static double timed_run(state *s, int on) {
+    static state out;
+    LARGE_INTEGER t0, t1, hz;
+    int end;
+    put_memory(s);
+    start(s);
+    x64_natives(on);
+    g_c->budget = g_c->limit = ~0ull;
+    QueryPerformanceCounter(&t0);
+    end = whole_run(g_c, 1);
+    QueryPerformanceCounter(&t1);
+    finish(&out, g_c->in_trial == 0u);
+    if (end != 0) {
+        printf("BENCH run ended %d at %08x\n", end, out.eip);
+    }
+    memory_after(1);
+    memory_done();
+    QueryPerformanceFrequency(&hz);
+    return (double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)hz.QuadPart;
+}
+
+static void time_both(state *s, const char *name) {
+    double best[2] = {1e30, 1e30};
+    const ULONGLONG until = GetTickCount64() + 4000u;
+    uint32_t reps = 0u, on;
+    while (GetTickCount64() < until || reps < 5u) {
+        for (on = 0u; on < 2u; ++on) {
+            const double us = timed_run(s, (int)on);
+            best[on] = us < best[on] ? us : best[on];
+        }
+        ++reps;
+    }
+    printf("BENCH %s: translated %.0f us, native %.0f us (%.1fx), best of %u each\n", name, best[0], best[1], best[0] / best[1], reps);
+}
+
+static void native_state(state *s, int bench) {
+    memset(s, 0, sizeof *s);
+    g_synth = 1;
+    g_synth_width = bench ? 960u : 0u;
+    g_synth_rows = bench ? 540u : 0u;
+    g_page_cap = PAGE_CAP;
+    synth(s);
+    memory_after(1); /* the state's registers are wanted, its memory is made again at each run */
+    memory_done();
+}
+
+static int test_native(int bench, uint32_t rounds, uint32_t seed, const char *cases) {
+    static state s;
+    uint32_t i, ran = 0u, recorded = 0u, flags = 0u;
+    g_ab = 1;
+    g_budget = ~0ull;
+    if (!bench) {
+        flags = flags_differences(1000000u);
+        printf("x64_flags_of: %u differences in 1000000\n", flags);
+    }
+    for (i = 0u; i < (bench ? cases == NULL : rounds); ++i) {
+        g_synth_seed = mix(seed * 1000003u + i);
+        new_epoch(mix(g_synth_seed) | 1u);
+        native_state(&s, bench);
+        if (bench) {
+            time_both(&s, "made-up 960 x 540 texels");
+        } else {
+            run_both(&s, s.eip, g_synth_seed);
+            ++ran;
+        }
+        g_synth = 0;
+    }
+    if (cases != NULL) {
+        const HANDLE f = CreateFileA(cases, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0u, NULL);
+        const HANDLE m = f != INVALID_HANDLE_VALUE ? CreateFileMappingA(f, NULL, PAGE_READONLY, 0u, 0u, NULL) : NULL;
+        const uint8_t *view = m != NULL ? MapViewOfFile(m, FILE_MAP_READ, 0u, 0u, 0u) : NULL;
+        LARGE_INTEGER size;
+        uint64_t at;
+        if (view == NULL || !GetFileSizeEx(f, &size) || ((const native_cases_file *)view)->magic != NATIVE_CASES_MAGIC) {
+            die("cannot read the recorded calls");
+        }
+        g_page_cap = PAGE_CAP;
+        for (at = sizeof(native_cases_file); at + sizeof(native_case_head) <= (uint64_t)size.QuadPart;) {
+            const native_case_head *h = (const native_case_head *)(view + at);
+            if (h->magic != NATIVE_CASE_MAGIC || h->size < sizeof *h || at + h->size > (uint64_t)size.QuadPart) {
+                break;
+            }
+            at += h->size;
+            /* the recorded calls at a resume point the native code takes over at */
+            if ((h->entry != NATIVE_TILES_MAPPED_A && h->entry != NATIVE_TILES_MAPPED_B) || !case_fits(h, view + at)) {
+                continue;
+            }
+            ++recorded;
+            if (bench) {
+                static state r;
+                memset(&r, 0, sizeof r);
+                memcpy(r.r, h->r, sizeof r.r);
+                r.eip = h->entry;
+                memcpy(r.flags, h->flags, 7u);
+                memcpy(r.xmm, h->xmm, sizeof r.xmm);
+                r.mxcsr = h->mxcsr;
+                r.fx = h->fx;
+                g_case = h;
+                time_both(&r, "a recorded call");
+                g_case = NULL;
+            } else {
+                test_case(h);
+            }
+        }
+    }
+    printf("%s: %u made-up states, %u recorded calls, same %llu faulted %llu wild %llu left-out %llu host %llu differences %llu; "
+           "native code ran %lld times, declined %lld\n", bench ? "nativebench" : "native", ran, recorded, g_same, g_faults, g_wild,
+           g_budget_out, g_host, g_diffs, g_x64_native_ran[0], g_x64_native_declined[0]);
+    return flags != 0u || g_diffs != 0ull || (!bench && g_x64_native_ran[0] == 0);
+}
+
 int main(int argc, char **argv) {
     static const uint8_t step[] = {0x9c, 0x81, 0x0c, 0x24, 0x00, 0x01, 0x00, 0x00, 0x9d, /* pushfq; or [rsp], 100h; popfq */
                                    0xff, 0x25, 0xf1, 0x0f, 0x00, 0x00};                  /* jmp [rip+0ff1h]: the next page */
@@ -1714,6 +1987,9 @@ int main(int argc, char **argv) {
         new_epoch(parts);
         test_trace(only, part);
         return 0;
+    }
+    if (strcmp(argv[4], "native") == 0 || strcmp(argv[4], "nativebench") == 0) {
+        return test_native(argv[4][6] == 'b', rounds, seed, argc > 11 ? argv[11] : NULL);
     }
     if (strcmp(argv[4], "stop") == 0) {
         VirtualProtect(g_x64_poll, 1u, PAGE_NOACCESS, &old);

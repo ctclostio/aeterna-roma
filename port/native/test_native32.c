@@ -2074,6 +2074,21 @@ static uint32_t t_texel(uint32_t b3, uint32_t x, uint32_t y, int swap) {
     return swap ? (hi | mid << 8 | lo << 16 | b3 << 24) : (lo | mid << 8 | hi << 16 | b3 << 24);
 }
 
+/* Runs of equal texels, which the core applies in one step: in every second case a texel repeats the one before it
+ * in its row 7 times in 8. From a sequence of its own, so that every other draw stays. */
+static void t_runs(uint32_t tex, uint32_t width, uint32_t rows, uint32_t pitchd, uint32_t n) {
+    uint32_t q = n * 2654435761u, i, c;
+    for (i = 0u; (n & 1u) != 0u && i < rows; ++i) {
+        for (c = 1u; c < width; ++c) {
+            const uint32_t a = tex + 4u * (i * pitchd + c);
+            q = q * 1664525u + 1013904223u;
+            if ((q >> 29) != 0u) {
+                native_wr32(a, native_rd32(a - 4u));
+            }
+        }
+    }
+}
+
 static void tiles_case(int it, tiles_stats *st) {
     uint32_t at = rn(4), swap = at >= 2u, kind = rn(24), S, obj, grids, count, reach, i, tex, width, rows, pitchd;
     uint32_t cap, size, data, gw[256], gh[256], gc[256], r[8], fl, rows_at = swap ? 0x10u : 0x18u, width_at = swap ? 0x18u : 0x10u;
@@ -2132,6 +2147,7 @@ static void tiles_case(int it, tiles_stats *st) {
             native_wr32(a, t_texel(b3, x & 0xfffu, y & 0xfffu, (int)swap));
         }
     }
+    t_runs(tex, width, rows, pitchd, (uint32_t)it);
     cap = rn(5) == 0u ? 0u : rn(8);
     size = cap != 0u ? rn(cap + 1u) : 0u;
     if (rn(16) == 0u) size = cap + rn(3);
@@ -7194,16 +7210,19 @@ int main(int argc, char **argv) {
     tiles_stats tst;
     FILE *f;
     const char *cov, *cases = NULL;
-    int iters = 20000, it;
+    int iters = 20000, it, tiles_only = 0;
 
-    if (argc == 4 && strcmp(argv[2], "cases") == 0) {
+    if (argc >= 3 && argc <= 4 && strcmp(argv[2], "tiles") == 0) { /* 0x1156d710's randomised cases alone */
+        tiles_only = 1;
+        iters = argc == 4 ? atoi(argv[3]) : iters;
+    } else if (argc == 4 && strcmp(argv[2], "cases") == 0) {
         cases = argv[3];
     } else if (argc < 2 || argc > 3) {
         fprintf(stderr, "usage: %s <image.bin> [iterations per function]\n       %s <image.bin> cases <file>\n", argv[0],
                 argv[0]);
         return 2;
     }
-    if (argc == 3) {
+    if (argc == 3 && !tiles_only) {
         iters = atoi(argv[2]);
         if (iters <= 0) {
             fatal("bad iteration count '%s'", argv[2]);
@@ -7370,10 +7389,10 @@ int main(int argc, char **argv) {
     }
     memset(&ds, 0, sizeof ds);
     memset(&cst, 0, sizeof cst);
-    for (it = 0; it < iters; ++it) {
+    for (it = 0; it < iters && !tiles_only; ++it) {
         dxt_case(it, &ds);
     }
-    for (it = 0; it < iters; ++it) {
+    for (it = 0; it < iters && !tiles_only; ++it) {
         cells_case_run(it, &cst);
     }
     memset(&tst, 0, sizeof tst);
@@ -7397,6 +7416,12 @@ int main(int argc, char **argv) {
     }
     for (it = 0; it < iters; ++it) {
         tiles_case(it, &tst);
+    }
+    if (tiles_only) {
+        printf("0x1156d710: %d cases, %d mismatches, %d compared, %d fault alike, ended %d at the last row, %d at a push, %d at a count, "
+               "%d grew the array, %llu texels, %llu pushes, %d declined\n", tst.cases, tst.mismatches, tst.compared, tst.raised,
+               tst.stop[0], tst.stop[1], tst.stop[2], tst.grows, tst.texels, tst.pushes, tst.handed_back);
+        return tst.mismatches != 0;
     }
     memset(&bst, 0, sizeof bst);
     for (it = 0; it < iters; ++it) {
