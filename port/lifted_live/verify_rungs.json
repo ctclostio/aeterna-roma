@@ -1,6 +1,6 @@
 {
-  "written": "2026-12-12T13:41:06",
-  "records": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\d3d_watch",
+  "written": "2026-12-22T19:47:17",
+  "records": "X:\\Sandbox\\aeterna-v-raise\\generated\\lifted\\d3d_watch",
   "original": {
     "image": "X:\\decompilation\\Total War Rome II\\Rome2.exe",
     "sha256": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d",
@@ -10,11 +10,11 @@
     "layer": ""
   },
   "lifted": {
-    "image": "X:\\Sandbox\\aeterna-t-integ\\generated\\lifted\\live\\live.exe",
-    "sha256": "14b12cf2f2069183d59fdb3d9c6f7a2f8f3316756b1f13818e589cf902480986",
-    "timestamp": 2162894305,
-    "dll_sha256": "1652599bf778ed065b1911c7c5f7a4f2eed837dcb2575b967b1e1ce0a075abc7",
-    "dll_timestamp": 2354011292,
+    "image": "X:\\Sandbox\\aeterna-v-raise\\generated\\lifted\\live\\live.exe",
+    "sha256": "00a93c236cc1a1aa880423c33bbc17f2d7ac9f7c84b7b6dd6a4fae06f54c2b67",
+    "timestamp": 4002828435,
+    "dll_sha256": "78117285b0958e74c2606778a1fb6d38b7f2664db763147975996682bd9db32f",
+    "dll_timestamp": 233212510,
     "layer": ""
   },
   "rungs": {
@@ -25,7 +25,7 @@
         "original_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "lifted_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "original_files.txt": "f14ec239b82112f7cd95e30e21e7416b170f56ba591189be59b6cd75c85fd643",
-        "lifted_files.txt": "ba4830d7f01d502f8166af6611eb1de39e9a4ec08e2ffbc94323fcf1694a0515"
+        "lifted_files.txt": "877112dd4342654b2e4dfd00ed11e571fc4b22675be23162393a3f552286ac8c"
       }
     },
     "adapters": {
@@ -33,7 +33,7 @@
       "comparison": "compare_d3d.py on the watched records before the first \"create Device(\" line: 73 lines of the lifted run against the original's 73, every thread's the same; the game's gfx.log.txt: 13 lines of the lifted run against the original's 13, the same",
       "records": {
         "original.txt": "dd8ef100c6dffb201c78767bb80bc82ad029d3e05467681973f432ce14c8a69a",
-        "lifted.txt": "923b658e949ce4b7e9a2aec53d5f6f6397a429268df7f72d1a9c616402fa69c9",
+        "lifted.txt": "a3e04185fe946e8763d5ebdf241bdf92296232cd4a5da49f67f19073b8461086",
         "original_gfx.log.txt": "c0c927254afa2c6e4aae979bc8d0187c8054bf7c3198095cf32965000a0ff14e",
         "lifted_gfx.log.txt": "c0c927254afa2c6e4aae979bc8d0187c8054bf7c3198095cf32965000a0ff14e"
       }
@@ -43,7 +43,7 @@
       "comparison": "compare_d3d.py on the watched records through the first \"create Device(\" line: 74 lines of the lifted run against the original's 74, every thread's the same; the game's gfx.log.txt: 13 lines of the lifted run against the original's 13, the same",
       "records": {
         "original.txt": "dd8ef100c6dffb201c78767bb80bc82ad029d3e05467681973f432ce14c8a69a",
-        "lifted.txt": "923b658e949ce4b7e9a2aec53d5f6f6397a429268df7f72d1a9c616402fa69c9",
+        "lifted.txt": "a3e04185fe946e8763d5ebdf241bdf92296232cd4a5da49f67f19073b8461086",
         "original_gfx.log.txt": "c0c927254afa2c6e4aae979bc8d0187c8054bf7c3198095cf32965000a0ff14e",
         "lifted_gfx.log.txt": "c0c927254afa2c6e4aae979bc8d0187c8054bf7c3198095cf32965000a0ff14e"
       }
@@ -61,7 +61,7 @@
       "comparison": "compare_d3d.py on the watched records through the first \"IDXGISwapChain::Present(\" line: 260 lines of the lifted run against the original's 267, threads that differ: 1; thread 1 is the same for 75 calls, then original: create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true) | lifted: create Texture2D(pID3D11Resource=* pIDXGISurface=* pID3D11Device=* Dimension=3 Usage=0 Width=2560 Height=1440 Depth=1 MipLevels=1 ArraySize=1 Format=28 SampleCount=1 SampleQuality=0 BindFlags=32 CPUAccessFlags=0 MiscFlags=8 StructureByteStride=0 hKMResource=h hUMResource=* UMResourceMiscFlags=8)",
       "records": {
         "original.txt": "dd8ef100c6dffb201c78767bb80bc82ad029d3e05467681973f432ce14c8a69a",
-        "lifted.txt": "923b658e949ce4b7e9a2aec53d5f6f6397a429268df7f72d1a9c616402fa69c9"
+        "lifted.txt": "a3e04185fe946e8763d5ebdf241bdf92296232cd4a5da49f67f19073b8461086"
       }
     },
     "menu": {
@@ -69,7 +69,7 @@
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)",
       "records": {
         "original_log.txt": "18eadf08ec3f35cb40ab1ae78d0b1ff73f74355cb7aef4ac901cc6d4827db4b3",
-        "last_run.txt": "a7d417b2372d2fc4a33fec4f5d52713a582f04569c579fa06e15229d87e54bd7"
+        "last_run.txt": "079527603af0a4211051acd762635eb33c2001f6fb59e32649bb0726638cc261"
       }
     }
   },
