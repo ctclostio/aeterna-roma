@@ -107,6 +107,8 @@ typedef struct d3d11_bridge_host {
     /* Optional: where the guest's write of this file of the host's goes: the path to write, or NULL to refuse it.
      * Only D3DX11SaveTextureToFileA asks; without it that call stops the run. */
     const char *(*may_write)(const char *path);
+    /* Optional: 1 when the guest can write all of [lo, hi). Without it no ring is looked for (d3d11_bridge_map_ring). */
+    int (*writable)(uint32_t lo, uint32_t hi);
 } d3d11_bridge_host_t;
 
 /* Call once, before any other function. The struct is copied. Included into live_main.c the bridge calls
@@ -199,6 +201,9 @@ uint32_t d3d11_bridge_map_rows(d3d11_bridge_map_row_t *out, uint32_t max);
 /* The guest return addresses inside the game's two buffer Map wrappers (0: none), at which Map's &mapped lies in
  * the frame d3d11_bridge.c reads above b11_frame_site. Call before the first Map. */
 void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
+/* The vtable of the game's vertex ring, whose own offset says how much of a range was written (d3d11_bridge.c, above
+ * b11_ring_at); 0: none. Call before the first Map. */
+void d3d11_bridge_map_ring(uint32_t vtable);
 
 /* What the Unmap of a write map of a mirrored buffer or texture copies back:
  * _OFF the pages written since the last Unmap of a WRITE_NO_OVERWRITE map, the whole shadow of any other;
@@ -209,12 +214,12 @@ void d3d11_bridge_map_sites(uint32_t ret_a, uint32_t ret_b);
  * _CHECK what _OFF does, and the run stops, with the call sites, when the bytes it would have copied outside the
  *     range differ from what the buffer held: the bridge keeps a second copy of every mirror to compare with.
  * Call before the first Map. d3d11_bridge_range_stats: [0] Unmaps with a range compared by _CHECK, [1] of them
- * with bytes changed outside the range. */
+ * with bytes changed outside the range, [2] Unmaps that took the length from the ring. */
 #define D3D11_BRIDGE_RANGE_OFF 0
 #define D3D11_BRIDGE_RANGE_ON 1
 #define D3D11_BRIDGE_RANGE_CHECK 2
 void d3d11_bridge_exact_range(int mode);
-#define D3D11_BRIDGE_RANGE_STATS 2u
+#define D3D11_BRIDGE_RANGE_STATS 3u
 void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
 
 /* What Map does for speed (d3d11_bridge.c), as a mask; all of it by default (live.exe --d3d11-speed, to measure

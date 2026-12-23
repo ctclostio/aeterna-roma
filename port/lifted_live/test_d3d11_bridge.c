@@ -87,7 +87,7 @@ typedef struct lift_ctx {
 } lift_ctx;
 static __declspec(thread) lift_ctx g_cpu;
 
-#define GUEST_SIZE (320u << 20)
+#define GUEST_SIZE (400u << 20)
 #ifdef TEST_LIVE
 #define GUEST_WATCH MEM_WRITE_WATCH /* as live_main.c reserves its heap, where the bridge's shadows are */
 #else
@@ -107,6 +107,7 @@ static CRITICAL_SECTION g_lock; /* the harness's own tables */
 static __declspec(thread) int g_in_bridge;
 
 static int in_guest(uint32_t a) { return a >= g_lo && a < g_top; }
+static int guest_writable(uint32_t lo, uint32_t hi) { return in_guest(lo) && in_guest(hi - 1u); }
 static uint32_t G(const void *p) {
     MUST((uintptr_t)p >= g_lo && (uintptr_t)p < g_top);
     return (uint32_t)(uintptr_t)p;
@@ -1697,6 +1698,64 @@ static void test_discard_of(uint32_t size) {
     free(wrote);
 }
 
+/* The game's vertex ring: with it the length written is its offset at the Unmap less the one locked. */
+#define RING_VTABLE 0x11223344u
+static void test_ring_of(uint32_t size) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *space = gmem(0x2000u), *ring = gmem(100u), *batch = gmem(0x40u), *wrapper = gmem(0x40u);
+    uint32_t *init = gmem(12u), frame, buf, staging, k, at = 0u;
+    uint64_t c0[D3D11_BRIDGE_COPY_STATS], c[D3D11_BRIDGE_COPY_STATS], r0[D3D11_BRIDGE_RANGE_STATS], r[D3D11_BRIDGE_RANGE_STATS];
+    uint8_t *model = calloc(size, 1u);
+    /* What each round does: 0 the ring as the game uses it, else what is wrong with it. */
+    enum { GOOD, NOT_ADVANCED, PAST_THE_RANGE, BACKWARDS, OTHER_OFFSET, OTHER_VTABLE, OTHER_CAPACITY, OTHER_RESOURCE, WILD_WRAPPER, KINDS };
+    MUST(model != NULL);
+    frame = (G(space) + 0xfffu) & ~0xfffu;
+    init[0] = gput(model, size);
+    init[1] = init[2] = 0u;
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), G(init), G(g_out)));
+    buf = *g_out;
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    staging = *g_out;
+    d3d11_bridge_map_sites(SITE_A, SITE_B);
+    d3d11_bridge_map_ring(RING_VTABLE);
+    memset(ring, 0, 100u);
+    memset(wrapper, 0, 0x40u);
+    memset(batch, 0, 0x40u);
+    batch[0x28u / 4u] = G(ring);
+    for (k = 0u; k < 24u; ++k) { /* every kind once at least */
+        const uint32_t kind = k < 4u || k % 2u == 0u ? GOOD : k / 2u % KINDS, n = 4u + 4u * ((k * 977u) % 6000u), len = size - at;
+        uint32_t *m = GP(frame), moved = kind == GOOD;
+        ring[0] = kind == OTHER_VTABLE ? RING_VTABLE + 4u : RING_VTABLE;
+        ring[4] = kind == WILD_WRAPPER ? 0x10u : G(wrapper);
+        ring[5] = kind == OTHER_CAPACITY ? size - 4u : size;
+        ring[7] = kind == OTHER_OFFSET ? at + 4u : at;
+        wrapper[8] = kind == OTHER_RESOURCE ? staging : buf;
+        memset(GP(frame), 0, 0x400u);
+        *(uint32_t *)GP(frame + 0x7cu) = k == 0u ? 0xfffffff0u : 1u;            /* no pointers, passed over */
+        *(uint32_t *)GP(frame + 0x80u) = k % 3u == 0u ? G(ring) : G(batch);     /* once found it is remembered */
+        d3d11_bridge_copy_stats(c0);
+        d3d11_bridge_range_stats(r0);
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, wrapper_frame(frame, SITE_B, at, len, 5u)));
+        put(m[0], model, at, n, k + 1u);
+        ring[7] += kind == NOT_ADVANCED ? 0u : kind == PAST_THE_RANGE ? len + 4u : kind == BACKWARDS ? 0u - 4u : n;
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+        d3d11_bridge_copy_stats(c);
+        d3d11_bridge_range_stats(r);
+        CHECK(r[2] - r0[2] == moved);
+        CHECK(c[6] - c0[6] == 1u && (kind != GOOD || c[7] - c0[7] == n));
+        CHECK(buffer_holds(buf, staging, model, size));
+        at = at + n + 24000u < size ? at + n : 0u;
+    }
+    d3d11_bridge_map_sites(0u, 0u);
+    d3d11_bridge_map_ring(0u);
+    CHECK(RELEASE(buf) == 0u && RELEASE(staging) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    no_stop();
+    free(model);
+}
+
 static void test_exact_range(void) {
     uint64_t k0[D3D11_BRIDGE_CHECK_STATS], k1[D3D11_BRIDGE_CHECK_STATS];
     d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
@@ -1705,6 +1764,8 @@ static void test_exact_range(void) {
     test_discard_of(100000u);
     test_discard_of((1u << 20) + 100u);
     test_discard_of((3u << 20) + 100u);
+    test_ring_of(100000u);
+    test_ring_of(3u << 20);
     d3d11_bridge_check_unmaps(1); /* the checked Unmaps compare only what is defined */
     d3d11_bridge_check_stats(k0);
     test_discard_of((3u << 20) + 100u);
@@ -3252,7 +3313,7 @@ int main(int argc, char **argv) {
     InitializeCriticalSection(&g_lock);
 #ifndef TEST_LIVE /* inside live_main.c the first call into the bridge initialises it */
     {
-        d3d11_bridge_host_t host = {galloc, gfree, register_method, stop, call_guest, return_float, may_write};
+        d3d11_bridge_host_t host = {galloc, gfree, register_method, stop, call_guest, return_float, may_write, guest_writable};
         bridge_init(&host);
     }
 #endif

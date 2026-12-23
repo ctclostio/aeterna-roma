@@ -7743,6 +7743,11 @@ static void report(int stopped) {
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
     }
+    if (g_d3d11_range != D3D11_BRIDGE_RANGE_OFF) {
+        uint64_t k[D3D11_BRIDGE_RANGE_STATS];
+        d3d11_bridge_range_stats(k);
+        printf("d3d11 vertex ring:            %llu Unmaps took the length written from its offset\n", (unsigned long long)k[2]);
+    }
     if (g_d3d11_range == D3D11_BRIDGE_RANGE_CHECK) {
         uint64_t k[D3D11_BRIDGE_RANGE_STATS];
         d3d11_bridge_range_stats(k);
@@ -8186,6 +8191,7 @@ int main(int argc, char **argv) {
     }
     /* The pinned DLL's two buffer Map wrappers, returning from their call of 0x114633d0 (d3d11_bridge.c). */
     d3d11_bridge_map_sites(0x11474878u, 0x11474998u);
+    d3d11_bridge_map_ring(0x118b5698u);
     d3d11_bridge_exact_range(g_d3d11_range);
     d3d11_bridge_speed(g_d3d11_speed);
     crash_init();

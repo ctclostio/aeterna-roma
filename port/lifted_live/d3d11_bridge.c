@@ -3221,6 +3221,7 @@ typedef struct b11_mapping {
     UINT type; /* D3D11_MAP */
     int row;   /* of b11_rows, -1 when the Map was not counted */
     uint32_t at, len;      /* the range locked, len 0 when none was taken */
+    uint32_t ring, guest;  /* the ring it was locked through, or 0, and the guest's resource */
     uint32_t site, caller; /* of a taken range: the return addresses into the wrapper and of the wrapper */
     struct b11_mirror *mirror; /* the shadow is this mirror's: not freed at Unmap */
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
@@ -3231,6 +3232,7 @@ typedef struct b11_mirror {
     volatile LONG ref;
     uint32_t shadow, raw; /* as b11_mapping's */
     uint8_t *seen;        /* _CHECK: what the buffer holds, as the last Unmap left it */
+    uint32_t ring, ring_looks; /* the game's ring over this buffer once found, and the Maps that looked for it */
     size_t size;
     int filled;
     /* The pages wholly inside the shadow when the host watches them and the mirror is large enough to pay
@@ -3790,6 +3792,59 @@ static int b11_copy_range(b11_mirror *m, void *host, size_t at, size_t len, LONG
     }
     return 1;
 }
+
+/* The game's vertex ring. 0x1139a1a0 makes it (0x1139a433..a4ae): a vtable, 0x118b5698, the buffer's wrapper at +0x10,
+ * its capacity, 30 MiB, at +0x14 and the offset of the next write at +0x1c. The code that batches vertices is inlined in
+ * 37 places, all alike, for one 0x11484fe7..85121: it locks from +0x1c the rest of the ring or what the batch may need
+ * (type 5, or 4 from offset 0 when the rest is too short), writes n vertices of the batch's stride there, adds n times
+ * the stride to +0x1c and only then unlocks. So at the Unmap the ring's offset less the one locked is the length
+ * written, and no page has to be listed for it, nor written with a fault after that.
+ *
+ * Nothing at the Map names the ring; its address, or that of the batch, which has it at +0x28, is in the stack above
+ * &mapped. The first Maps of a buffer look for it there. It is taken only when everything fits: the vtable, the capacity
+ * (the buffer's size), the wrapper's resource (+0x20) and the offset locked, looked at again at every Map; and at the
+ * Unmap the length only when it is not 0 and lies in the range locked. Otherwise the Unmap does what it does without. */
+#define B11_RING_STACK 0x200u
+#define B11_RING_LOOKS 256u
+static uint32_t b11_ring_vtable;
+void d3d11_bridge_map_ring(uint32_t vtable) { b11_ring_vtable = vtable; }
+static int b11_ring_at(uint32_t r, uint32_t res, size_t size, uint32_t *offset) {
+    uint32_t wrapper;
+    if ((r & 3u) != 0u || r > 0xffffff00u || !b11_host.writable(r, r + 0x20u) || b11_rd32(r) != b11_ring_vtable ||
+        b11_rd32(r + 0x14u) != size) {
+        return 0;
+    }
+    wrapper = b11_rd32(r + 0x10u);
+    if ((wrapper & 3u) != 0u || wrapper > 0xffffff00u || !b11_host.writable(wrapper, wrapper + 0x24u) || b11_rd32(wrapper + 0x20u) != res) {
+        return 0;
+    }
+    *offset = b11_rd32(r + 0x1cu);
+    return 1;
+}
+static uint32_t b11_ring_of(b11_mirror *m, uint32_t res, uint32_t at, uint32_t mapped) {
+    uint32_t offset, p, w;
+    if (b11_ring_vtable == 0u || b11_host.writable == NULL) {
+        return 0u;
+    }
+    if (m->ring != 0u && b11_ring_at(m->ring, res, m->size, &offset)) {
+        return offset == at ? m->ring : 0u;
+    }
+    if (m->ring_looks == B11_RING_LOOKS || mapped > 0xffffff00u - B11_RING_STACK || !b11_host.writable(mapped, mapped + B11_RING_STACK)) {
+        return 0u;
+    }
+    ++m->ring_looks;
+    for (p = mapped; p < mapped + B11_RING_STACK; p += 4u) {
+        w = b11_rd32(p);
+        if ((w & 3u) != 0u || w > 0xffffff00u || !b11_host.writable(w, w + 0x2cu)) {
+            continue;
+        }
+        if (b11_ring_at(w, res, m->size, &offset) || (w = b11_rd32(w + 0x28u), b11_ring_at(w, res, m->size, &offset))) {
+            m->ring = w;
+            return offset == at ? w : 0u;
+        }
+    }
+    return 0u;
+}
 static b11_mapping *b11_maps;
 static uint32_t b11_map_n;
 
@@ -3998,7 +4053,8 @@ B11_FN(ID3D11DeviceContext, Map) {
             b11_host.stop("D3D11 range check: no host memory for a second copy of a dynamic buffer of %zu bytes", size);
         }
     }
-    map->at = map->len = map->site = map->caller = 0u;
+    map->at = map->len = map->site = map->caller = map->ring = 0u;
+    map->guest = a[1];
     if (b11_range_mode != D3D11_BRIDGE_RANGE_OFF && mir != NULL &&
         facts.dim == D3D11_RESOURCE_DIMENSION_BUFFER && b11_wrapper_site(b11_frame_site(a[5])) && b11_rd32(a[5] + 0x48u) == a[3]) {
         const uint32_t at = b11_rd32(a[5] + 0x40u), len = b11_rd32(a[5] + 0x44u);
@@ -4007,6 +4063,7 @@ B11_FN(ID3D11DeviceContext, Map) {
             map->len = len;
             map->site = b11_frame_site(a[5]);
             map->caller = b11_rd32(a[5] + 0x38u);
+            map->ring = b11_ring_of(mir, a[1], at, a[5]);
         }
     }
     if (map->row >= 0 && filled != 0u) {
@@ -4130,6 +4187,13 @@ B11_FN(ID3D11DeviceContext, Unmap) {
             unsigned kind = 2u;
             size_t bytes = 0u;
             b11_range *check = NULL;
+            uint32_t offset, exact = 0u;
+            if (map->ring != 0u && b11_ring_at(map->ring, map->guest, map->size, &offset) && offset > map->at &&
+                offset - map->at <= map->len) {
+                map->len = offset - map->at;
+                exact = 1u;
+                InterlockedIncrement64(&b11_range_n[2]);
+            }
             if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_CHECK && map->mirror->seen != NULL) {
                 range.at = map->at;
                 range.len = map->len;
@@ -4149,7 +4213,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
                 kind = 3u;
                 b11_count_copy(kind, bytes);
             } else if (map->len != 0u && b11_range_mode == D3D11_BRIDGE_RANGE_ON) {
-                if (map->len <= B11_RANGE_WHOLE || map->written == NULL || map->written->pages == NULL ||
+                if (exact || map->len <= B11_RANGE_WHOLE || map->written == NULL || map->written->pages == NULL ||
                     !b11_copy_range(map->mirror, map->host, map->at, map->len, &watch, &bytes)) {
                     b11_put(map->mirror, map->shadow, map->host, map->at, map->len, NULL);
                     bytes = map->len;
@@ -5134,10 +5198,12 @@ static const char *b11_live_may_write(const char *path) {
     static __declspec(thread) char to[MAX_PATH];
     return write_path_a("D3DX11SaveTextureToFileA", path, to);
 }
+static int b11_live_writable(uint32_t lo, uint32_t hi) { return guest_writable(lo, hi); }
 
 static BOOL CALLBACK b11_live_once(PINIT_ONCE once, PVOID param, PVOID *context) {
     static const d3d11_bridge_host_t host = {galloc, gfree,           b11_live_register,     stop,
-                                             b11_live_call_guest,     b11_live_return_float, b11_live_may_write};
+                                             b11_live_call_guest,     b11_live_return_float, b11_live_may_write,
+                                             b11_live_writable};
     (void)once;
     (void)param;
     (void)context;
