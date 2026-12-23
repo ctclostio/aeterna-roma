@@ -638,6 +638,21 @@ def same_records(folder: Path) -> int:
     return int(bad)
 
 
+# The bodies of test_x64_live.c that crash the host, and what the report of each has to hold.
+CRASHES = {"crash": ("exception c0000005", "the guest's main thread", "KERNEL32.dll!GetLastError"),
+           "hostfault": ("exception c0000005", "access: write of 0000000000000010", "not a guest thread"),
+           "overflow": ("exception c00000fd", "the guest's main thread", "KERNEL32.dll!GetLastError")}
+
+def crash_report(folder: Path, want: tuple[str, ...]) -> tuple[int, list[str]]:
+    """(1 when the crash did not leave one report holding want and a minidump, the line that says what it left)."""
+    reports, dumps = sorted(folder.glob("crash_*.txt")), sorted(folder.glob("crash_*.dmp"))
+    text = reports[0].read_text(encoding="utf-8", errors="replace") if reports else ""
+    missing = [part for part in (*want, "host module: ", "minidump: ") if part not in text]
+    dumped = len(dumps) == 1 and dumps[0].read_bytes()[:4] == b"MDMP"
+    bad = len(reports) != 1 or bool(missing) or not dumped
+    return int(bad), [f"crash report: {len(reports)}, minidump {'yes' if dumped else 'NO'}"
+                      + (f", without {missing}" if missing else "")]
+
 def live(build: bool) -> int:
     """live.exe's own code around single functions of the C runtime (test_x64_live.c): lifted, translated, translated
     with a guest call nested in every import, the end by _exit and by a shim that crashes both ways, and with a record that
@@ -649,7 +664,7 @@ def live(build: bool) -> int:
     from image import IMAGE_PATH
     exe = build_live_test() if build else GENERATED / "live" / "test_x64_live.exe"
     runs = {"lifted": ("0", "", []), "x64": ("1", "", []), "x64, nested": ("1", "", ["--selftest-reenter", "1"]),
-            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash", "player") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
+            **{f"{name}, {body}": (x64, body, []) for body in ("exit", "crash", "player", "hostfault", "overflow") for name, x64 in (("lifted", "0"), ("x64", "1"))}}
     folder, started, said, bad = Path(tempfile.mkdtemp(prefix="x64_live_")), {}, {}, 0
     for name in ("l1", "l2", "x1", "x2"):
         runs[f"{'x64' if name[0] == 'x' else 'lifted'}, record {name[1]}"] = (str(int(name[0] == "x")), "record", ["--record", str(folder / name)])
@@ -659,7 +674,7 @@ def live(build: bool) -> int:
         with open(folder / f"{k}.txt", "wb") as log:
             started[name] = (folder / f"{k}.txt", profile, subprocess.Popen(
                 [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(IMAGE_PATH.parent), "--profile", str(profile),
-                 "--max-insns", "0", "--x64", x64, *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
+                 "--max-insns", "0", "--x64", x64, "--crash-dir", str(profile / "crash"), *more], cwd=exe.parent, env={**os.environ, "X64_LIVE_BODY": body}, stdout=log,
                 stderr=subprocess.STDOUT, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS))
     for name, (log, profile, proc) in started.items():
         try:
@@ -669,9 +684,14 @@ def live(build: bool) -> int:
             code = "none: it did not end in 100 s"
         text = log.read_text(encoding="utf-8", errors="replace").replace(str(profile), "<profile>")
         said[name] = [line for line in text.splitlines() if line.startswith("[t] ")] + [f"exit code {code}"]
+        if runs[name][1] in CRASHES:
+            report = crash_report(profile / "crash", CRASHES[runs[name][1]])
+            said[name] += report[1]
+            bad += report[0]
         print(f"{name}: exit code {code}, {len(said[name])} results" + "".join(
             f"\n  {line}" for line in text.splitlines() if line.startswith(("[ms] ", "x64: entered"))))
-        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "player": "lifted, player", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
+        reference = said[{"exit": "lifted, exit", "crash": "lifted, crash", "player": "lifted, player", "hostfault": "lifted, hostfault",
+                          "overflow": "lifted, overflow", "record": "lifted, record 1"}.get(runs[name][1], "lifted")]
         for a, b in zip(reference + ["(nothing)"] * len(said[name]), said[name] + ["(nothing)"] * (len(reference) - len(said[name]))):
             if a != b:
                 bad += 1

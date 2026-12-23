@@ -56,9 +56,11 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <dbghelp.h>
 
 #pragma warning(disable : 4996) /* GetVersion, GetVersionEx: the guest asks for them */
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "d3d9.lib")
 #pragma comment(lib, "dinput8.lib")
 #pragma comment(lib, "dxguid.lib")
@@ -2440,12 +2442,15 @@ static void worker_named(lift_ctx *c, uint32_t start) {
     printf("[thread] host thread %lu runs guest thread %08x\n", GetCurrentThreadId(), start);
 }
 
+static void crash_stack_reserve(void);
+
 static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     worker_start *p = (worker_start *)raw;
     uint32_t i, args[3] = {LM_IMAGE_BASE, DLL_THREAD_ATTACH, 0u};
     DWORD exit_code = 0u;
     int stopped = 0;
 
+    crash_stack_reserve();
     g_c = live_ctx_create_worker(g_pt);
     worker_track(g_c, 1);
     worker_named(g_c, p->start);
@@ -5197,6 +5202,156 @@ static void describe_stop(const lift_ctx *c) {
     }
 }
 
+/* ---- a host crash ------------------------------------------------------------------------------
+ * A fault of the runner, a bridge or a host DLL, and a host stack overflow of any thread, leave a report and a minidump
+ * in --crash-dir (live.exe's folder by default), named crash_<date>_<time>_<process id>. A thread of its own writes
+ * them: the faulting one may have no stack left, or hold a lock. Only the first crash of a run is written. Not caught:
+ * what Windows ends without asking the process (__fastfail, abort). */
+
+#define CRASH_IMPORTS 8u
+#define CRASH_STACK 0x10000u /* what a thread keeps for its handlers when its stack overflows */
+static char g_crash_dir[MAX_PATH];
+static __declspec(thread) uint32_t g_last_imp[CRASH_IMPORTS], g_last_imp_n; /* import numbers, oldest overwritten first */
+static HANDLE g_crash_ask, g_crash_done;
+static volatile LONG g_crashed;
+static struct {
+    EXCEPTION_POINTERS *ep;
+    DWORD tid;
+    const lift_ctx *c; /* the guest thread's state; NULL on a thread that runs no guest code */
+    uint32_t imp[CRASH_IMPORTS], n_imp;
+} g_crash;
+
+static uint32_t crash_guest_eip(uint64_t host, uint32_t eip); /* after x64_rt.h */
+
+static void crash_line(HANDLE file, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    DWORD n;
+    va_start(ap, fmt);
+    _vsnprintf_s(line, sizeof line, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    WriteFile(file, line, (DWORD)strlen(line), &n, NULL);
+}
+
+static DWORD WINAPI crash_writer(LPVOID unused) {
+    const EXCEPTION_RECORD *er;
+    MINIDUMP_EXCEPTION_INFORMATION info;
+    char stem[MAX_PATH + 64], report_path[MAX_PATH + 80], dump_path[MAX_PATH + 80], module[MAX_PATH] = "no module";
+    HANDLE report_file, dump;
+    HMODULE m = NULL;
+    SYSTEMTIME t;
+    BOOL dumped = FALSE;
+    uint32_t i;
+    (void)unused;
+    WaitForSingleObject(g_crash_ask, INFINITE);
+    er = g_crash.ep->ExceptionRecord;
+    GetLocalTime(&t);
+    CreateDirectoryA(g_crash_dir, NULL);
+    _snprintf_s(stem, sizeof stem, _TRUNCATE, "%s\\crash_%04u%02u%02u_%02u%02u%02u_%lu", g_crash_dir, t.wYear, t.wMonth,
+                t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+    _snprintf_s(report_path, sizeof report_path, _TRUNCATE, "%s.txt", stem);
+    _snprintf_s(dump_path, sizeof dump_path, _TRUNCATE, "%s.dmp", stem);
+    report_file = CreateFileA(report_path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    crash_line(report_file, "exception %08lx at host address %p\r\n", er->ExceptionCode, er->ExceptionAddress);
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2u) {
+        crash_line(report_file, "access: %s of %p\r\n", er->ExceptionInformation[0] == 1u ? "write" : "read",
+                   (void *)er->ExceptionInformation[1]);
+    }
+    crash_line(report_file, "thread %lu: %s\r\n", g_crash.tid,
+               g_crash.c == NULL ? "not a guest thread" : g_crash.c == g_main_ctx ? "the guest's main thread" : "a guest thread");
+    if (g_crash.c != NULL) {
+        const uint32_t *r = g_crash.c->r;
+        uint32_t top = 0u;
+        SIZE_T got = 0u;
+        ReadProcessMemory(GetCurrentProcess(), (const void *)(uintptr_t)r[LM_ESP], &top, sizeof top, &got);
+        crash_line(report_file, "guest eip %08x, top of the guest stack %08x\r\n",
+                   crash_guest_eip((uint64_t)(uintptr_t)er->ExceptionAddress, g_crash.c->eip), top);
+        crash_line(report_file, "guest eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x\r\n", r[LM_EAX],
+                   r[LM_ECX], r[LM_EDX], r[LM_EBX], r[LM_ESP], r[LM_EBP], r[LM_ESI], r[LM_EDI]);
+        crash_line(report_file, "the thread's last imports, newest first:\r\n");
+        for (i = 0u; i < CRASH_IMPORTS && i < g_crash.n_imp; ++i) {
+            const uint32_t k = g_crash.imp[(g_crash.n_imp - 1u - i) % CRASH_IMPORTS];
+            crash_line(report_file, "  %s!%s\r\n", g_imp[k].dll, g_imp[k].name);
+        }
+    }
+    /* The module and the dump take the loader's lock, which the faulting thread may hold: they come last. */
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)er->ExceptionAddress, &m)) {
+        GetModuleFileNameA(m, module, sizeof module);
+    }
+    crash_line(report_file, "host module: %s +0x%llx\r\n", module,
+               m != NULL ? (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)m) : 0ull);
+    dump = CreateFileA(dump_path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (dump != INVALID_HANDLE_VALUE) {
+        info.ThreadId = g_crash.tid;
+        info.ExceptionPointers = g_crash.ep;
+        info.ClientPointers = FALSE;
+        dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), dump,
+                                   (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules
+                                                   | MiniDumpWithIndirectlyReferencedMemory),
+                                   &info, NULL, NULL);
+        CloseHandle(dump);
+    }
+    crash_line(report_file, "minidump: %s\r\n", dumped ? dump_path : "not written");
+    CloseHandle(report_file);
+    crash_line(GetStdHandle(STD_ERROR_HANDLE), "live: host crash %08lx: report %s, minidump %s\n", er->ExceptionCode,
+               report_path, dumped ? dump_path : "not written");
+    SetEvent(g_crash_done);
+    return 0u;
+}
+
+/* Has the crash of the calling thread written, and waits for it. */
+static void crash_write(EXCEPTION_POINTERS *ep) {
+    if (g_crash_ask == NULL || _InterlockedExchange(&g_crashed, 1) != 0) {
+        return;
+    }
+    g_crash.ep = ep;
+    g_crash.tid = GetCurrentThreadId();
+    g_crash.c = g_c;
+    g_crash.n_imp = g_last_imp_n;
+    memcpy(g_crash.imp, g_last_imp, sizeof g_crash.imp);
+    SetEvent(g_crash_ask);
+    WaitForSingleObject(g_crash_done, 30000u);
+}
+
+static LONG WINAPI crash_unhandled(EXCEPTION_POINTERS *ep) {
+    crash_write(ep);
+    return EXCEPTION_EXECUTE_HANDLER; /* the process ends with the exception's code */
+}
+
+/* A stack overflow is taken before any handler is looked for: the frames of translated code have no unwind data. */
+static LONG CALLBACK crash_overflow(EXCEPTION_POINTERS *ep) {
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        crash_write(ep);
+        TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void crash_stack_reserve(void) {
+    ULONG bytes = CRASH_STACK;
+    SetThreadStackGuarantee(&bytes);
+}
+
+static void crash_init(void) {
+    HANDLE writer;
+    char *slash;
+    if (g_crash_dir[0] == '\0' && GetModuleFileNameA(NULL, g_crash_dir, sizeof g_crash_dir) != 0u
+        && (slash = strrchr(g_crash_dir, '\\')) != NULL) {
+        *slash = '\0';
+    }
+    g_crash_ask = CreateEventA(NULL, TRUE, FALSE, NULL);
+    g_crash_done = CreateEventA(NULL, TRUE, FALSE, NULL);
+    writer = CreateThread(NULL, 0u, crash_writer, NULL, 0u, NULL);
+    if (g_crash_ask == NULL || g_crash_done == NULL || writer == NULL) {
+        die("cannot start the crash writer");
+    }
+    CloseHandle(writer);
+    crash_stack_reserve();
+    SetUnhandledExceptionFilter(crash_unhandled);
+    AddVectoredExceptionHandler(1u, crash_overflow);
+}
+
 /* ---- guest faults ------------------------------------------------------------------------------
  * A fault of lifted code ends its trial (LIVE_JMP_STOP with LM_T_FAULT): an access to an unmapped page
  * (live_access_fault), a #GP of a thunk, or an access the guest's page protection forbids, which faults on the
@@ -5237,6 +5392,15 @@ static LONG CALLBACK guest_page_fault(EXCEPTION_POINTERS *ep) {
     const lift_thunk_desc *td = NULL;
     DWORD code = er->ExceptionCode;
     uint32_t i, pn, p, write;
+    /* lift_rt.c's handler ends the run at a host fault outside lifted code and its thunks: it is written as a crash. */
+    if (c != NULL && c->in_trial && (code & 0xf0000000u) == 0xc0000000u && code != EXCEPTION_STACK_OVERFLOW
+        && (hc->Rip < g_lifted_lo || hc->Rip >= g_lifted_hi)) {
+        for (i = 0u; i < c->n_thunks && hc->Rip - (DWORD64)(uintptr_t)c->thunks[i].code >= c->thunks[i].size; ++i) {
+        }
+        if (i == c->n_thunks) {
+            crash_write(ep);
+        }
+    }
     if (c == NULL || !c->in_trial || er->NumberParameters < 2u
         || (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION)
         || er->ExceptionInformation[1] > 0xffffffffu) {
@@ -5725,6 +5889,11 @@ static void fps_line(uint64_t b) {
 
 #include "x64_rt.h"
 
+static uint32_t crash_guest_eip(uint64_t host, uint32_t eip) {
+    const uint64_t at = host - (uint64_t)(uintptr_t)g_x64_code;
+    return g_x64_code != NULL && at < g_x64_size ? x64_guest_of((uint32_t)at) : eip;
+}
+
 /* Runs the import k that c->eip is at and returns to its caller: 0, the guest goes on at c->eip; 1, the run stops; 2,
  * the thread ends. level: the calling thread's innermost loop. */
 static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
@@ -5773,6 +5942,7 @@ static int import_call(lift_ctx *c, run_level *level, uint32_t k) {
         return 0;
     }
     _InterlockedIncrement64(&im->calls);
+    g_last_imp[g_last_imp_n++ % CRASH_IMPORTS] = k;
     rec_at = 0xffffffffu;
     if (g_rec != NULL && im->iat != 0u) {
         uint32_t rec[2] = {im->iat, rd32(esp)};
@@ -7483,6 +7653,8 @@ int main(int argc, char **argv) {
             g_page_prot = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--log-exceptions") == 0) {
             g_log_exceptions = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--crash-dir") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_crash_dir, g_crash_dir, NULL);
         } else if (strcmp(argv[i], "--allow-writes") == 0) {
             g_allow_writes = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--dpi-aware") == 0) {
@@ -7534,6 +7706,7 @@ int main(int argc, char **argv) {
             "  --x64 0|1              run the game's code translated to x64 machine code (1) or as lifted functions (0, the\n"
             "                        default): port/lifted_live/x64_rt.h, docs/lifted_tier.md\n"
             "  --x64-file <path>      that translation (default ..\\x64\\game_x64.bin beside live.exe's folder)\n"
+            "  --crash-dir <folder>   where a host crash leaves its report and minidump (live.exe's folder by default)\n"
             "  --lua-native 0|1       the image's Lua API entries call the native x64 Lua (1) or the lifted Lua (0,\n"
             "                        the default): port/lifted_live/lua_bind.c\n"
             "  --lua-trace <path>     write each call at those entries (lifted or native) to path, at most 4000000\n"
@@ -7551,6 +7724,7 @@ int main(int argc, char **argv) {
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
         strcpy(g_game_dir, path);
     }
+    crash_init();
 
     if (g_x64) {
         x64_options();

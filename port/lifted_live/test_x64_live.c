@@ -195,6 +195,38 @@ static void crash(void) {
            g_c->eip == IMPORT_BASE + k * IMPORT_STEP, rd32(g_c->r[LM_ESP]), g_stop);
 }
 
+/* The host crashes of live_main.c: a fault on a thread that runs no guest code, and a stack overflow in a shim. Each
+ * ends the process; check_x64.py reads the report it leaves. */
+static DWORD WINAPI fault_thread(LPVOID unused) {
+    (void)unused;
+    *(volatile uint32_t *)(uintptr_t)16u = 1u;
+    return 0u;
+}
+static uint32_t deeper(volatile uint32_t *below) {
+    volatile uint32_t frame[1024];
+    frame[0] = *below + 1u;
+    return frame[0] < 0xffffffffu ? deeper(frame) + frame[1] : 0u;
+}
+SHIM(overflow) {
+    volatile uint32_t zero = 0u;
+    (void)c, (void)a;
+    return deeper(&zero);
+}
+static void host_crash(int overflow) {
+    static const shim overflow_shim = {NULL, "overflow", 0u, sh_overflow, SH_FREE};
+    uint32_t k = 0u;
+    fflush(stdout);
+    if (overflow) {
+        while (k < g_nimp && strcmp(g_imp[k].name, "GetLastError") != 0) ++k;
+        g_imp[k].sh = &overflow_shim;
+        call(F_ERRNO, 0u);
+    } else {
+        HANDLE t = CreateThread(NULL, 0u, fault_thread, NULL, 0u, NULL);
+        WaitForSingleObject(t, 20000u);
+    }
+    printf("[t] the process went on after a host crash\n");
+}
+
 /* With --player 1 a write outside the profile does not end the run (live_main.c write_target): a relative one, made in
  * the game's folder, goes below <profile>\game_folder, and another is refused. */
 static void player_writes(void) {
@@ -313,6 +345,12 @@ static int test_body(void) {
     if (what != NULL && strcmp(what, "busy") == 0) {
         busy();
         return 0;
+    }
+    if (what != NULL && (strcmp(what, "hostfault") == 0 || strcmp(what, "overflow") == 0)) {
+        files(); /* some imports for the report to name */
+        host_crash(what[0] == 'o');
+        fflush(stdout);
+        return 1;
     }
     if (what != NULL && strcmp(what, "player") == 0) {
         player_writes();
