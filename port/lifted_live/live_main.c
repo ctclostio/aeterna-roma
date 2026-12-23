@@ -20,6 +20,7 @@
  * d3d11_bridge.h).
  * --d3d11-speed N: the mask of what the bridge's Map does for speed, 7 (all, the default): 1 aligned shadows, 2 cached
  * resource facts, 4 streaming-load fills (d3d11_bridge.h).
+ * --d3d11-fast-calls 0|1: less work of the bridge's own on its frequent calls (1, the default; d3d11_bridge.h).
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -143,6 +144,7 @@ static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
 static int g_d3d11_range = 1; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h), _ON */
 static unsigned g_d3d11_speed = 7u; /* --d3d11-speed: a mask of D3D11_BRIDGE_SPEED_ (d3d11_bridge.h) */
+static int g_d3d11_fast = 1; /* --d3d11-fast-calls (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -8124,6 +8126,8 @@ int main(int argc, char **argv) {
             g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
         } else if (strcmp(argv[i], "--d3d11-speed") == 0) {
             g_d3d11_speed = (unsigned)atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--d3d11-fast-calls") == 0) {
+            g_d3d11_fast = atoi(argv[i + 1]) != 0;
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--probe-trace") == 0) {
@@ -8228,6 +8232,8 @@ int main(int argc, char **argv) {
             "                         port/lifted_live/d3d11_bridge.h\n"
             "  --d3d11-speed N        what the bridge's Map does for speed, a mask: 1 shadows aligned to 64 bytes, 2\n"
             "                         resource facts kept, 4 shadows filled with streaming loads (7, the default)\n"
+            "  --d3d11-fast-calls 0|1 less work of the bridge's own on its frequent calls (1, the default), or as before (0):\n"
+            "                         port/lifted_live/d3d11_bridge.h\n"
             "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
             INP_STOP_USAGE
             INP_USAGE);
@@ -8240,6 +8246,7 @@ int main(int argc, char **argv) {
     d3d11_bridge_map_ring(0x118b5698u);
     d3d11_bridge_exact_range(g_d3d11_range);
     d3d11_bridge_speed(g_d3d11_speed);
+    d3d11_bridge_fast_calls(g_d3d11_fast);
     crash_init();
 
     if (g_x64) {

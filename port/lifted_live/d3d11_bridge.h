@@ -230,6 +230,11 @@ void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
 #define D3D11_BRIDGE_SPEED_FILL 4u
 void d3d11_bridge_speed(unsigned mask);
 
+/* Less work of the bridge's own on the calls the game makes thousands of a frame (on by default; live.exe
+ * --d3d11-fast-calls 0 turns it off): a Map record is reused instead of allocated and freed (d3d11_bridge.c, above
+ * b11_map_record). The results are the same either way. */
+void d3d11_bridge_fast_calls(int on);
+
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
  * ticks closing regions (made read-only and listed once more), [4] ticks in the fault handler, [5] bytes of open

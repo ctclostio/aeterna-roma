@@ -3227,6 +3227,36 @@ typedef struct b11_mapping {
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
 
+static int b11_fast = 1;
+void d3d11_bridge_fast_calls(int on) { b11_fast = on; }
+
+/* Map's records. An Unmap leaves its record on its thread's list and that thread's next Map takes it, so the game's
+ * hundreds of Map/Unmap pairs a frame make no heap call; Map sets every field. A list keeps at most
+ * B11_SPARE_MAPS, and what a thread holds when it ends is not freed. */
+#define B11_SPARE_MAPS 8u
+static __declspec(thread) b11_mapping *b11_spare;
+static __declspec(thread) uint32_t b11_spares;
+
+static b11_mapping *b11_map_record(void) {
+    b11_mapping *map = b11_spare;
+    if (!b11_fast || map == NULL) {
+        return malloc(sizeof *map);
+    }
+    b11_spare = map->next;
+    --b11_spares;
+    return map;
+}
+
+static void b11_map_done(b11_mapping *map) {
+    if (!b11_fast || b11_spares == B11_SPARE_MAPS) {
+        free(map);
+        return;
+    }
+    map->next = b11_spare;
+    b11_spare = map;
+    ++b11_spares;
+}
+
 typedef struct b11_mirror {
     IUnknown iface;
     volatile LONG ref;
@@ -3997,7 +4027,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     if (FAILED(hr) || g == NULL) {
         return (uint32_t)hr;
     }
-    map = malloc(sizeof *map);
+    map = b11_map_record();
     mir = NULL;
     if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FACTS)) {
         memset(&found.facts, 0, sizeof found.facts); /* asked anew */
@@ -4238,7 +4268,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
             checked = map->mirror;
             type = map->type;
         }
-        free(map);
+        b11_map_done(map);
     }
     t1 = b11_qpc();
     ID3D11DeviceContext_Unmap(self, res, a[2]);
