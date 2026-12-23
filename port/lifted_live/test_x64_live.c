@@ -273,7 +273,8 @@ static void tiles(void) {
     const uint32_t obj = galloc(0x14u, 1), grid = galloc(16u, 1), cells = galloc(2u * 16u * 16u, 1), data = galloc(4u * 1024u, 1),
                    tex = galloc(4u * W * H, 1), device = galloc(0x100u, 1), was = rd32(NATIVE_TILES_DEVICE);
     uint32_t args[10] = {0u}, i, t = 0u;
-    int stopped;
+    uint64_t before[2 * LIVE_NATIVE_N], after[2 * LIVE_NATIVE_N];
+    int stopped, stood;
     for (i = 0u; i < W * H; ++i) {
         if (i % 23u == 0u) { /* b3 0 or 1; x 0-16 (16 is outside the grid), y 0-7 */
             t = (i % 5u == 0u ? 0u : 1u << 24) | (i / 23u % 17u) | (i / 23u % 8u) << 8;
@@ -296,10 +297,16 @@ static void tiles(void) {
     args[9] = H;            /* [esp+0x28] rows */
     g_c->r[LM_EAX] = tex;
     g_c->r[LM_ESI] = obj;
+    stood = live_native_set(0); /* the reference is the lifted function, not the stand-in with the same core */
+    live_native_counts(before);
     stopped = guest_call(NATIVE_TILES_MAPPED_A, 10u, args);
+    live_native_counts(after);
+    live_native_set(stood);
     printf("[t] tiles: stopped %d, %u cells listed, counts %08x, list %08x, edi %u, ebp %u, edx %u\n", stopped,
            rd32(obj + 0xcu), digest(cells, 2u * 16u * 16u), digest(data, 4u * 1024u) ^ digest(tex, 4u * W * H),
            g_c->r[LM_EDI] - tex, g_c->r[LM_EBP], g_c->r[LM_EDX]);
+    /* the --x64 0 run is what the others are held to: there the stand-in (k = 2) must not have run */
+    printf("[t] tiles: the stand-in ran %llu times\n", after[4] - before[4]);
     if (g_x64) {
         printf("[ms] tiles: the native loop ran %lld times, declined %lld\n", g_x64_native_ran[0], g_x64_native_declined[0]);
     }
