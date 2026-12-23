@@ -2475,7 +2475,8 @@ In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lift
 | campaign end turn, "ROUND TIME for AI" | 7.2 s | 272 s (the whole turn) | not measured |
 
 `session.py` routes whole with `--x64 1`: `frontend_pydna` (menu, battle, results, menu, quit, exit code 0; 135 s),
-`custom_battle`, `campaign_end_turn`, `campaign_save`. The main thread is what limits the battle's frames: it runs 85% of
+`custom_battle`, `campaign_end_turn`, `campaign_save`, `frontend_load` (that save from the menu), `campaign_from_menu` (a
+new campaign and its first end turn), `campaign_battle` (a battle inside a campaign, back to the campaign). The main thread is what limits the battle's frames: it runs 85% of
 the time, 45% of it translated code (a third of that one function, `0x1156d710`), 31% the Direct3D bridge, 11% import
 shims (`profile_live.py`, ticks 280-387). `--x64 1` bypassed every
 native stand-in in these runs.
@@ -2483,7 +2484,26 @@ native stand-in in these runs.
 The first custom battle crashed the run, by a defect of the runner that the lifted code's timing had hidden: a
 reservation at a place already taken was granted (`26ed5df`).
 
-Two switches change how the runner answers the game's calls, in both modes, and neither has been measured in the game:
+Then four changes for speed (2026-12-22). The replay ran behind another program's window, where the graphics driver holds
+the game to 30 frames a second (it waits inside Present), so what is compared is the main thread's processor cycles per
+frame over ticks 285-385, read from outside the process; two runs each, one for all four together; the 388 ticks the
+original's in every run:
+
+| `--x64 1` with | main thread, million cycles a frame | whole process |
+|---|---|---|
+| all four on | 30.7 (30.6-30.7, three runs) | 99 |
+| `--x64-native 0` | 34.7 | 97 |
+| `--d3d11-speed 0` | 33.0 | 95 |
+| `--import-fast 0` | 31.3 | 114 |
+| `--d3d11-exact-range 0` | 28.6 (27.8-29.4) | 94 |
+| `--one-wait 1` | 30.2 | 96 |
+| all four off | 36.2 (one run) | 106 |
+
+The exact range costs more than it saves, so it is off by default since. It was safe: `--d3d11-exact-range check` compared
+187,841 locked ranges of the replay and found nothing written outside one, and `--d3d11-check-unmaps 1` found no byte of
+122,330 Unmaps different on the GPU. Frames a second with the window in front have not been measured since these changes.
+
+Two switches change how the runner answers the game's calls, in both modes:
 `--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
 `CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks
 Windows for the one object of an `INFINITE` wait that is not alertable, alertably, instead of for it and the stop event;
@@ -2497,7 +2517,7 @@ core applies a run of equal texels in one step (the recorded frame: 960 x 540 te
 grows the array the rest of that call runs translated. `--x64-native 0` turns it off. Without `--x64 1` the same core,
 with its run step, is the `1156d710` stand-in, on by default (`--native-skip 1156d710` turns that off). Measured 2026-12-22 on one core,
 the function alone, both ways in `test_x64.exe` (`check_x64.py nativebench`): the recorded frame 1,804 us translated and
-266 us native (6.8x), a made-up one 1,355 and 292 us (4.6x). **Not measured in the game.** `check_x64.py native` compares
+266 us native (6.8x), a made-up one 1,355 and 292 us (4.6x); in the game, the table above. `check_x64.py native` compares
 it with the translated code from 2,000 made-up states and the recorded calls at those two points (0 differences);
 `test_native32` and `test_native64` hold the core to the original's bytes and the lifted function (`<image> tiles`).
 

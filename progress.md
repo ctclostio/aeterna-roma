@@ -1199,6 +1199,16 @@ evidence: `port/lifted_live/milestones.json`.
   - Scripted input counted frames of a build at 5 to 30 a second: `--input`
     now counts at most 30 a second and has `wait:S` (`8b36b77`).
   - A stop's report prints the guest's return addresses.
+  - Four lanes (`lane/w-bridge`, `-tiles`, `-imports`, `-play`), each reviewed
+    by a second reader. Speed: the texel loop of `0x1156d710` as native C under
+    `--x64 1`, faster fills of `Map`'s shadows, import counters per thread;
+    together 21% fewer main-thread cycles a frame in the Pydna battle (one run
+    of the old behaviour), its ticks the original's in every run. Play: a guest
+    message box is shown and answered, a write outside the profile does not end
+    the run, a crash leaves a report and a minidump, `play.py` runs the
+    translated build (`--lifted`: the reference) and `play.cmd` starts it.
+  - Not done: a person's session; the options screen, alt-tab, minimise and
+    long sessions, which no route covers.
 - [x] Eight lanes (2026-12-12), `docs/m5_hand_order.md`'s waves 0 and 1, the
   decision-A tooling and the decision-B pilot (the owner's decisions A-G of
   2026-12-12), merged on `lane/t-integ` from `95069bf` in the order
