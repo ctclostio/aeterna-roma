@@ -2316,6 +2316,36 @@ static DWORD WINAPI stopped_thread(void *p) {
     x->back = 1;
     return 0;
 }
+/* A release that has served a sleeper but not posted yet, stopped there; the sleeper's time runs out, and another thread
+ * goes to sleep. The post is as good for that one, so the first must still end by its time-out, before any post. */
+static int shim_sem_handover_check(void) {
+    sem_x a, b;
+    HANDLE ta, tb;
+    psem *p;
+    uint32_t s;
+    int bad;
+    O = &SHIMS;
+    s = O->sem_new(0, 5, NULL);
+    p = psem_of(s);
+    ta = sem_sleep(&a, s, 150u, 0);
+    bad = p == NULL || _InterlockedExchangeAdd(&p->count, 1) != -1; /* the first half of ReleaseSemaphore(s, 1) */
+    Sleep(200u);
+    bad |= WaitForSingleObject(ta, 0u) != WAIT_TIMEOUT; /* it waits for the post it was promised */
+    tb = sem_sleep(&b, s, INFINITE, 0);
+    bad |= WaitForSingleObject(ta, 2000u) != WAIT_OBJECT_0 || a.r != WAIT_TIMEOUT;
+    ReleaseSemaphore(p->host, 1, NULL); /* the second half */
+    bad |= WaitForSingleObject(tb, 2000u) != WAIT_OBJECT_0 || b.r != WAIT_OBJECT_0;
+    bad |= p->count != 0 || p->state != PSEM_OPEN;
+    printf("%s a time-out against a release that has not posted yet, and a sleeper after it: %08x and %08x\n", bad ? "FAILED  " : "same    ",
+           a.r, b.r);
+    if (!bad) {
+        join(ta);
+        join(tb);
+        O->close_sem(s);
+    }
+    return bad;
+}
+
 #define STOP_CASES 12u
 static int shim_stop_check(int one_wait) {
     static const char *const what[STOP_CASES] = {
@@ -2545,6 +2575,10 @@ int main(int argc, char **argv) {
         if (!bad) {
             printf("same     %s (%d values%s)\n", name, w.n, differ ? ", notes above" : "");
         }
+    }
+    if (only == NULL || strstr("semaphore", only) != NULL) {
+        failed += shim_sem_handover_check();
+        ++ran;
     }
     if (only == NULL || strcmp(only, "stop") == 0) {
         failed += shim_stop_check(0);

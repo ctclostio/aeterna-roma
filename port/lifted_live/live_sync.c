@@ -374,8 +374,9 @@ SHIM(ReleaseMutex) { uint32_t r = (uint32_t)ReleaseMutex(H(a[0])); if (r == 0u) 
  * count is what a wait can take; below 0 it is minus the sleepers no release has served. A thread that has to sleep
  * takes 1 from it and waits on the place's host semaphore, and a release that finds it below 0 posts there for as many
  * as it serves: posts and served sleepers are always equally many. A sleeper that gives up (a time-out, a queued call)
- * puts its 1 back while count is below 0; when it is not, a release has served it, so it takes its post instead. The
- * host semaphore is made at the place's first sleep and stays with the place.
+ * puts its 1 back while count is below 0; when it is not, a release has served it, so it takes its post instead. A
+ * thread that went to sleep since may take that post first; then count is below 0 again, so the one that gives up looks
+ * at both in turn. The host semaphore is made at the place's first sleep and stays with the place.
  *
  * state: 1 while the handle is open, and 2 for each thread that sleeps or is about to. A place is used again only when
  * both are gone, so no post meant for one semaphore's sleeper can wake one of the next in the same place.
@@ -553,14 +554,18 @@ static uint32_t psem_wait(uint32_t h, uint32_t ms, uint32_t alertable) {
     }
     r = wait_host(p->host, ms, alertable);
     if (r == WAIT_TIMEOUT || r == WAIT_IO_COMPLETION) {
-        for (old = p->count; old < 0; old = seen) {
-            seen = _InterlockedCompareExchange(&p->count, old + 1, old);
-            if (seen == old) {
-                psem_awake(p);
-                return r;
+        uint32_t post;
+        do {
+            for (old = p->count; old < 0; old = seen) {
+                seen = _InterlockedCompareExchange(&p->count, old + 1, old);
+                if (seen == old) {
+                    psem_awake(p);
+                    return r;
+                }
             }
-        }
-        r = wait_host(p->host, INFINITE, 0u);
+            post = wait_host(p->host, 1u, 0u);
+        } while (post == WAIT_TIMEOUT);
+        r = post;
     }
     psem_awake(p);
     return r;

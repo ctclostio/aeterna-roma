@@ -2543,8 +2543,9 @@ ReleaseSemaphore, CreateSemaphoreA and CloseHandle, 7.5% in listing the pages wr
   sleeps (0, the default). `WaitForMultipleObjects` and `DuplicateHandle` of such a semaphore stop the run; the image
   waits on several objects in two places, for the standard input with libcurl's socket event (`0x10f36900`) and for events
   (`0x1167c9e0`), and duplicates only the CRT's files. `check_sync.py` runs
-  them beside Windows' own, the loop pattern and a close under a sleeper among the cases: 1,110 values the same, 11
-  deliberate errors all caught.
+  them beside Windows' own, the loop pattern and a close under a sleeper among the cases: 1,110 values the same. A
+  review found that a timed wait could lose the post it was promised to a later sleeper and then wait without limit; it
+  now looks at both in turn (`shim_sem_handover_check` holds a release at that point). 13 deliberate errors, all caught.
 
 Two switches change how the runner answers the game's calls, in both modes:
 `--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
