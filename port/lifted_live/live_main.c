@@ -15,7 +15,8 @@
  * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
  * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
  * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only the range
- * they locked (1, the default), and whether writes outside it stop the run (check; d3d11_bridge.h).
+ * they locked (1), every page written as elsewhere (0, the default: in the Pydna battle 1 cost the main thread 7% more
+ * cycles a frame), or as 0 with writes outside the range stopping the run (check; d3d11_bridge.h).
  * --d3d11-speed N: the mask of what the bridge's Map does for speed, 7 (all, the default): 1 aligned shadows, 2 cached
  * resource facts, 4 streaming-load fills (d3d11_bridge.h).
  *
@@ -139,7 +140,7 @@ static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
-static int g_d3d11_range = 1; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
+static int g_d3d11_range = 0; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
 static unsigned g_d3d11_speed = 7u; /* --d3d11-speed: a mask of D3D11_BRIDGE_SPEED_ (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
@@ -8049,7 +8050,7 @@ int main(int argc, char **argv) {
             d3d11_bridge_check_unmaps(g_d3d11_check);
         } else if (strcmp(argv[i], "--d3d11-exact-range") == 0) {
             const char *v = argv[i + 1];
-            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0, 1 (the default) or check");
+            if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0 (the default), 1 or check");
             g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
         } else if (strcmp(argv[i], "--d3d11-speed") == 0) {
             g_d3d11_speed = (unsigned)atoi(argv[i + 1]);
@@ -8146,7 +8147,7 @@ int main(int argc, char **argv) {
             "  --probe-trace-last <n> keep the last n probe hits instead of the first 1048576\n"
             "  --import-times-at A:N  time import calls from the N-th hit of the probe at A (with --probe-trace) to the report\n"
             "  --d3d11-exact-range V  a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies the range they locked\n"
-            "                         (1, the default), as every other Unmap (0), or as 0 and stops where the game wrote\n"
+            "                         (1), as every other Unmap (0, the default), or as 0 and stops where the game wrote\n"
             "                         outside the range (check): port/lifted_live/d3d11_bridge.h\n"
             "  --d3d11-speed N        what the bridge's Map does for speed, a mask: 1 shadows aligned to 64 bytes, 2\n"
             "                         resource facts kept, 4 shadows filled with streaming loads (7, the default)\n"
