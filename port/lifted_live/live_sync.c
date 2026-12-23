@@ -408,7 +408,8 @@ static volatile LONG64 g_psem_free;    /* the first free place's number + 1, and
  * wake-up comes from another thread and a little later. A served sleeper keeps its place from being used again until
  * it has its post (state), and the host semaphore stays with the place, so a late post finds the right sleeper.
  *
- * The ring: a producer takes its places by moving g_waker_tail (never more than WAKER_RING ahead of the posts made)
+ * The ring: a producer takes its places by moving g_waker_tail (never more than g_waker_cap ahead of the posts made;
+ * a release that finds no room makes its posts itself)
  * and then writes them; the waker empties a place before it counts it as made, and waits for a place taken and not yet
  * written. g_waker_awake is 0 while the waker sleeps or is about to: it clears it and then looks at the ring once
  * more, a producer writes and then looks at it, so one of the two sees the other. */
@@ -418,8 +419,10 @@ static int g_sem_waker;                 /* --sem-waker */
 static uint32_t g_sem_waker_own = 1u;   /* --sem-waker-own */
 static volatile LONG64 g_waker_tail;    /* places taken */
 static volatile LONG64 g_waker_head;    /* posts made: the waker alone writes it */
+static LONG64 g_waker_cap = WAKER_RING; /* the most posts waiting in the ring (test_live_sync.c sets a small one) */
 static HANDLE volatile g_waker_post[WAKER_RING];
 static volatile LONG g_waker_awake;
+static volatile LONG g_waker_pause;     /* test_live_sync.c: milliseconds the waker stays between an empty ring and its sleep */
 static INIT_ONCE g_waker_once = INIT_ONCE_STATIC_INIT;
 static volatile LONG64 g_waker_n[3];    /* posts handed over; times the waker was woken; posts made by the thread for a full ring */
 static __declspec(thread) uint64_t t_post_at;
@@ -438,6 +441,9 @@ static DWORD WINAPI waker_thread(void *unused) {
             }
             ReleaseSemaphore(h, 1, NULL);
             g_waker_head = ++head;
+        }
+        if (g_waker_pause != 0) {
+            Sleep((DWORD)g_waker_pause);
         }
         _InterlockedExchange(&g_waker_awake, 0);
         if (head != g_waker_tail) {
@@ -465,7 +471,7 @@ static void psem_post(psem *p, LONG k) {
         if (t_post_row >= g_sem_waker_own && InitOnceExecuteOnce(&g_waker_once, waker_start, NULL, NULL)) {
             LONG64 at = g_waker_tail, seen;
             LONG i;
-            while (at + k - g_waker_head <= WAKER_RING) {
+            while (at + k - g_waker_head <= g_waker_cap) {
                 seen = _InterlockedCompareExchange64(&g_waker_tail, at + k, at);
                 if (seen != at) {
                     at = seen;
