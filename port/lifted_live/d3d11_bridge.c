@@ -1325,6 +1325,14 @@ typedef struct b11_notifier {
     uint32_t index, serial; /* the object entry this stands for */
 } b11_notifier;
 
+/* What Map asks about a resource, none of which changes while it lives: read at its first Map (b11_read_facts) and
+ * kept in its object's entry, which b11_retire clears. */
+typedef struct b11_facts {
+    uint8_t known, dim, usage, planar; /* D3D11_RESOURCE_DIMENSION, D3D11_USAGE */
+    uint32_t units; /* buffer: ByteWidth; 2D texture: the rows of subresource 0's mapping; 3D: its depth */
+    struct b11_mirror *mirror; /* once made: the resource's private data, so it lives as long as the resource */
+} b11_facts;
+
 /* A guest object is two dwords of guest memory: the guest vtable, and the index of its entry here. */
 typedef struct b11_object {
     IUnknown *host; /* NULL: free entry */
@@ -1335,6 +1343,7 @@ typedef struct b11_object {
     uint32_t owner;  /* serial of the object this one is a part of and goes with; 0: a COM object of its own */
     uint32_t next;   /* index + 1 of the next entry in the hash chain, or in the free list */
     uint8_t kind;    /* widest interface this pointer has been handed to the guest as */
+    b11_facts facts; /* of an ID3D11Resource */
 } b11_object;
 
 /* A string a reflection returned, copied to guest memory for as long as the reflection lives. */
@@ -1607,6 +1616,7 @@ static uint32_t b11_vtbl_of(int kind) {
 typedef struct b11_found {
     uint32_t index, serial, owner, blob;
     int kind;
+    b11_facts facts;
 } b11_found;
 
 static int b11_alive(const b11_found *f) { return b11_obj[f->index].host != NULL && b11_obj[f->index].serial == f->serial; }
@@ -1748,6 +1758,7 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
                 f->owner = o->owner;
                 f->blob = o->blob;
                 f->kind = kind;
+                f->facts = o->facts;
             }
         }
     }
@@ -3456,22 +3467,6 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
 }
 static IUnknownVtbl b11_mirror_vtbl = {b11_mirror_qi, b11_mirror_addref, b11_mirror_release};
 
-static int b11_dynamic(ID3D11Resource *res) {
-    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
-    ID3D11Resource_GetType(res, &dim);
-    if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
-        D3D11_BUFFER_DESC d;
-        ID3D11Buffer_GetDesc((ID3D11Buffer *)res, &d);
-        return d.Usage == D3D11_USAGE_DYNAMIC;
-    }
-    if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
-        D3D11_TEXTURE2D_DESC d;
-        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
-        return d.Usage == D3D11_USAGE_DYNAMIC;
-    }
-    return 0;
-}
-
 /* A guest block for a shadow of `size` bytes at an address aligned to 64 bytes (the guest heap's are 8 mod 16;
  * a host mapping is aligned to at least 16): returns that address, and *raw is the block to free; 0 when there is
  * none. */
@@ -3642,19 +3637,86 @@ static int b11_map_size(ID3D11Resource *res, UINT sub, const D3D11_MAPPED_SUBRES
     }
 }
 
+static void b11_read_facts(ID3D11Resource *res, b11_facts *f) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    memset(f, 0, sizeof *f);
+    f->known = 1u;
+    ID3D11Resource_GetType(res, &dim);
+    f->dim = (uint8_t)dim;
+    switch (dim) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER: {
+        D3D11_BUFFER_DESC d;
+        ID3D11Buffer_GetDesc((ID3D11Buffer *)res, &d);
+        f->units = d.ByteWidth;
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D: {
+        D3D11_TEXTURE1D_DESC d;
+        ID3D11Texture1D_GetDesc((ID3D11Texture1D *)res, &d);
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D: {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
+        f->units = d.Height != 0u ? d.Height : 1u;
+        if (b11_block_compressed(d.Format)) {
+            f->units = (f->units + 3u) / 4u;
+        }
+        f->planar = (uint8_t)planar(d.Format);
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D: {
+        D3D11_TEXTURE3D_DESC d;
+        ID3D11Texture3D_GetDesc((ID3D11Texture3D *)res, &d);
+        f->units = d.Depth != 0u ? d.Depth : 1u;
+        f->usage = (uint8_t)d.Usage;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* The mapped bytes of a subresource: b11_map_size, without asking the resource again for subresource 0. */
+static int b11_size_of(const b11_facts *f, ID3D11Resource *res, UINT sub, const D3D11_MAPPED_SUBRESOURCE *m, size_t *size) {
+    if (sub != 0u) {
+        return b11_map_size(res, sub, m, size);
+    }
+    switch (f->dim) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER:
+        *size = f->units;
+        return 1;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
+        *size = m->RowPitch;
+        return m->RowPitch != 0u;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+        *size = (size_t)m->RowPitch * f->units;
+        return m->RowPitch != 0u && !f->planar;
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D:
+        *size = (size_t)m->DepthPitch * f->units;
+        return m->DepthPitch != 0u;
+    default:
+        return 0;
+    }
+}
+
 B11_FN(ID3D11DeviceContext, Map) {
     g32_D3D11_MAPPED_SUBRESOURCE *g = B11_P(5);
     D3D11_MAPPED_SUBRESOURCE m;
-    ID3D11Resource *res;
+    ID3D11Resource *res = NULL;
     b11_mapping *map;
     b11_mirror *mir;
     size_t size = 0u;
     uint32_t shadow = 0u, raw = 0u;
-    int bad = 0;
+    b11_found found;
+    b11_facts facts;
     HRESULT hr;
     B11_SELF(ID3D11DeviceContext)
-    res = b11_arg(a[1], K_ID3D11Resource, &bad);
-    if (bad) {
+    memset(&found, 0, sizeof found);
+    if (a[1] != 0u && (res = b11_lookup(a[1], K_ID3D11Resource, &found)) == NULL) {
         return (uint32_t)E_INVALIDARG;
     }
     memset(&m, 0, sizeof m);
@@ -3664,9 +3726,14 @@ B11_FN(ID3D11DeviceContext, Map) {
     }
     map = malloc(sizeof *map);
     mir = NULL;
-    if (map != NULL && b11_map_size(res, a[2], &m, &size) && size <= 0x7fffffffu) {
-        if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && b11_dynamic(res)) {
-            mir = b11_mirror_of(res, size);
+    facts = found.facts;
+    if (!facts.known) {
+        b11_read_facts(res, &facts);
+    }
+    if (map != NULL && b11_size_of(&facts, res, a[2], &m, &size) && size <= 0x7fffffffu) {
+        if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && facts.usage == D3D11_USAGE_DYNAMIC &&
+            (facts.dim == D3D11_RESOURCE_DIMENSION_BUFFER || facts.dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D)) {
+            mir = facts.mirror != NULL && facts.mirror->size == size ? facts.mirror : b11_mirror_of(res, size);
         }
         shadow = mir != NULL ? mir->shadow : b11_shadow_alloc(size, &raw);
     }
@@ -3676,6 +3743,14 @@ B11_FN(ID3D11DeviceContext, Map) {
         b11_host.stop("ID3D11DeviceContext::Map: subresource %u (%u bytes a row, %u a slice) cannot be shadowed in guest memory", a[2],
                     m.RowPitch, m.DepthPitch);
         return (uint32_t)E_OUTOFMEMORY;
+    }
+    if (!found.facts.known || (mir != NULL && found.facts.mirror != mir)) {
+        facts.mirror = mir != NULL ? mir : facts.mirror;
+        EnterCriticalSection(&b11_lock);
+        if (b11_alive(&found)) {
+            b11_obj[found.index].facts = facts;
+        }
+        LeaveCriticalSection(&b11_lock);
     }
     if (mir == NULL) {
         b11_held(&b11_map_bytes, &b11_map_peak, (LONG64)size);

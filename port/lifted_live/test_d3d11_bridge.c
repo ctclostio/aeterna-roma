@@ -1408,6 +1408,38 @@ static void test_dynamic_maps(void) {
  * first): a write into that page through either map reaches its buffer whatever the other map's first fill or
  * Unmap does in between. Both orders of Unmap, and B's first map (filled from its initial data) while A's map
  * is open. */
+/* What Map keeps about a resource goes with it: a dynamic buffer released, and others of other sizes and kinds made
+ * in its place, each mapped twice, are mapped as themselves. */
+static void test_facts(void) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *m = gmem(12u), buf, staging, maps = live_maps(), i, k;
+    d3d11_bridge_shadows_t before, held;
+    uint8_t model[4096];
+    for (k = 0u; k < 3u; ++k) {
+        const uint32_t size = 1024u + 1024u * k;
+        d3d11_bridge_shadows(&before);
+        *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+        buf = *g_out;
+        *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+        staging = *g_out;
+        for (i = 0u; i < 2u; ++i) {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+            memset(model, (int)(k * 2u + i + 1u), size);
+            memcpy(GP(m[0]), model, size);
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+            CHECK(buffer_holds(buf, staging, model, size));
+        }
+        d3d11_bridge_shadows(&held);
+        CHECK(held.mirrors == before.mirrors + 1u && held.mirror_bytes == before.mirror_bytes + size);
+        CHECK(RELEASE(buf) == 0u && RELEASE(staging) == 0u);
+        CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    }
+    CHECK(live_maps() == maps);
+    no_stop();
+}
+
 static void test_shared_page(void) {
     const uint32_t size = 256u << 10;
     D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
@@ -2840,6 +2872,7 @@ int main(int argc, char **argv) {
     test_render();
     test_maps();
     test_dynamic_maps();
+    test_facts();
     test_shared_page();
     test_checked_unmaps();
     test_guarded_regions();
