@@ -153,7 +153,8 @@ uint32_t d3d11_bridge_live_maps(void);
 uint32_t d3d11_bridge_display_refusals(void);
 
 /* Guest heap held by Map's shadow blocks, in the sizes the bridge asked galloc for: the mirrors of dynamic resources
- * (one each, for the resource's lifetime) and the shadows of the other maps until their Unmap; now and at most. */
+ * (one each, for the resource's lifetime) and the shadows of the other maps until their Unmap; now and at most. The
+ * blocks are 63 bytes longer, to align the shadows to 64 bytes. */
 typedef struct d3d11_bridge_shadows {
     uint32_t mirrors;
     uint64_t mirror_bytes, mirror_peak, map_bytes, map_peak;

@@ -162,6 +162,19 @@ static void gfree(uint32_t p) {
     b->live = 0;
     LeaveCriticalSection(&g_lock);
 }
+/* The block the address is in: a shadow starts at the first address of its block aligned to 64 bytes. */
+static block *block_holding(uint32_t p) {
+    block *found = NULL;
+    uint32_t i;
+    EnterCriticalSection(&g_lock);
+    for (i = 0u; i < g_nblocks && found == NULL; ++i) {
+        if (p >= g_blocks[i].addr && p - g_blocks[i].addr < g_blocks[i].size) {
+            found = &g_blocks[i];
+        }
+    }
+    LeaveCriticalSection(&g_lock);
+    return found;
+}
 /* The guest's own allocations. */
 static void *gmem(uint32_t size) { return GP(guest_alloc(size, 1, 0)); }
 static uint32_t gput(const void *data, uint32_t size) {
@@ -717,7 +730,7 @@ static void check_halves(uint32_t tex, uint32_t left, uint32_t right) {
         }
     }
     CALL(g_ctx, ID3D11DeviceContext, Unmap, staging, 0u);
-    CHECK(live_maps() == maps && block_at(m[0]) != NULL && !block_at(m[0])->live); /* the shadow is freed */
+    CHECK(live_maps() == maps && block_holding(m[0]) != NULL && !block_holding(m[0])->live); /* the shadow is freed */
     CHECK(RELEASE(staging) == 0u);
     CALL0(g_ctx, ID3D11DeviceContext, Flush);
     CHECK(live_objects() == objects - 1u);
@@ -1203,10 +1216,10 @@ static void test_maps(void) {
     t2 = *g_out;
     CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, t2, 0u, D3D11_MAP_READ, 0u, G(m)));
     CHECK(m[1] >= 8u && memcmp(GP(m[0]), pattern, 8u) == 0 && memcmp(GP(m[0] + m[1]), pattern + 8, 8u) == 0);
-    CHECK(block_at(m[0])->size == 2u * m[1]);
+    CHECK(block_holding(m[0])->size == 2u * m[1] + 63u);
     CALL(g_ctx, ID3D11DeviceContext, Unmap, t2, 0u);
     CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, t2, 1u, D3D11_MAP_READ, 0u, G(m)));
-    CHECK(memcmp(GP(m[0]), pattern + 50, 4u) == 0 && block_at(m[0])->size == m[1]);
+    CHECK(memcmp(GP(m[0]), pattern + 50, 4u) == 0 && block_holding(m[0])->size == m[1] + 63u);
     CALL(g_ctx, ID3D11DeviceContext, Unmap, t2, 1u);
     /* A failed Map leaves nothing behind: a staging texture cannot be mapped WRITE_DISCARD. */
     i = live_maps();
@@ -1416,7 +1429,7 @@ static void test_shared_page(void) {
     CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
     staging = *g_out;
     /* The harness's heap never reuses an address: A's shadow, made next, starts half a page in, and B's (made
-     * at B's first map) follows it 16 bytes on, on A's last page. */
+     * at B's first map) follows it 128 bytes on, on A's last page. */
     {
         const uint32_t pad = (0x800u - g_top) & 4095u;
         if (pad != 0u) {
@@ -1432,7 +1445,8 @@ static void test_shared_page(void) {
     put(ma[0], model_a, size - 8u, 8u, 7u);
     CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, b, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(mb)));
     CHECK(memcmp(GP(mb[0]), model_b, size) == 0);
-    CHECK(mb[0] == ma[0] + size + 16u && (ma[0] + size - 1u) / 4096u == mb[0] / 4096u);
+    CHECK(ma[0] % 64u == 0u && mb[0] % 64u == 0u); /* shadows are aligned to 64 bytes */
+    CHECK(mb[0] == ma[0] + size + 128u && (ma[0] + size - 1u) / 4096u == mb[0] / 4096u);
 #ifdef TEST_LIVE
     {
         /* Both mirrors keep a record of written pages (watched memory). */

@@ -3081,7 +3081,7 @@ typedef struct b11_mapping {
     ID3D11DeviceContext *ctx;
     ID3D11Resource *res;
     UINT sub;
-    uint32_t shadow;
+    uint32_t shadow, raw; /* the address the guest has and, for a temporary shadow, the block it is in */
     void *host;
     size_t size;
     int write;
@@ -3093,7 +3093,7 @@ typedef struct b11_mapping {
 typedef struct b11_mirror {
     IUnknown iface;
     volatile LONG ref;
-    uint32_t shadow;
+    uint32_t shadow, raw; /* as b11_mapping's */
     size_t size;
     int filled;
     /* The pages wholly inside the shadow when the host watches them and the mirror is large enough to pay
@@ -3442,7 +3442,7 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
             ReleaseSRWLockExclusive(&b11_guard_lock);
         }
         if (m->shadow != 0u) {
-            b11_host.gfree(m->shadow);
+            b11_host.gfree(m->raw);
             InterlockedDecrement(&b11_mirror_n);
             b11_held(&b11_mirror_bytes, &b11_mirror_peak, -(LONG64)m->size);
         }
@@ -3472,6 +3472,14 @@ static int b11_dynamic(ID3D11Resource *res) {
     return 0;
 }
 
+/* A guest block for a shadow of `size` bytes at an address aligned to 64 bytes (the guest heap's are 8 mod 16;
+ * a host mapping is aligned to at least 16): returns that address, and *raw is the block to free; 0 when there is
+ * none. */
+static uint32_t b11_shadow_alloc(size_t size, uint32_t *raw) {
+    *raw = b11_host.galloc((size != 0u ? (uint32_t)size : 1u) + 63u, 0);
+    return *raw != 0u ? (*raw + 63u) & ~63u : 0u;
+}
+
 /* The resource's mirror of `size` bytes, made on first use; NULL when it cannot have one. The returned
  * pointer stays valid while the resource lives (the resource holds the reference). */
 static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
@@ -3490,7 +3498,7 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
     m->iface.lpVtbl = &b11_mirror_vtbl;
     m->ref = 1;
     m->size = size;
-    m->shadow = b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+    m->shadow = b11_shadow_alloc(size, &m->raw);
     if (m->shadow != 0u) {
         InterlockedIncrement(&b11_mirror_n);
         b11_held(&b11_mirror_bytes, &b11_mirror_peak, (LONG64)size);
@@ -3641,7 +3649,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     b11_mapping *map;
     b11_mirror *mir;
     size_t size = 0u;
-    uint32_t shadow = 0u;
+    uint32_t shadow = 0u, raw = 0u;
     int bad = 0;
     HRESULT hr;
     B11_SELF(ID3D11DeviceContext)
@@ -3660,7 +3668,7 @@ B11_FN(ID3D11DeviceContext, Map) {
         if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && b11_dynamic(res)) {
             mir = b11_mirror_of(res, size);
         }
-        shadow = mir != NULL ? mir->shadow : b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+        shadow = mir != NULL ? mir->shadow : b11_shadow_alloc(size, &raw);
     }
     if (shadow == 0u) {
         free(map);
@@ -3687,6 +3695,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     map->res = res;
     map->sub = a[2];
     map->shadow = shadow;
+    map->raw = raw;
     map->host = m.pData;
     map->size = size;
     map->write = a[3] != D3D11_MAP_READ;
@@ -3798,7 +3807,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
             b11_count_copy(1u, map->size);
         }
         if (map->mirror == NULL) {
-            b11_host.gfree(map->shadow);
+            b11_host.gfree(map->raw);
             b11_held(&b11_map_bytes, &b11_map_peak, -(LONG64)map->size);
         } else if (b11_check && map->write) {
             checked = map->mirror;
