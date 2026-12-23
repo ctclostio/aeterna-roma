@@ -2394,10 +2394,10 @@ to.
 ## The game's code translated to x64 (`live.exe --x64 1`)
 
 `scripts/lift/x64/translate.py` turns every instruction of the live build's functions (6,829,104 instructions of 93,107
-functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB, made in about 9 s; `build_live.py` makes
+functions) into x64 machine code, `generated/lifted/x64/game_x64.bin` (51.4 MB of code in a file of 106 MB, made in about 9 s; `build_live.py` makes
 it again when `encode.py`, `translate.py`, the image, the functions, the probes or capstone's version change).
-`live.exe --x64 1` runs that code in place of the lifted functions. It is off by default and **has not run in the game
-yet** (2026-12-21; the runner's own loop has, around the C runtime: `live` below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
+`live.exe --x64 1` runs that code in place of the lifted functions. It is off by default. It first ran in the game on
+2026-12-22 ("In the game" below). It is a separate axis: nothing of the ledger, the lifted functions or their counts changes, and the
 lifted functions stay the reference it is checked against and the fallback it uses.
 
 It is not a decompilation. No source comes out of it, and it still needs the 32-bit address space below 4 GiB.
@@ -2460,11 +2460,29 @@ Speed, on one performance core (time-stamp cycles; lifted functions with their l
 | `11448b61` | 214 | 754 | 159 | 260 |
 
 About 130 cycles of each x64 call are the way in and out, which calls between translated functions do not have. Over
-647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45. What that does
-to frames, ticks and loading is not known until it runs in the game.
+647 runs of 500 instructions or more from random states it is 1.69 cycles per instruction against 9.45.
 
-Not done: a check that an x64 run of the Pydna replay has the original's 388 ticks; the gate with `--x64 1`;
-`--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
+In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lifted figures are the same build without
+`--x64 1`, or the earlier run named):
+
+| | `--x64 1` | lifted | the original |
+|---|---|---|---|
+| `compare_orig.py`: DLL start-up, `entry_point` to 100ed3c0 and to 1169b63d | 0 dwords differ; 61,265 and 61,471 import calls in the same order | the same | |
+| Pydna replay, 388 ticks against `20261201_212129` | 388 identical | 388 identical | |
+| the game's TIME TO FIRST FRAME | 11 s | 79 s (2026-12-21) | 9 s |
+| the replay's battle, frames 250-1200, in front | 94.6 a second | 20.8 | 213 |
+| ticks a second in it | 10.05 | 7.8 (it lost the foreground) | 10.16 |
+| campaign end turn, "ROUND TIME for AI" | 7.2 s | 272 s (the whole turn) | not measured |
+
+`session.py` routes whole with `--x64 1`: `frontend_pydna` (menu, battle, results, menu, quit, exit code 0; 135 s),
+`custom_battle`, `campaign_end_turn`, `campaign_save`. The main thread is what limits the battle's frames: it runs 85% of
+the time, 45% of it translated code (a third of that one function, `0x1156d710`), 31% the Direct3D bridge, 11% import
+shims (`profile_live.py`, ticks 280-387). `--x64 1` bypasses every native stand-in.
+
+The first custom battle crashed the run, by a defect of the runner that the lifted code's timing had hidden: a
+reservation at a place already taken was granted (`26ed5df`).
+
+Not done: the gate with `--x64 1`; `--max-insns`, `--trace`, `--profile-top`, `--cov-out`, `--native-capture`, `--lua-native` and `--lua-trace`, which
 `--x64 1` refuses. `profile_live.py -- --x64 1` profiles translated code (`check_x64.py profile` checks the sampler), and
 `compare_orig.py --x64 1` and `compare_orig.py --entry --x64 1` hold its start-up to the original's.
 
