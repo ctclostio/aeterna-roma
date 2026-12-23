@@ -16,6 +16,8 @@
  * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
  * --d3d11-exact-range 0|1|check: whether a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies only the range
  * they locked (1, the default), and whether writes outside it stop the run (check; d3d11_bridge.h).
+ * --d3d11-speed N: the mask of what the bridge's Map does for speed, 7 (all, the default): 1 aligned shadows, 2 cached
+ * resource facts, 4 streaming-load fills (d3d11_bridge.h).
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -135,6 +137,7 @@ static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
 static int g_d3d11_range = 1; /* --d3d11-exact-range: a D3D11_BRIDGE_RANGE_ mode (d3d11_bridge.h) */
+static unsigned g_d3d11_speed = 7u; /* --d3d11-speed: a mask of D3D11_BRIDGE_SPEED_ (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -7390,6 +7393,8 @@ int main(int argc, char **argv) {
             const char *v = argv[i + 1];
             if (strcmp(v, "0") != 0 && strcmp(v, "1") != 0 && strcmp(v, "check") != 0) die("--d3d11-exact-range: 0, 1 (the default) or check");
             g_d3d11_range = v[0] == 'c' ? D3D11_BRIDGE_RANGE_CHECK : v[0] - '0';
+        } else if (strcmp(argv[i], "--d3d11-speed") == 0) {
+            g_d3d11_speed = (unsigned)atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--probe-trace") == 0) {
@@ -7476,6 +7481,8 @@ int main(int argc, char **argv) {
             "  --d3d11-exact-range V  a WRITE_NO_OVERWRITE Unmap of the game's buffer wrappers copies the range they locked\n"
             "                         (1, the default), as every other Unmap (0), or as 0 and stops where the game wrote\n"
             "                         outside the range (check): port/lifted_live/d3d11_bridge.h\n"
+            "  --d3d11-speed N        what the bridge's Map does for speed, a mask: 1 shadows aligned to 64 bytes, 2\n"
+            "                         resource facts kept, 4 shadows filled with streaming loads (7, the default)\n"
             "  --import-sites 1       in that window, also the main thread's import calls by call site, with processor time\n"
             INP_STOP_USAGE
             INP_USAGE);
@@ -7486,6 +7493,7 @@ int main(int argc, char **argv) {
     /* The pinned DLL's two buffer Map wrappers, returning from their call of 0x114633d0 (d3d11_bridge.c). */
     d3d11_bridge_map_sites(0x11474878u, 0x11474998u);
     d3d11_bridge_exact_range(g_d3d11_range);
+    d3d11_bridge_speed(g_d3d11_speed);
 
     if (g_x64) {
         x64_options();

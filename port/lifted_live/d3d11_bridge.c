@@ -50,6 +50,7 @@
 #include <d3dcompiler.h>
 #include <dxgi.h>
 #include <dxgidebug.h>
+#include <immintrin.h>
 #pragma warning(pop)
 
 #undef INITGUID
@@ -3581,12 +3582,46 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
 }
 static IUnknownVtbl b11_mirror_vtbl = {b11_mirror_qi, b11_mirror_addref, b11_mirror_release};
 
+static unsigned b11_speed_on = D3D11_BRIDGE_SPEED_ALIGN | D3D11_BRIDGE_SPEED_FACTS | D3D11_BRIDGE_SPEED_FILL;
+void d3d11_bridge_speed(unsigned mask) { b11_speed_on = mask; }
+
+/* Fills a shadow from a host mapping. The mapping of a WRITE map of a staging resource is write-combined, where each
+ * plain load waits for memory and a streaming load takes a whole line; on cached memory, a READ map's, a streaming
+ * load is a load. test_d3d11_bridge.c --bench fill, 2.5 MiB from an RTX 4090's staging buffers: 6.5 GB/s against
+ * memcpy's 0.2 from a WRITE mapping, 9.2 against 8.3 from a READ mapping. The fence keeps a line already in a
+ * streaming buffer from standing for what was written since. */
+static void b11_read_mapped(void *to, const void *from, size_t n) {
+    uint8_t *d = to;
+    const uint8_t *s = from;
+    size_t head = (size_t)(0u - (uintptr_t)s) & 31u;
+    if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FILL) || n < 256u || !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) {
+        memcpy(d, s, n);
+        return;
+    }
+    memcpy(d, s, head);
+    d += head;
+    s += head;
+    n -= head;
+    _mm_mfence();
+    for (; n >= 128u; n -= 128u, s += 128, d += 128) {
+        const __m256i a = _mm256_stream_load_si256((const __m256i *)s), b = _mm256_stream_load_si256((const __m256i *)(s + 32));
+        const __m256i c = _mm256_stream_load_si256((const __m256i *)(s + 64)), e = _mm256_stream_load_si256((const __m256i *)(s + 96));
+        _mm256_storeu_si256((__m256i *)d, a);
+        _mm256_storeu_si256((__m256i *)(d + 32), b);
+        _mm256_storeu_si256((__m256i *)(d + 64), c);
+        _mm256_storeu_si256((__m256i *)(d + 96), e);
+    }
+    _mm256_zeroupper();
+    memcpy(d, s, n);
+}
+
 /* A guest block for a shadow of `size` bytes at an address aligned to 64 bytes (the guest heap's are 8 mod 16;
  * a host mapping is aligned to at least 16): returns that address, and *raw is the block to free; 0 when there is
  * none. */
 static uint32_t b11_shadow_alloc(size_t size, uint32_t *raw) {
-    *raw = b11_host.galloc((size != 0u ? (uint32_t)size : 1u) + 63u, 0);
-    return *raw != 0u ? (*raw + 63u) & ~63u : 0u;
+    const uint32_t pad = b11_speed_on & D3D11_BRIDGE_SPEED_ALIGN ? 63u : 0u;
+    *raw = b11_host.galloc((size != 0u ? (uint32_t)size : 1u) + pad, 0);
+    return *raw != 0u && pad != 0u ? (*raw + 63u) & ~63u : *raw;
 }
 
 /* The resource's mirror of `size` bytes, made on first use; NULL when it cannot have one. The returned
@@ -3858,6 +3893,9 @@ B11_FN(ID3D11DeviceContext, Map) {
     }
     map = malloc(sizeof *map);
     mir = NULL;
+    if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FACTS)) {
+        memset(&found.facts, 0, sizeof found.facts); /* asked anew */
+    }
     facts = found.facts;
     if (!facts.known) {
         b11_read_facts(res, &facts);
@@ -3891,14 +3929,14 @@ B11_FN(ID3D11DeviceContext, Map) {
     c0 = map->row >= 0 ? b11_qpc() : 0;
     if (mir != NULL) {
         if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
-            memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
+            b11_read_mapped(B11_GP(shadow), m.pData, size); /* the initial data, once */
             b11_count_copy(0u, size);
             filled = size;
             b11_watch_reset(mir);
         }
         mir->filled = 1;
     } else if (a[3] != D3D11_MAP_WRITE_DISCARD) {
-        memcpy(B11_GP(shadow), m.pData, size);
+        b11_read_mapped(B11_GP(shadow), m.pData, size);
         b11_count_copy(0u, size);
         filled = size;
     }

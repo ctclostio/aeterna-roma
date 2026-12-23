@@ -1630,6 +1630,34 @@ static void test_exact_range(void) {
     test_exact_range_of((3u << 20) + 100u);
 }
 
+/* The fill's copy, byte for byte at every alignment of both ends, and the maps with all of it off. */
+static void test_speed(void) {
+#ifdef TEST_LIVE
+    static const size_t sizes[] = {256u, 257u, 287u, 300u, 383u, 384u, 4095u, 4096u, 65537u, (1u << 20) + 13u};
+    uint8_t *from = malloc((1u << 20) + 256u), *to = malloc((1u << 20) + 256u);
+    size_t n, a, b, k, i;
+    MUST(from != NULL && to != NULL);
+    for (i = 0u; i < (1u << 20) + 256u; ++i) {
+        from[i] = (uint8_t)(i * 31u + (i >> 9) + 1u);
+    }
+    for (k = 0u; k < 300u + sizeof sizes / sizeof sizes[0]; ++k) {
+        n = k < 300u ? k : sizes[k - 300u];
+        for (a = 0u; a < 64u; a += n > 5000u ? 13u : 1u) {
+            b = (a * 7u + 3u) % 64u;
+            memset(to, 0, n + 128u);
+            b11_read_mapped(to + b, from + a, n);
+            MUST(memcmp(to + b, from + a, n) == 0 && (b == 0u || to[b - 1u] == 0u) && to[b + n] == 0u);
+        }
+    }
+    CHECK(k == 300u + sizeof sizes / sizeof sizes[0]);
+    free(from);
+    free(to);
+#endif
+    d3d11_bridge_speed(0u);
+    test_facts();
+    d3d11_bridge_speed(D3D11_BRIDGE_SPEED_ALIGN | D3D11_BRIDGE_SPEED_FACTS | D3D11_BRIDGE_SPEED_FILL);
+}
+
 static void test_shared_page(void) {
     const uint32_t size = 256u << 10;
     D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
@@ -2976,7 +3004,101 @@ static void bench_case_run(const bench_case *k, const uint8_t *pattern, uint8_t 
     no_stop();
 }
 
-static int bench(int warp) {
+/* The Map fill: what the bridge reads out of a mapped staging resource into the guest's shadow. Each way of copying
+ * it, timed over mappings of data the GPU has just written (READ) or of a WRITE map's mapping, and the bytes read
+ * without a copy. MOVNTDQA loads differ from plain ones only on write-combined or uncached memory. */
+#define FILL_BYTES (2560u << 10)
+static volatile uint64_t g_fill_sum;
+static void fill_copy(int way, uint8_t *to, const uint8_t *from, size_t n) {
+    size_t i;
+    if (way <= 1) {
+        memcpy(to, from, n);
+    } else if (way == 2) {
+        for (i = 0u; i < n; i += 128u) {
+            const __m256i a = _mm256_loadu_si256((const __m256i *)(from + i)), b = _mm256_loadu_si256((const __m256i *)(from + i + 32u));
+            const __m256i c = _mm256_loadu_si256((const __m256i *)(from + i + 64u)), d = _mm256_loadu_si256((const __m256i *)(from + i + 96u));
+            _mm256_store_si256((__m256i *)(to + i), a);
+            _mm256_store_si256((__m256i *)(to + i + 32u), b);
+            _mm256_store_si256((__m256i *)(to + i + 64u), c);
+            _mm256_store_si256((__m256i *)(to + i + 96u), d);
+        }
+    } else if (way == 3) {
+        for (i = 0u; i < n; i += 128u) {
+            const __m256i a = _mm256_stream_load_si256((const __m256i *)(from + i)), b = _mm256_stream_load_si256((const __m256i *)(from + i + 32u));
+            const __m256i c = _mm256_stream_load_si256((const __m256i *)(from + i + 64u)), d = _mm256_stream_load_si256((const __m256i *)(from + i + 96u));
+            _mm256_store_si256((__m256i *)(to + i), a);
+            _mm256_store_si256((__m256i *)(to + i + 32u), b);
+            _mm256_store_si256((__m256i *)(to + i + 64u), c);
+            _mm256_store_si256((__m256i *)(to + i + 96u), d);
+        }
+    } else {
+        __m256i sum = _mm256_setzero_si256();
+        for (i = 0u; i < n; i += 32u) {
+            sum = _mm256_xor_si256(sum, _mm256_loadu_si256((const __m256i *)(from + i)));
+        }
+        g_fill_sum += (uint64_t)_mm256_extract_epi64(sum, 0);
+    }
+}
+
+static void bench_fill(void) {
+    static const char *const ways[5] = {"memcpy to 8 mod 16", "memcpy to 64", "AVX2 loop", "MOVNTDQA loop", "read only"};
+    static const struct {
+        const char *name;
+        UINT access, map;
+    } cases[2] = {{"staging READ", D3D11_CPU_ACCESS_READ, D3D11_MAP_READ},
+                  {"staging WRITE", D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE}};
+    ID3D11Device *dev = host_object(g_dev);
+    ID3D11DeviceContext *ctx = host_object(g_ctx);
+    uint8_t *space = gmem(FILL_BYTES + 128u), *to = (uint8_t *)(((uintptr_t)space + 63u) & ~(uintptr_t)63u), *pattern = malloc(FILL_BYTES);
+    uint32_t i;
+    int k, way, pass;
+    MUST(pattern != NULL);
+    for (i = 0u; i < FILL_BYTES; ++i) {
+        pattern[i] = (uint8_t)((i * 2654435761u) >> 24);
+    }
+    for (k = 0; k < 2; ++k) {
+        D3D11_BUFFER_DESC d = {FILL_BYTES, D3D11_USAGE_STAGING, 0u, 0u, 0u, 0u};
+        D3D11_BUFFER_DESC s = {FILL_BYTES, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, 0u};
+        D3D11_SUBRESOURCE_DATA init = {pattern, 0u, 0u};
+        ID3D11Buffer *staging = NULL, *source = NULL;
+        d.CPUAccessFlags = cases[k].access;
+        MUST(SUCCEEDED(ID3D11Device_CreateBuffer(dev, &d, NULL, &staging)));
+        MUST(SUCCEEDED(ID3D11Device_CreateBuffer(dev, &s, &init, &source)));
+        /* Two passes over the ways, so that none has the first one's cold start to itself. */
+        for (pass = 0; pass < 2; ++pass) {
+            for (way = 0; way < 5; ++way) {
+                double total = 0.0, least = 1e9;
+                uintptr_t at = 0u;
+                for (i = 0u; i < 40u; ++i) {
+                    D3D11_MAPPED_SUBRESOURCE m;
+                    double t;
+                    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)staging, (ID3D11Resource *)source);
+                    MUST(SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)staging, 0u, (D3D11_MAP)cases[k].map, 0u, &m)));
+                    at = (uintptr_t)m.pData;
+                    MUST(way != 3 || at % 32u == 0u);
+                    t = bench_now();
+                    fill_copy(way, way == 0 ? to + 8 : to, m.pData, FILL_BYTES);
+                    t = bench_now() - t;
+                    if (way < 4) {
+                        CHECK(memcmp(way == 0 ? to + 8 : to, pattern, FILL_BYTES) == 0);
+                    }
+                    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)staging, 0u);
+                    total += t;
+                    least = t < least ? t : least;
+                }
+                if (pass == 1) {
+                    printf("fill %-13s %-18s mean %7.1f us (%5.2f GB/s), least %7.1f us; pData %% 64 = %u\n", cases[k].name, ways[way],
+                           total / 40.0 * 1e6, FILL_BYTES * 40.0 / total / 1e9, least * 1e6, (unsigned)(at % 64u));
+                }
+            }
+        }
+        ID3D11Buffer_Release(staging);
+        ID3D11Buffer_Release(source);
+    }
+    free(pattern);
+}
+
+static int bench(int warp, int fill_only) {
     static const bench_case cases[] = {
         {"cb-256B", 256u, 0u, 0u, 200000u},
         {"cb-4KiB", 4096u, 0u, 0u, 100000u},
@@ -3013,7 +3135,8 @@ static int bench(int warp) {
            "linked"
 #endif
     );
-    for (i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+    bench_fill();
+    for (i = 0u; !fill_only && i < sizeof cases / sizeof cases[0]; ++i) {
         memset(model, 0, 32u << 20);
         bench_case_run(&cases[i], pattern, model);
     }
@@ -3055,7 +3178,7 @@ int main(int argc, char **argv) {
         return test_debug_layer();
     }
     if (benching) {
-        return bench(argc > 2 && strcmp(argv[2], "warp") == 0);
+        return bench(argc > 2 && strcmp(argv[2], "warp") == 0, argc > 2 && strcmp(argv[argc - 1], "fill") == 0);
     }
     test_dxgi();
     test_device();
@@ -3065,6 +3188,7 @@ int main(int argc, char **argv) {
     test_facts();
     test_map_counts();
     test_exact_range();
+    test_speed();
     test_shared_page();
     test_checked_unmaps();
     test_guarded_regions();

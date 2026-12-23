@@ -215,6 +215,14 @@ void d3d11_bridge_exact_range(int mode);
 #define D3D11_BRIDGE_RANGE_STATS 2u
 void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
 
+/* What Map does for speed (d3d11_bridge.c), as a mask; all of it by default (live.exe --d3d11-speed, to measure
+ * each off): shadows aligned to 64 bytes, what a resource is asked kept for its later Maps, and the fill of a shadow
+ * from the host mapping made with streaming loads (AVX2). Call before the first Map. */
+#define D3D11_BRIDGE_SPEED_ALIGN 1u
+#define D3D11_BRIDGE_SPEED_FACTS 2u
+#define D3D11_BRIDGE_SPEED_FILL 4u
+void d3d11_bridge_speed(unsigned mask);
+
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
  * ticks closing regions (made read-only and listed once more), [4] ticks in the fault handler, [5] bytes of open
