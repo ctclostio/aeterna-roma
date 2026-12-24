@@ -155,6 +155,7 @@ def _extract_member_fields_from_c(
     c_text: str,
     p1_name: str,
     p1_stride: int,
+    var_sizes: dict[str, tuple[int, int]],
 ) -> tuple[dict[int, tuple[int, str, str]], int | None]:
     """Scan canonical C body for `(off, width, norm_type, access_kind)` on `p1_name`."""
     body = c_text.split("{", 1)[1] if "{" in c_text else c_text
@@ -200,7 +201,8 @@ def _extract_member_fields_from_c(
             off_val = int(m.group("off1"), 0)
         elif m.group("off2") is not None:
             raw_off = int(m.group("off2"), 0)
-            off_val = raw_off * p1_stride if m.group("b2") == p1_name else raw_off
+            # `puVar1 = param_1` keeps the pointer arithmetic of its own type; `iVar1 = (int)param_1` counts bytes.
+            off_val = raw_off * (p1_stride if m.group("b2") == p1_name else var_sizes.get(m.group("b2"), (1, 1))[0])
         else:
             off_val = 0
         _rec(off_val, w, nty, bool(m.group("tail")))
@@ -675,7 +677,7 @@ def main() -> int:
         if p1_stride <= 0:
             p1_stride = 4
         c_txt = c_path.read_text(encoding="utf-8", errors="replace")
-        fmap, alloc_hint = _extract_member_fields_from_c(c_txt, p1, p1_stride)
+        fmap, alloc_hint = _extract_member_fields_from_c(c_txt, p1, p1_stride, ir.get("var_sizes", {}))
         for vt_hex in vts_here:
             for off, (w, nty, acc) in fmap.items():
                 _merge_field(vt_hex, off, w, nty, acc, fe)
