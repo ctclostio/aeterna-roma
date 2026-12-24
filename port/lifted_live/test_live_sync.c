@@ -2421,6 +2421,37 @@ static int shim_sem_handover_check(void) {
 }
 
 #define STOP_CASES 12u
+/* A release that hands its wake-up over while the waker, its ring empty, has not gone to sleep yet: the releasing
+ * thread sees it awake and does not wake it, so the waker must look at the ring once more before it sleeps. */
+static int shim_sem_waker_gap_check(void) {
+    sem_x a, b;
+    HANDLE ta, tb;
+    uint32_t s, prev = 0u;
+    int bad;
+    O = &SHIMS;
+    g_sem_waker = 1;
+    g_sem_waker_own = 0u;
+    s = O->sem_new(0, 5, NULL);
+    ta = sem_sleep(&a, s, INFINITE, 0);
+    tb = sem_sleep(&b, s, INFINITE, 0);
+    g_waker_pause = 400;
+    bad = !O->release_sem(s, 1, &prev); /* the waker makes this post, finds the ring empty and stays 400 ms */
+    Sleep(150u);
+    bad |= !O->release_sem(s, 1, &prev); /* handed over inside those 400 ms */
+    g_waker_pause = 0;
+    bad |= WaitForSingleObject(ta, 3000u) != WAIT_OBJECT_0 || WaitForSingleObject(tb, 3000u) != WAIT_OBJECT_0;
+    bad |= a.r != WAIT_OBJECT_0 || b.r != WAIT_OBJECT_0;
+    printf("%s --sem-waker 1: a wake-up handed over while the waker is on its way to sleep: %08x and %08x\n", bad ? "FAILED  " : "ok      ",
+           a.r, b.r);
+    if (!bad) {
+        join(ta);
+        join(tb);
+        O->close_sem(s);
+    }
+    g_sem_waker = 0;
+    g_sem_waker_own = 1u;
+    return bad;
+}
 static int shim_stop_check(int one_wait) {
     static const char *const what[STOP_CASES] = {
         "WaitForSingleObject", "WaitForMultipleObjects, any of 2", "WaitForMultipleObjects, all of 2",
@@ -2836,21 +2867,24 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < 6u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
+    for (k = 0u; k < 8u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
         /* The second round: the scenarios that wait on kernel objects, with --one-wait 1; then those of the semaphores
          * with a spin before they sleep, and with Windows' semaphores; then those of the critical sections that never
-         * spin, and that spin long (the first round spins each section's own count). */
-        static const char *const MODE[6] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)",
-                                            " (--cs-spin 0)", " (--cs-spin 200000)"};
+         * spin, and that spin long (the first round spins each section's own count); then the semaphores' with every
+         * wake-up made by the waker (--sem-waker 1 --sem-waker-own 0), and the same with room for 2 in its ring, so that
+         * a release finds it full. */
+        static const char *const MODE[8] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)",
+                                            " (--cs-spin 0)", " (--cs-spin 200000)", " (--sem-waker 1)",
+                                            " (--sem-waker 1, a ring of 2)"};
         const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]), mode = k / (sizeof SCENARIOS / sizeof SCENARIOS[0]);
         const int one_wait = mode == 1u;
         char name[96];
         int bad = 0, differ = 0, j;
         snprintf(name, sizeof name, "%s%s", SCENARIOS[sc].name, MODE[mode]);
-        if (mode > 1u && mode < 4u && strstr(SCENARIOS[sc].name, "semaphore") == NULL) {
+        if (mode > 1u && (mode < 4u || mode >= 6u) && strstr(SCENARIOS[sc].name, "semaphore") == NULL) {
             continue;
         }
-        if (mode >= 4u && (strstr(SCENARIOS[sc].name, "critical section") == NULL && strstr(SCENARIOS[sc].name, "condition variable") == NULL
+        if (mode >= 4u && mode < 6u && (strstr(SCENARIOS[sc].name, "critical section") == NULL && strstr(SCENARIOS[sc].name, "condition variable") == NULL
                            && strstr(SCENARIOS[sc].name, "fixed order") == NULL || strstr(SCENARIOS[sc].name, "slim") != NULL)) {
             continue;
         }
@@ -2867,8 +2901,12 @@ int main(int argc, char **argv) {
         g_sem_spin = mode == 2u ? 20000u : 0u;
         g_fast_sem = mode != 3u;
         g_cs_spin = mode == 4u ? 0 : mode == 5u ? 200000 : 1;
+        g_sem_waker = mode >= 6u;
+        g_sem_waker_own = mode >= 6u ? 0u : 1u;
+        g_waker_cap = mode == 7u ? 2 : WAKER_RING;
         run_on((intptr_t)sc, &SHIMS, &s);
         g_cs_spin = 1;
+        g_sem_waker = 0;
         g_one_wait = 0;
         g_sem_spin = 0u;
         g_fast_sem = 1;
@@ -2904,6 +2942,7 @@ int main(int argc, char **argv) {
     }
     if (only == NULL || strstr("semaphore", only) != NULL) {
         failed += shim_sem_handover_check();
+        failed += shim_sem_waker_gap_check();
         ++ran;
     }
     if (only == NULL || strcmp(only, "spin") == 0) {
@@ -2919,6 +2958,16 @@ int main(int argc, char **argv) {
     if (only == NULL || strcmp(only, "private") == 0) {
         failed += shim_private_name_check();
         ++ran;
+    }
+    if (only == NULL || strstr("semaphore", only) != NULL) { /* the round of --sem-waker 1 went through the waker */
+        int tries = 0, bad;
+        while (g_waker_head != g_waker_tail && tries++ < 200) {
+            Sleep(10u);
+        }
+        bad = g_waker_n[0] <= 0 || g_waker_n[2] <= 0 || g_waker_head != g_waker_tail || g_waker_n[0] != g_waker_tail;
+        printf("%s --sem-waker 1: %lld wake-ups handed to the waker, %lld made by it, it was woken %lld times, %lld made for a full ring\n",
+               bad ? "FAILED  " : "ok      ", (long long)g_waker_n[0], (long long)g_waker_head, (long long)g_waker_n[1], (long long)g_waker_n[2]);
+        failed += bad;
     }
     printf("test_live_sync: %d scenarios, %d values compared with Windows, %d notes, %s\n", ran, values, notes,
            failed ? "FAILED" : "passed");

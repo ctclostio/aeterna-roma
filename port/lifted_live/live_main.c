@@ -7800,6 +7800,10 @@ static void report(int stopped) {
         live_native_blend_stats(b);
         live_native_frustum_stats(fr);
         live_native_minv_stats(mv);
+        if (g_sem_waker) {
+            printf("semaphore waker:              %lld wake-ups handed over, the waker woken %lld times, %lld made by the releasing thread for a full ring\n",
+                   (long long)g_waker_n[0], (long long)g_waker_n[1], (long long)g_waker_n[2]);
+        }
         printf("native stand-ins:             %s: ", g_native_on ? "on" : "off (--native 0)");
         for (k = 0; k < LIVE_NATIVE_N; ++k) {
             if (g_native_names[k] == NULL) {
@@ -8092,6 +8096,14 @@ int main(int argc, char **argv) {
             unsigned long v = strtoul(argv[i + 1], &end, 10);
             if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9' || *end != '\0' || v > 1000000ul) die("--cs-spin: 0 to 1000000");
             g_cs_spin = (int)v;
+        } else if (strcmp(argv[i], "--sem-waker") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--sem-waker: 0 (off, the default) or 1 (on)");
+            g_sem_waker = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--sem-waker-own") == 0) {
+            char *end;
+            unsigned long v = strtoul(argv[i + 1], &end, 10);
+            if (argv[i + 1][0] < '0' || argv[i + 1][0] > '9' || *end != '\0' || v > 1000ul) die("--sem-waker-own: 0 to 1000 posts");
+            g_sem_waker_own = (uint32_t)v;
         } else if (strcmp(argv[i], "--one-wait") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--one-wait: 0 (off, the default) or 1 (on)");
             g_one_wait = argv[i + 1][0] == '1';
@@ -8227,6 +8239,9 @@ int main(int argc, char **argv) {
             "  --sem-spin-main N      the same for the main thread alone, in place of --sem-spin when not 0 (0, the default)\n"
             "  --cs-spin N            a critical section another thread holds is spun on before the sleep: never (0), for the\n"
             "                        section's own SpinCount (1, the default), or N > 1: at most N, and N where that is 0\n"
+            "  --sem-waker 0|1        with --fast-sem 1, a thread that wakes several sleepers in a row hands the wake-ups after\n"
+            "                        the first --sem-waker-own N (1) to a thread of the runner's (1), or makes all itself (0,\n"
+            "                        the default): port/lifted_live/live_sync.c\n"
             "  --one-wait 0|1         an INFINITE wait on one object asks Windows for that object alone, alertably, and the\n"
             "                        stop wakes it with an APC (1), or for it and the stop event (0, the default)\n"
             "  --x64-native 0|1       with --x64 1, the texel loop of 0x1156d710 runs as native C (1, the default) or\n"
