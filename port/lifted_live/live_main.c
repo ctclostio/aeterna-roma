@@ -559,6 +559,11 @@ static int vm_free_locked(uint32_t addr, uint32_t size, uint32_t type) {
             }
             hi = (pn + n) << 12;
         }
+        for (n = pn; n < hi >> 12 && n < g_vm_hi >> 12 && g_pstate[n] != PG_FREE && g_pbase[n] == g_pbase[pn]; ++n) {
+        }
+        if (hi <= addr || n != hi >> 12) { /* a range that leaves the allocation is refused whole */
+            return 0;
+        }
         vm_set(addr & ~0xfffu, hi, PG_RESERVED, KEEP_BASE);
         return 1;
     }
@@ -1263,7 +1268,7 @@ SHIM(VirtualAlloc) {
         return 0u;
     }
     p = virtual_alloc(a);
-    if (p != 0u && (a[2] & MEM_COMMIT) != 0u && a[3] != PAGE_READWRITE) {
+    if (p != 0u && (a[2] & MEM_COMMIT) != 0u) { /* read-write too: pages committed before may have another protection */
         EnterCriticalSection(&g_lock);
         vm_protect(p, (a[0] != 0u ? a[0] : p) + a[1], a[3]);
         LeaveCriticalSection(&g_lock);
@@ -1312,6 +1317,10 @@ SHIM(VirtualFree) {
 }
 SHIM(VirtualQuery) {
     if (a[2] < 28u) {
+        return 0u;
+    }
+    if (a[0] > g_vm_hi + 0xffffu) { /* above GetSystemInfo's highest address: a walk of the address space ends here */
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
         return 0u;
     }
     vm_query(a[0], a[1]);
@@ -3931,9 +3940,9 @@ SHIM(RegisterClassW) {
     cls_p = rd32(w + 36u);
     wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
     wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
-    win_set_class(wc.lpszClassName, proc);
     r = RegisterClassExW(&wc);
     LAST_ERROR();
+    if (r != 0u) win_set_class(wc.lpszClassName, proc); /* a name taken keeps its own */
     return (uint32_t)r;
 }
 
@@ -3959,9 +3968,9 @@ SHIM(RegisterClassExW) {
     wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
     wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
     wc.hIconSm = H32(HICON, rd32(w + 44u));
-    win_set_class(wc.lpszClassName, proc);
     r = RegisterClassExW(&wc);
     LAST_ERROR();
+    if (r != 0u) win_set_class(wc.lpszClassName, proc); /* a name taken keeps its own */
     return (uint32_t)r;
 }
 
@@ -4465,6 +4474,8 @@ SHIM(SetTimer) {
     LAST_ERROR();
     if (r != 0u && a[3] != 0u) {
         timer_set_cb(hwnd, hwnd != NULL ? (UINT_PTR)a[1] : r, a[3]);
+    } else if (r != 0u) { /* set again without a callback: its WM_TIMER is the window procedure's */
+        timer_clear(hwnd, hwnd != NULL ? (UINT_PTR)a[1] : r);
     }
     return (uint32_t)r;
 }

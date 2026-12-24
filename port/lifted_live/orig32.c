@@ -868,7 +868,8 @@ static void finish(uint32_t result, unsigned code) {
         code = 3u;
     }
     snprintf(path, sizeof path, "%s.trace", g_prefix);
-    if ((f = fopen(path, "wb")) == NULL || fwrite(g_calls, sizeof *g_calls, g_ncalls, f) != g_ncalls || fclose(f) != 0) {
+    n = g_ncalls < MAX_CALLS ? g_ncalls : MAX_CALLS;
+    if ((f = fopen(path, "wb")) == NULL || fwrite(g_calls, sizeof *g_calls, n, f) != n || fclose(f) != 0) {
         fprintf(stderr, "orig32: cannot write %s\n", path);
     }
     snprintf(path, sizeof path, "%s.valloc", g_prefix);

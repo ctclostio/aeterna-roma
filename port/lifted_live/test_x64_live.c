@@ -510,6 +510,86 @@ static void places(void) {
            r[2] != 0u, e[2]);
 }
 
+/* Committing a page again gives it the protection asked for, read-write too, and keeps its bytes. */
+static void commit_again(void) {
+    lift_ctx *c = g_c;
+    const uint32_t mbi = galloc(28u, 1), p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE});
+    int ok = p != 0u;
+    wr32(p, 0x600df00du);
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READONLY}) == p && !guest_writable(p, p + 4u);
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READWRITE}) == p && guest_writable(p, p + 4u);
+    ok &= sh_VirtualQuery(c, (uint32_t[]){p, mbi, 28u}) == 28u && rd32(mbi + 20u) == PAGE_READWRITE && rd32(p) == 0x600df00du;
+    if (ok) {
+        wr32(p, 1u); /* the host page too */
+    }
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    printf("[t] committing again: %s\n", ok ? "read-write" : "FAILED");
+}
+
+/* A walk of the address space, region by region, ends above the highest address GetSystemInfo gives. */
+static void query_walk(void) {
+    lift_ctx *c = g_c;
+    const uint32_t mbi = galloc(28u, 1), si = galloc(36u, 1), err = FS_BASE + TEB_LAST_ERROR;
+    uint32_t p = 0u, n = 0u, top;
+    int ok = 1;
+    sh_GetSystemInfo(c, &si);
+    top = rd32(si + 12u);
+    wr32(err, 0u);
+    while (ok && sh_VirtualQuery(c, (uint32_t[]){p, mbi, 28u}) == 28u) {
+        ok &= rd32(mbi) == p && p + rd32(mbi + 12u) > p && ++n < 0x100000u;
+        p += rd32(mbi + 12u);
+    }
+    ok &= p == top + 1u && rd32(err) == ERROR_INVALID_PARAMETER;
+    printf("[t] a walk of the address space: %s\n", ok ? "ends" : "FAILED");
+}
+
+/* Decommitting past an allocation's end is refused and leaves the allocation after it alone. */
+static void decommit_past(void) {
+    lift_ctx *c = g_c;
+    const uint32_t both = MEM_RESERVE | MEM_COMMIT, p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x20000u, MEM_RESERVE, PAGE_NOACCESS});
+    int ok = p != 0u && sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, both, PAGE_READWRITE}) == p;
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p + 0x10000u, 0x10000u, both, PAGE_READWRITE}) == p + 0x10000u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0x2000u, MEM_DECOMMIT}) == 0u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0xfffff000u, MEM_DECOMMIT}) == 0u;
+    ok &= guest_writable(p, p + 0x20000u);
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0x1000u, MEM_DECOMMIT}) != 0u;
+    ok &= guest_writable(p, p + 0xf000u) && !guest_writable(p + 0xf000u, p + 0x10000u) && guest_writable(p + 0x10000u, p + 0x20000u);
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0x10000u, 0u, MEM_RELEASE}) != 0u;
+    printf("[t] decommitting past an allocation: %s\n", ok ? "refused" : "FAILED");
+}
+
+/* Registering a class name again fails and leaves the class its window procedure. */
+static void class_again(void) {
+    static const wchar_t name[] = L"x64_live_class";
+    lift_ctx *c = g_c;
+    const uint32_t w = galloc(48u, 1), cls = gdup(name, sizeof name), err = FS_BASE + TEB_LAST_ERROR;
+    int ok;
+    wr32(w + 4u, 0x11111111u); /* WNDCLASSW: the procedure, which is never called */
+    wr32(w + 36u, cls);
+    ok = sh_RegisterClassW(c, &w) != 0u && win_find_class(name) == 0x11111111u;
+    wr32(w + 4u, 0x22222222u);
+    ok &= sh_RegisterClassW(c, &w) == 0u && rd32(err) == ERROR_CLASS_ALREADY_EXISTS && win_find_class(name) == 0x11111111u;
+    memset(GP(w), 0, 48u);
+    wr32(w, 48u); /* WNDCLASSEXW */
+    wr32(w + 8u, 0x33333333u);
+    wr32(w + 40u, cls);
+    ok &= sh_RegisterClassExW(c, &w) == 0u && win_find_class(name) == 0x11111111u;
+    ok &= sh_UnregisterClassW(c, (uint32_t[]){cls, 0u}) != 0u && win_find_class(name) == 0u;
+    printf("[t] a class name registered again: %s\n", ok ? "refused" : "FAILED");
+}
+
+/* A timer set again without a callback has none: its messages go to the window procedure. */
+static void timer_again(void) {
+    lift_ctx *c = g_c;
+    uint32_t cb = 0u, id = sh_SetTimer(c, (uint32_t[]){0u, 0u, 1000000u, 0x11111111u}); /* never due */
+    int ok = id != 0u && timer_find(NULL, id, &cb) && cb == 0x11111111u;
+    ok &= sh_SetTimer(c, (uint32_t[]){0u, id, 1000000u, 0u}) == id && !timer_find(NULL, id, &cb);
+    ok &= sh_KillTimer(c, (uint32_t[]){0u, id}) != 0u;
+    printf("[t] a timer set again: %s\n", ok ? "without its callback" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -661,6 +741,11 @@ static int test_body(void) {
         return 0;
     }
     places();
+    commit_again();
+    query_walk();
+    decommit_past();
+    class_again();
+    timer_again();
     file_views();
     files();
     strings();
