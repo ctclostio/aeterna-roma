@@ -3,8 +3,10 @@ liveness, the contract scan's reading of instructions, and the mutations check_r
 a real function need the game image and are skipped without it."""
 import contextlib
 import io
+import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +206,15 @@ class HarnessResults(unittest.TestCase):
         for code, text in ((2, "not a cases file\n"), (0, f"RESULT recorded {self.entry:08x} cases=0 mismatches=0\n")):
             row, failed = self.functional(code, text)
             self.assertEqual((failed, row["recorded"]), ([], "no cases file holds a call of this function"))
+
+    def test_a_harness_that_could_not_run_finds_no_mutation(self):
+        r = SimpleNamespace(entry=self.entry)
+        for code, found in ((2, False), (0, False), (1, True), (5, True), (0xC0000005, True)):
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.multiple(self.cr, build=lambda *a: (Path("x.exe"), [r], {self.entry: True}), run=lambda *a: (code, "", 1.0)):
+                got = self.cr.main([f"{self.entry:08x}", "--mutate", "cond", "--json", f"{d}/r.json"])
+                report = json.loads(Path(d, "r.json").read_text(encoding="utf-8"))
+            self.assertEqual((got, report["functions"][f"{self.entry:08x}"]["found"]), (int(not found), found), code)
 
 @NEEDS_CAPSTONE
 @unittest.skipUnless(IMAGE_PATH.exists(), "no game image in this checkout")

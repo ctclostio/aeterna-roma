@@ -262,7 +262,7 @@ def main(argv=None) -> int:
                 continue
             code, text, secs = run(exe, "random", e, args.cases, args.seed)
             res = parse(text).get("random", {})
-            found = code != 0 or res.get("mismatches", 0) > 0
+            found = code not in (0, 2) or res.get("mismatches", 0) > 0  # 2: the harness could not run
             report["functions"][e] = {"found": found, "exit": code, **res,
                                       "first": next((ln for ln in text.splitlines() if ln.startswith(("MISMATCH", "UNCOVERED", "HANG", "TIMEOUT"))), "")}
             print(f"{e} {args.mutate}: {'found' if found else 'NOT FOUND'} (exit {code}, {res})", flush=True)
