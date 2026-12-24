@@ -325,6 +325,22 @@ class AlignmentAndLatticeUnitTests(unittest.TestCase):
         self.assertEqual(aligned[2][3], "trap")
 
 
+class ExternalInterfaceTableTests(unittest.TestCase):
+    def test_d3d9_resource_interfaces_start_after_the_shared_methods(self) -> None:
+        # d3d9.h: IDirect3DResource9 has 11 methods (GetType is slot 10), so what derives from it starts at 0x2c.
+        for iface, first in (
+            ("IDirect3DSurface9", "GetContainer"),
+            ("IDirect3DVertexBuffer9", "Lock"),
+            ("IDirect3DIndexBuffer9", "Lock"),
+        ):
+            with self.subTest(iface=iface):
+                slots = ric.EXT_INTERFACES[iface]
+                self.assertEqual(slots[0x2C][0], first)
+                self.assertNotIn(0x28, slots)
+        surface = ric.EXT_INTERFACES["IDirect3DSurface9"]
+        self.assertEqual((surface[0x34][0], surface[0x38][0], surface[0x40][0]), ("LockRect", "UnlockRect", "ReleaseDC"))
+
+
 class RelocSemanticsUnitTests(unittest.TestCase):
     def _writes(self, opcode: bytes) -> set[int]:
         """Scan one `.text` instruction `opcode` + a relocated operand that points at a `.data` global."""

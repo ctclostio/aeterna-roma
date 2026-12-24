@@ -455,7 +455,7 @@ EXT_INTERFACES: dict[str, dict[int, tuple[str, str | None]]] = {
     },
     "IDirect3DSwapChain9": {**_IUNKNOWN_SLOTS, 0xC: ("Present", None), 0x10: ("GetFrontBufferData", None), 0x14: ("GetBackBuffer", "IDirect3DSurface9"), 0x18: ("GetRasterStatus", None), 0x1C: ("GetDisplayMode", None), 0x20: ("GetDevice", "IDirect3DDevice9"), 0x24: ("GetPresentParameters", None)},
     "IDirect3DTexture9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x44: ("GetLevelDesc", None), 0x48: ("GetSurfaceLevel", "IDirect3DSurface9"), 0x4C: ("LockRect", None), 0x50: ("UnlockRect", None), 0x54: ("AddDirtyRect", None)},
-    "IDirect3DSurface9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x28: ("GetContainer", None), 0x2C: ("GetDesc", None), 0x30: ("LockRect", None), 0x34: ("UnlockRect", None), 0x38: ("GetDC", None), 0x3C: ("ReleaseDC", None)},
+    "IDirect3DSurface9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x2C: ("GetContainer", None), 0x30: ("GetDesc", None), 0x34: ("LockRect", None), 0x38: ("UnlockRect", None), 0x3C: ("GetDC", None), 0x40: ("ReleaseDC", None)},
     "IDirect3DVertexBuffer9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x2C: ("Lock", None), 0x30: ("Unlock", None), 0x34: ("GetDesc", None)},
     "IDirect3DIndexBuffer9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x2C: ("Lock", None), 0x30: ("Unlock", None), 0x34: ("GetDesc", None)},
     "IDirect3DVertexDeclaration9": {**_IUNKNOWN_SLOTS, 0xC: ("GetDevice", "IDirect3DDevice9"), 0x10: ("GetDeclaration", None)},
