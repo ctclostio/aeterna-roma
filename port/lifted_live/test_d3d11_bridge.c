@@ -1797,6 +1797,20 @@ static void test_map_records(int fast) {
     uint32_t *m = gmem(12u), *space = gmem(0x2000u), frame, buf[N], staging, i, k;
     uint8_t *model = calloc(N, SIZE);
     other_map o;
+#ifdef TEST_LIVE
+    /* One record on this thread's list and room for more: with the switch off no Map takes it and no Unmap adds one. */
+    while (b11_spares > 1u) {
+        b11_mapping *x = b11_spare;
+        b11_spare = x->next;
+        --b11_spares;
+        free(x);
+    }
+    if (b11_spares == 0u) {
+        b11_spare = calloc(1u, sizeof *b11_spare);
+        MUST(b11_spare != NULL);
+        b11_spares = 1u;
+    }
+#endif
     MUST(model != NULL);
     frame = (G(space) + 0xfffu) & ~0xfffu;
     d3d11_bridge_fast_calls(fast);
@@ -1865,7 +1879,7 @@ static void test_map_records(int fast) {
             CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[i], 0u);
         }
 #ifdef TEST_LIVE
-        CHECK(!fast || b11_spares == B11_SPARE_MAPS);
+        CHECK(b11_spares == (fast ? B11_SPARE_MAPS : 1u));
 #endif
     }
     for (i = 0u; i < N; ++i) {
@@ -1929,10 +1943,19 @@ static void test_lookup_cache(int fast) {
 
     /* Looked up, released: not found again, here or by a thread that had looked it up. */
     a = buffer_of(64u);
+#ifdef TEST_LIVE
+    *b11_cache_slot(a) = (b11_cached){0u, 0u, NULL, 0};
+#endif
     CALL(a, ID3D11Buffer, GetDesc, G(got));
     bind_vertex_buffer(a);
     bind_vertex_buffer(a);
     no_stop();
+#ifdef TEST_LIVE
+    { /* the answer is kept with the switch on, and nothing is written with it off */
+        const b11_cached *slot = b11_cache_slot(a);
+        CHECK(fast ? slot->guest == a && slot->gen == b11_gen && slot->host != NULL : slot->guest == 0u && slot->host == NULL);
+    }
+#endif
     t.buf = a;
     t.looked = CreateEventA(NULL, FALSE, FALSE, NULL);
     t.released = CreateEventA(NULL, FALSE, FALSE, NULL);

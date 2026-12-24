@@ -2448,7 +2448,6 @@ static int shim_sem_waker_gap_check(void) {
         join(tb);
         O->close_sem(s);
     }
-    g_sem_waker = 0;
     g_sem_waker_own = 1u;
     return bad;
 }
@@ -2867,15 +2866,16 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     guest_map();
     g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL); /* as live_main.c makes it */
-    for (k = 0u; k < 8u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
+    for (k = 0u; k < 9u * (sizeof SCENARIOS / sizeof SCENARIOS[0]); ++k) {
         /* The second round: the scenarios that wait on kernel objects, with --one-wait 1; then those of the semaphores
          * with a spin before they sleep, and with Windows' semaphores; then those of the critical sections that never
          * spin, and that spin long (the first round spins each section's own count); then the semaphores' with every
-         * wake-up made by the waker (--sem-waker 1 --sem-waker-own 0), and the same with room for 2 in its ring, so that
-         * a release finds it full. */
-        static const char *const MODE[8] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)",
-                                            " (--cs-spin 0)", " (--cs-spin 200000)", " (--sem-waker 1)",
-                                            " (--sem-waker 1, a ring of 2)"};
+         * wake-up made by the waker (--sem-waker-own 0; the first round is the default, the first of a row by the
+         * releasing thread), the same with room for 2 in its ring, so that a release finds it full, and without the
+         * waker. */
+        static const char *const MODE[9] = {"", " (--one-wait 1)", " (--sem-spin 20000)", " (--fast-sem 0)",
+                                            " (--cs-spin 0)", " (--cs-spin 200000)", " (--sem-waker-own 0)",
+                                            " (--sem-waker-own 0, a ring of 2)", " (--sem-waker 0)"};
         const size_t sc = k % (sizeof SCENARIOS / sizeof SCENARIOS[0]), mode = k / (sizeof SCENARIOS / sizeof SCENARIOS[0]);
         const int one_wait = mode == 1u;
         char name[96];
@@ -2901,12 +2901,14 @@ int main(int argc, char **argv) {
         g_sem_spin = mode == 2u ? 20000u : 0u;
         g_fast_sem = mode != 3u;
         g_cs_spin = mode == 4u ? 0 : mode == 5u ? 200000 : 1;
-        g_sem_waker = mode >= 6u;
-        g_sem_waker_own = mode >= 6u ? 0u : 1u;
+        g_sem_waker = mode != 8u;
+        g_sem_waker_own = mode == 6u || mode == 7u ? 0u : 1u;
         g_waker_cap = mode == 7u ? 2 : WAKER_RING;
         run_on((intptr_t)sc, &SHIMS, &s);
         g_cs_spin = 1;
-        g_sem_waker = 0;
+        g_sem_waker = 1;
+        g_sem_waker_own = 1u;
+        g_waker_cap = WAKER_RING;
         g_one_wait = 0;
         g_sem_spin = 0u;
         g_fast_sem = 1;

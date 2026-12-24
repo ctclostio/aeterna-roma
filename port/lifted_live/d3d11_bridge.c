@@ -1448,6 +1448,7 @@ typedef struct b11_cached {
 } b11_cached;
 static volatile uint32_t b11_gen = 1u; /* 1: no zeroed entry answers */
 static __declspec(thread) b11_cached b11_cache[B11_CACHE];
+static b11_cached *b11_cache_slot(uint32_t guest) { return &b11_cache[((guest >> 3) ^ (guest >> 14)) & (B11_CACHE - 1u)]; }
 
 /* Forgets an object, and with a reflection its constant buffers and strings; the guest memory is freed by
  * the next b11_drain. b11_lock held. */
@@ -1767,7 +1768,7 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
         b11_drain();
     }
     if (f == NULL && b11_fast) { /* a caller that wants the entry's facts asks the table */
-        known = &b11_cache[((guest >> 3) ^ (guest >> 14)) & (B11_CACHE - 1u)];
+        known = b11_cache_slot(guest);
         if (known->guest == guest && known->gen == b11_gen && b11_is_a(known->kind, need)) {
             return known->host;
         }

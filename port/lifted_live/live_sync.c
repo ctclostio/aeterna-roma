@@ -533,7 +533,7 @@ static volatile LONG64 g_psem_free;    /* the first free place's number + 1, and
  * more, a producer writes and then looks at it, so one of the two sees the other. */
 #define PSEM_ROW 100000u
 #define WAKER_RING 4096
-static int g_sem_waker;                 /* --sem-waker */
+static int g_sem_waker = 1;             /* --sem-waker */
 static uint32_t g_sem_waker_own = 1u;   /* --sem-waker-own */
 static volatile LONG64 g_waker_tail;    /* places taken */
 static volatile LONG64 g_waker_head;    /* posts made: the waker alone writes it */

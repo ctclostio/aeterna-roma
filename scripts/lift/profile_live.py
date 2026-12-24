@@ -44,6 +44,10 @@ apart from the other helpers. An H line whose "helper" is a lifted body itself (
 map: the atomic form a native stand-in's wrapper in live_native.c runs when the stand-in is off, as with --native 0)
 counts as that function's own instructions, in the source file the map gives that body's object.
 
+--mode MODE [--mode-arg WORDS] [--set NAME=VALUE ...] starts in another mode (campaign main_rome: a new campaign, left
+on its map) from a fresh profile folder with that scripts\\user.script.txt; the run ends by --seconds or by live.exe's
+own arguments after -- (--stop-after log:TEXT+S).
+
 --replay FILE [--ticks N] plays a battle replay the way battle_ticks.py run --replay does (a fresh profile folder from
 the build's, scripts\\user.script.txt with battle_ticks.switches, live.exe --native 0), ends live.exe through its
 --stop-file once the last tick (N-1) is logged, and keeps the tick logs in
@@ -693,6 +697,10 @@ def main(argv=None) -> int:
     ap.add_argument("--replay", type=Path, help="play this battle replay, as battle_ticks.py run --replay does (a fresh profile "
                                                 "folder; the tick logs and their provenance go to generated/lifted/live_profile/ticks)")
     ap.add_argument("--ticks", type=int, default=388, help="with --replay: DUMP_TICKLOGS (default 388)")
+    ap.add_argument("--mode", help="start in this mode (battle_ticks.MODES) from a fresh profile folder, as battle_ticks.py run --mode does; "
+                                   "the run ends by --seconds or by live.exe's own arguments (--stop-after)")
+    ap.add_argument("--mode-arg", help="with --mode: the words after the mode on its switch line")
+    ap.add_argument("--set", action="append", metavar="NAME=VALUE", help="with --mode: one more switch line, NAME VALUE (repeatable)")
     ap.add_argument("--window-ticks", nargs=2, action="append", default=[], metavar=("A", "B"),
                     help="also report the time from tick A's tick log to tick B's (needs ticks/ and a samples.tsv with its start)")
     ap.add_argument("--window-ms", nargs=2, action="append", default=[], metavar=("FROM", "TO"),
@@ -751,6 +759,14 @@ def main(argv=None) -> int:
             stop.write_bytes(b"")
 
         threading.Thread(target=watch, daemon=True).start()
+    elif args.mode:
+        import battle_ticks
+        shutil.rmtree(OUT / "profile", ignore_errors=True)
+        battle_ticks.seed_profile(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
+        scripts = OUT / "profile" / "The Creative Assembly" / "Rome2" / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / "user.script.txt").write_bytes(battle_ticks.script_bytes(battle_ticks.switches(
+            None, mode=args.mode, mode_arg=args.mode_arg, extra=battle_ticks.set_lines(args.set), force_exit=False)))
     elif not (OUT / "profile").exists():  # start from the preferences the build's own runs use
         shutil.copytree(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
     pids: list[int] = []
