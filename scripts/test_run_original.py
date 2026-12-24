@@ -129,6 +129,12 @@ class RegistryTests(unittest.TestCase):
         b = run_original.parse_reg(head + '"C:\\\\games\\\\"="y"\r\n')
         self.assertEqual(run_original.reg_diff(a, b), [(f"{KEY}\\Rome2", 'C:\\\\games\\\\: "x" -> "y"')])
 
+    def test_a_string_with_a_line_break(self) -> None:
+        text = f'[{KEY}\\Rome2]\r\n"s"="one\r\ntwo"\r\n"t"="three"\r\n\r\n[{KEY}\\Launcher]\r\n'
+        a = run_original.parse_reg(text)
+        self.assertEqual(a, {f"{KEY}\\Rome2": {"s": '"one\ntwo"', "t": '"three"'}, f"{KEY}\\Launcher": {}})
+        self.assertEqual([k for k, _ in run_original.reg_diff(a, run_original.parse_reg(text.replace("two", "2")))], [f"{KEY}\\Rome2"])
+
     def test_differences(self) -> None:
         before = run_original.parse_reg(EXPORT)
         after = run_original.parse_reg(EXPORT.replace('"last_game_version"=dword:00020004\r\n', "")
