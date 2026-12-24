@@ -1001,12 +1001,12 @@ than that into `lifted.dll`:
 
 | Code | Functions | What differs from the verified C |
 | --- | ---: | --- |
-| inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`), and runs REP STOS and REP MOVS with DF clear (`lift_stos`, `lift_movs`) as `lift_rt.c`'s loop with whole-page blocks between its iterations |
-| inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 1,456 (1,440 inventory, 49 of them in `atomic.tsv` and 6 the native stand-ins' fallbacks; 16 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv`; and 141 the main thread's battle-frame rows (140 inventory, 1 extra; `hot_list.py --share 0.0002 --extra` over the three windows of `frame_windows/` summed, lane q-frame) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| inventory, cold (`core/batch*.c`) | 79,840 with the next row (81,280 less the 1,440 hot) | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`), and runs REP STOS and REP MOVS with DF clear (`lift_stos`, `lift_movs`) as `lift_rt.c`'s loop with whole-page blocks between its iterations |
+| inventory with atomic forms (`core/atomic.tsv`), cold | in the row above | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
+| hot (`hot_functions.tsv`) | 1,456 (1,440 inventory, 123 of them `no-atomic` in `live_hot_ledger.tsv` and 23 the native stand-ins' fallbacks; 16 extra, 2 of them `no-atomic`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv`; 89 the worker's model-tick rows (`hot_list.py --worker port/lifted_live/worker_profile.tsv --share 0 --extra`: every function of the worker's attribution that ran cold); 289 start-up rows (287 inventory, 2 extra) it chose from `startup_windows/start_to_first_frame.tsv`; and 141 the main thread's battle-frame rows (140 inventory, 1 extra; `hot_list.py --share 0.0002 --extra` over the three windows of `frame_windows/` summed, lane q-frame) | lifted under `atomic()`, `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and `linked()` (call sites marked for linked calls, below) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
-| leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)`, except those of `live_ops.NATIVE_RETURNS` (`103c0230`), whose stand-in returns too |
-| native stand-ins (`live_ops.NATIVE`) | 7 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); `1156a650`, `1018ce70`, `1156d710`, `11357e10`, `11448aa0`, `1038a6a0` and `103c0230` are on unless live.exe is given `--native 0`, which hands every call to the lifted function, or `--native-skip <entry>` (`live_main.c` `g_native_default_off` is empty: `1156d710` and `11357e10` were off until 2026-12-02) |
+| leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)`, except those of the 15 in `live_ops.NATIVE_RETURNS`, whose stand-in returns too |
+| native stand-ins (`live_ops.NATIVE`) | 23 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); all are on unless live.exe is given `--native 0`, which hands every call to the lifted function, or `--native-skip <entry>` (`live_main.c` `g_native_default_off` is empty: `1156d710` and `11357e10` were off until 2026-12-02) |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -1269,8 +1269,8 @@ status word. The generated text, the ledgers' flags and what `live_verify.py`
 compiles do not change; `live_deps.py` records `live_only.h` as a header of
 every core object. A native stand-in (`port/native/live_native.c`) still
 expects the atomic form it hands a call to never to return, so `build_live.py`
-writes those two forms' leave as `(lift_leave)(c)`, which the macro does not
-take. `lift_leave` itself stays for the stand-ins, the shims that transfer
+writes the leave of those forms (the stand-ins not in
+`live_ops.NATIVE_RETURNS`) as `(lift_leave)(c)`, which the macro does not take. `lift_leave` itself stays for the stand-ins, the shims that transfer
 (`RaiseException`, `RtlUnwind`) and the levels of `guest_call`, and the
 `LIVE_JMP_STOP` paths keep the CRT's `longjmp`; the `MxCsr` and `FpCsr` such a
 `longjmp` reloads are no longer refreshed at every transfer, which `guest_fault`
@@ -1305,7 +1305,7 @@ back. The site then goes on at `L_next` when the guest returned there
 state is all in the context, so the same instructions run in the same order;
 the host stack holds more frames. No call is linked to a native stand-in (its
 record has no function: it leaves by `lift_leave`), except one of
-`live_ops.NATIVE_RETURNS` (`0x103c0230`: it returns as a lifted function does,
+`live_ops.NATIVE_RETURNS` (it returns as a lifted function does,
 and so does its fallback; `live_main.c` `g_native_returns`), to an address with no
 lifted code (imports, the sentinel), while a stop is pending or another thread
 ends the process, with less than 4 MB of host stack left (from the TEB's
@@ -1313,7 +1313,8 @@ DeallocationStack, which live.exe checks against GetCurrentThreadStackLimits
 before it turns links on; the largest fixed frame in lifted.dll's unwind data is
 127 KB), with `live.exe --link 0`, or with `--trace`, `--profile-top` or a call
 record, which need every transfer to pass `run()`. A native stand-in's fallback
-form is lifted without `linked()`: it hands each call to the loop so that the
+form is lifted without `linked()`, unless `live_ops.NATIVE_LINKED` names it
+(`0x11464040`): it hands each call to the loop so that the
 stand-in, not the fallback, runs from the return. Linked transfers are not in
 `run()`'s transfer ring or its "control transfers" count (the Pydna replay:
 about 3.39e9 without, 0.46e9 to 0.60e9 with); their entries count in
@@ -1562,12 +1563,11 @@ different ticks; a replay is what repeats one battle exactly.
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 
-On record: nothing. No tick log is committed, `port/lifted_live/verify_battle.json`
-does not exist, and the original's side has never been run:
-`run_original.py replay` exists, but the original has not been launched since
-its one run to the menu, because the stop note `run_original.blocked` stands.
-Two lifted runs, or one side alone, never count for the battle rung
-(`milestones.battle_check`).
+On record: `port/lifted_live/verify_battle.json`, the original's windowed run
+of the Pydna replay (`run_original.py replay`, run `20261201_212129`) against
+a lifted windowed run of it: 388 of 388 ticks identical (5,738 entries), the
+conflict phase at tick 276 on both. No tick log is committed. Two lifted runs,
+or one side alone, never count for the battle rung (`milestones.battle_check`).
 
 A campaign has no such file (`docs/gameplay_identity.md`). For a change
 meant to leave a campaign's behaviour as it was,

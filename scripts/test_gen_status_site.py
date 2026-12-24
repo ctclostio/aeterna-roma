@@ -26,6 +26,8 @@ Ledger link.
 
 - **Next milestone:** not frozen. Past the
   hard stops lie `0x1`.
+- **Translated code (off by default):**
+  a separate axis.
 - **Unit <cards>:** finish **ownership**.
 
 ## Getting started
@@ -46,6 +48,7 @@ class ParserTests(unittest.TestCase):
     def test_open_work_escapes_and_joins_lines(self) -> None:
         self.assertEqual(g.parse_open_work(README), [
             {"label": "Next milestone", "html": "not frozen. Past the hard stops lie <code>0x1</code>."},
+            {"label": "Translated code (off by default)", "html": "a separate axis."},
             {"label": "Unit <cards>", "html": "finish <strong>ownership</strong>."},
         ])
 
