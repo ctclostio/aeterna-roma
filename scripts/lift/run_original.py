@@ -481,8 +481,8 @@ def parse_reg(text: str) -> dict[str, dict[str, str]]:
                 name, data = "@", line.split("=", 1)[1]
             else:
                 end = 1
-                while end < len(line) and not (line[end] == '"' and line[end - 1] != "\\"):
-                    end += 1
+                while end < len(line) and line[end] != '"':
+                    end += 2 if line[end] == "\\" else 1  # \\ and \" are one character of the name
                 name, data = line[1:end], line[end + 2:]
             current[name] = data
     return keys

@@ -122,6 +122,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(keys[KEY], {})
         self.assertEqual(keys[f'{KEY}\\"Rome2"'], {"settings_changed": "dword:00000000"})
 
+    def test_a_name_that_ends_in_a_backslash(self) -> None:
+        head = f"Windows Registry Editor Version 5.00\r\n\r\n[{KEY}\\Rome2]\r\n"
+        a = run_original.parse_reg(head + '"C:\\\\games\\\\"="x"\r\n')
+        self.assertEqual(a, {f"{KEY}\\Rome2": {"C:\\\\games\\\\": '"x"'}})
+        b = run_original.parse_reg(head + '"C:\\\\games\\\\"="y"\r\n')
+        self.assertEqual(run_original.reg_diff(a, b), [(f"{KEY}\\Rome2", 'C:\\\\games\\\\: "x" -> "y"')])
+
     def test_differences(self) -> None:
         before = run_original.parse_reg(EXPORT)
         after = run_original.parse_reg(EXPORT.replace('"last_game_version"=dword:00020004\r\n', "")
