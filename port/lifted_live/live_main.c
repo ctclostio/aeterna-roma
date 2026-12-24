@@ -1263,7 +1263,7 @@ SHIM(VirtualAlloc) {
         return 0u;
     }
     p = virtual_alloc(a);
-    if (p != 0u && (a[2] & MEM_COMMIT) != 0u && a[3] != PAGE_READWRITE) {
+    if (p != 0u && (a[2] & MEM_COMMIT) != 0u) { /* read-write too: pages committed before may have another protection */
         EnterCriticalSection(&g_lock);
         vm_protect(p, (a[0] != 0u ? a[0] : p) + a[1], a[3]);
         LeaveCriticalSection(&g_lock);

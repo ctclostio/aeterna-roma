@@ -510,6 +510,22 @@ static void places(void) {
            r[2] != 0u, e[2]);
 }
 
+/* Committing a page again gives it the protection asked for, read-write too, and keeps its bytes. */
+static void commit_again(void) {
+    lift_ctx *c = g_c;
+    const uint32_t mbi = galloc(28u, 1), p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE});
+    int ok = p != 0u;
+    wr32(p, 0x600df00du);
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READONLY}) == p && !guest_writable(p, p + 4u);
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x1000u, MEM_COMMIT, PAGE_READWRITE}) == p && guest_writable(p, p + 4u);
+    ok &= sh_VirtualQuery(c, (uint32_t[]){p, mbi, 28u}) == 28u && rd32(mbi + 20u) == PAGE_READWRITE && rd32(p) == 0x600df00du;
+    if (ok) {
+        wr32(p, 1u); /* the host page too */
+    }
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    printf("[t] committing again: %s\n", ok ? "read-write" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -661,6 +677,7 @@ static int test_body(void) {
         return 0;
     }
     places();
+    commit_again();
     file_views();
     files();
     strings();
