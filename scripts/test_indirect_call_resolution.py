@@ -208,6 +208,30 @@ undefined4 decomp_fn_10500000(int param_1)
         dcalls = [op for op in ir["ops"] if op[0] == "dcall" and op[2] == "10500100"]
         self.assertEqual(dcalls[0][5], "iVar2")
 
+    def test_comment_markers_inside_string_literals(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+
+  /* WARNING: Ghidra's own block comment */
+  decomp_fn_10020010("http://a/*.pack");
+  piVar1 = (int *)param_1[2]; // trailing "note
+  (**(code **)(*piVar1 + 8))();
+  decomp_fn_10020010("*/");
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual([ic["slot_offset"] for ic in ir["icalls"]], [8])
+        self.assertEqual(
+            [op[3] for op in ir["ops"] if op[0] == "dcall"],
+            [(("str", "http://a/*.pack"),), (("str", "*/"),)],
+        )
+        self.assertIn(("assign", 1, "piVar1", ("deref", ("add", ("var", "param_1"), ("const", 8)))), ir["ops"])
+
 
 class AlignmentAndLatticeUnitTests(unittest.TestCase):
     def test_absval_join_and_external_peeling_alignment(self) -> None:
