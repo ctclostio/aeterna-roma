@@ -4474,6 +4474,8 @@ SHIM(SetTimer) {
     LAST_ERROR();
     if (r != 0u && a[3] != 0u) {
         timer_set_cb(hwnd, hwnd != NULL ? (UINT_PTR)a[1] : r, a[3]);
+    } else if (r != 0u) { /* set again without a callback: its WM_TIMER is the window procedure's */
+        timer_clear(hwnd, hwnd != NULL ? (UINT_PTR)a[1] : r);
     }
     return (uint32_t)r;
 }

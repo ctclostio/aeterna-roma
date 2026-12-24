@@ -580,6 +580,16 @@ static void class_again(void) {
     printf("[t] a class name registered again: %s\n", ok ? "refused" : "FAILED");
 }
 
+/* A timer set again without a callback has none: its messages go to the window procedure. */
+static void timer_again(void) {
+    lift_ctx *c = g_c;
+    uint32_t cb = 0u, id = sh_SetTimer(c, (uint32_t[]){0u, 0u, 1000000u, 0x11111111u}); /* never due */
+    int ok = id != 0u && timer_find(NULL, id, &cb) && cb == 0x11111111u;
+    ok &= sh_SetTimer(c, (uint32_t[]){0u, id, 1000000u, 0u}) == id && !timer_find(NULL, id, &cb);
+    ok &= sh_KillTimer(c, (uint32_t[]){0u, id}) != 0u;
+    printf("[t] a timer set again: %s\n", ok ? "without its callback" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -735,6 +745,7 @@ static int test_body(void) {
     query_walk();
     decommit_past();
     class_again();
+    timer_again();
     file_views();
     files();
     strings();
