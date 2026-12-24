@@ -2561,6 +2561,31 @@ So `--sem-spin` stays 0: what the main thread gains is within 1.4%, and the work
   review found that a timed wait could lose the post it was promised to a later sleeper and then wait without limit; it
   now looks at both in turn (`shim_sem_handover_check` holds a release at that point). 13 deliberate errors, all caught.
 
+Then the bridge's own work on the calls the game makes most (`--d3d11-fast-calls 1`, the default; 0 is the
+build before). The battle makes about 640 Map/Unmap pairs and 3,700 context calls a frame, and the bridge was 16.5%
+of the main thread's processor time there in a profile of 2026-12-23 (window in front). Shares of that thread's
+cycles in that profile for what this changes; what it saves is not measured yet:
+
+- A Map record is reused from a list of its thread's (at most 8) instead of allocated and freed each time
+  (`_malloc_base` under Map: 0.73%).
+- The host pointer behind a guest object is kept per thread (2,048 entries, direct-mapped) instead of looked up
+  under the bridge's critical section by every call (`b11_lookup`: 3.39%). An entry answers only while no object has
+  been retired since it was read (`b11_retire`, the one place an entry loses its pointer, moves a generation) and the
+  interface asked for is the object's or one it derives from. Map's look at its resource, which also reads the kept
+  facts, goes the old way.
+- Every import call looks for an argument inside the guarded shadows with an inline range test and calls
+  `d3d11_bridge_before_import` only when there is one (0.84%).
+- Unmap reads the clock three times only while calls are counted (`--import-times`, whose report alone reads those
+  times).
+
+Behind other windows the Pydna replay's ticks 0-387 are the original's with 1, with 0, with `--d3d11-exact-range
+check` (246,452 locked ranges, 0 written outside one) and with `--d3d11-check-unmaps 1` (120,582 Unmaps compared,
+none with a byte that differs). `test_d3d11_bridge.c` (without its window tests, both builds): 12 deliberate errors,
+each caught.
+
+Looked at and left as they are: Map and Unmap each still take the critical section once for the list of open maps,
+and Unmap and its copies still add to shared counters with interlocked instructions.
+
 Two switches change how the runner answers the game's calls, in both modes:
 `--import-fast` (1, the default) counts import calls per thread instead of in one shared counter per import, and lets
 `CloseHandle` run without the runner's lock except for a mapping pseudo-handle. `--one-wait 1` (off by default) asks

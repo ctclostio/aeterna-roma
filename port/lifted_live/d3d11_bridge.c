@@ -1432,11 +1432,29 @@ static void b11_dead_push(uint32_t p) {
     b11_dead[b11_dead_n++] = p;
 }
 
+static int b11_fast = 1;
+void d3d11_bridge_fast_calls(int on) { b11_fast = on; }
+
+/* b11_host_of's answers, kept per thread, so that the game's thousands of calls a frame do not take b11_lock for
+ * them (d3d11_bridge_fast_calls). An entry is made under b11_lock and answers while b11_gen is what it was then.
+ * b11_retire is the only place an object's entry loses its host pointer and guest address, and it moves b11_gen, so
+ * no released object is answered for; the table's growth moves entries but not what they hold, and a widened kind
+ * (b11_wrap_part) is still every interface it was. Direct-mapped: a miss goes the whole way again. */
+#define B11_CACHE 2048u
+typedef struct b11_cached {
+    uint32_t guest, gen;
+    void *host;
+    int kind;
+} b11_cached;
+static volatile uint32_t b11_gen = 1u; /* 1: no zeroed entry answers */
+static __declspec(thread) b11_cached b11_cache[B11_CACHE];
+
 /* Forgets an object, and with a reflection its constant buffers and strings; the guest memory is freed by
  * the next b11_drain. b11_lock held. */
 static void b11_retire(b11_object *o) {
     uint32_t self = (uint32_t)(o - b11_obj) + 1u, *link = b11_bucket_for(o->host), i, kept = 0u;
     const uint32_t parts_of = o->kind == K_Reflection ? o->serial : 0u;
+    ++b11_gen; /* no thread's cached answer is taken from here on */
     while (*link != self) {
         link = &b11_obj[*link - 1u].next;
     }
@@ -1744,8 +1762,15 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
     b11_object *o;
     IUnknown *host = NULL;
     int kind = -1;
+    b11_cached *known = NULL;
     if (b11_dead_n != 0u) {
         b11_drain();
+    }
+    if (f == NULL && b11_fast) { /* a caller that wants the entry's facts asks the table */
+        known = &b11_cache[((guest >> 3) ^ (guest >> 14)) & (B11_CACHE - 1u)];
+        if (known->guest == guest && known->gen == b11_gen && b11_is_a(known->kind, need)) {
+            return known->host;
+        }
     }
     EnterCriticalSection(&b11_lock);
     o = b11_object_at(guest);
@@ -1760,6 +1785,9 @@ static void *b11_lookup(uint32_t guest, int need, b11_found *f) {
                 f->blob = o->blob;
                 f->kind = kind;
                 f->facts = o->facts;
+            }
+            if (known != NULL) {
+                *known = (b11_cached){guest, b11_gen, host, kind};
             }
         }
     }
@@ -3227,6 +3255,33 @@ typedef struct b11_mapping {
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
 
+/* Map's records. An Unmap leaves its record on its thread's list and that thread's next Map takes it, so the game's
+ * hundreds of Map/Unmap pairs a frame make no heap call; Map sets every field. A list keeps at most
+ * B11_SPARE_MAPS, and what a thread holds when it ends is not freed. */
+#define B11_SPARE_MAPS 8u
+static __declspec(thread) b11_mapping *b11_spare;
+static __declspec(thread) uint32_t b11_spares;
+
+static b11_mapping *b11_map_record(void) {
+    b11_mapping *map = b11_spare;
+    if (!b11_fast || map == NULL) {
+        return malloc(sizeof *map);
+    }
+    b11_spare = map->next;
+    --b11_spares;
+    return map;
+}
+
+static void b11_map_done(b11_mapping *map) {
+    if (!b11_fast || b11_spares == B11_SPARE_MAPS) {
+        free(map);
+        return;
+    }
+    map->next = b11_spare;
+    b11_spare = map;
+    ++b11_spares;
+}
+
 typedef struct b11_mirror {
     IUnknown iface;
     volatile LONG ref;
@@ -3322,7 +3377,7 @@ static volatile uint32_t b11_nguarded;           /* slots below it used at some 
 /* Read without the lock (b11_guard_fault, d3d11_bridge_before_import): the guest addresses holding every guarded
  * shadow (equal when none), and each slot's shadow, its address and size (0: a free slot). A slot is written
  * before its mirror's first region closes and cleared after its last one opened again. */
-static volatile uint32_t b11_guard_lo, b11_guard_hi;
+volatile uint32_t d3d11_bridge_guard_lo, d3d11_bridge_guard_hi;
 static volatile uint32_t b11_guard_at[B11_GUARDED_MAX][2];
 static volatile LONG64 b11_guard_n[D3D11_BRIDGE_GUARD_STATS];
 static PVOID b11_guard_veh;
@@ -3362,8 +3417,8 @@ static void b11_guard_bounds(void) {
             hi = m->shadow + (uint32_t)m->size;
         }
     }
-    b11_guard_lo = lo;
-    b11_guard_hi = hi;
+    d3d11_bridge_guard_lo = lo;
+    d3d11_bridge_guard_hi = hi;
 }
 
 static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep);
@@ -3480,7 +3535,7 @@ static int b11_guard_open(uint32_t a, int to_end, uint32_t *opened) {
 /* A write into a closed region: opened, and the write made again. */
 static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    const uint32_t lo = b11_guard_lo, hi = b11_guard_hi;
+    const uint32_t lo = d3d11_bridge_guard_lo, hi = d3d11_bridge_guard_hi;
     uint32_t opened;
     LONG64 t0;
     int held;
@@ -3502,7 +3557,7 @@ static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep) {
 
 /* Called on every import call, on every thread: no lock unless an argument is in a guarded shadow. */
 void d3d11_bridge_before_import(const uint32_t *args, uint32_t n) {
-    const uint32_t lo = b11_guard_lo, span = b11_guard_hi - lo, slots = b11_nguarded;
+    const uint32_t lo = d3d11_bridge_guard_lo, span = d3d11_bridge_guard_hi - lo, slots = b11_nguarded;
     uint32_t i, k, opened, any = 0u;
     for (i = 0u; span != 0u && i < n; ++i) {
         if (args[i] - lo >= span) {
@@ -3997,7 +4052,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     if (FAILED(hr) || g == NULL) {
         return (uint32_t)hr;
     }
-    map = malloc(sizeof *map);
+    map = b11_map_record();
     mir = NULL;
     if (!(b11_speed_on & D3D11_BRIDGE_SPEED_FACTS)) {
         memset(&found.facts, 0, sizeof found.facts); /* asked anew */
@@ -4165,7 +4220,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     b11_range range = {0u, 0u, SIZE_MAX};
     uint32_t site = 0u, caller = 0u;
     size_t of = 0u;
-    int bad = 0;
+    int bad = 0, timed;
     B11_SELF(ID3D11DeviceContext)
     res = b11_arg(a[1], K_ID3D11Resource, &bad);
     if (bad) {
@@ -4180,7 +4235,8 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
     }
     LeaveCriticalSection(&b11_lock);
-    t0 = b11_qpc();
+    timed = !b11_fast || b11_counting; /* d3d11_bridge_unmap_times */
+    t0 = timed ? b11_qpc() : 0;
     if (map != NULL) {
         if (map->write) {
             const LONG64 c0 = map->row >= 0 ? b11_qpc() : 0;
@@ -4238,13 +4294,15 @@ B11_FN(ID3D11DeviceContext, Unmap) {
             checked = map->mirror;
             type = map->type;
         }
-        free(map);
+        b11_map_done(map);
     }
-    t1 = b11_qpc();
+    t1 = timed ? b11_qpc() : 0;
     ID3D11DeviceContext_Unmap(self, res, a[2]);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
-    InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    if (timed) {
+        InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
+        InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
+        InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    }
     if (of != 0u) {
         InterlockedIncrement64(&b11_range_n[0]);
         if (range.bad != SIZE_MAX) {

@@ -117,11 +117,25 @@ static uint32_t rd32(uint32_t a) {
     return *(uint32_t *)GP(a);
 }
 
-/* Never reuses an address and poisons what is freed, so a stale guest object cannot pass for a live one. */
+/* Never reuses an address unless g_reuse names one, and poisons what is freed, so a stale guest object cannot pass
+ * for a live one. */
+static uint32_t g_reuse; /* a freed block of the bridge's: its next allocation of that size gets this address again */
 static uint32_t guest_alloc(uint32_t size, int zero, int by_bridge) {
-    uint32_t addr;
+    uint32_t addr, i;
     block *b;
     EnterCriticalSection(&g_lock);
+    for (i = 0u; by_bridge && g_reuse != 0u && i < g_nblocks; ++i) {
+        b = &g_blocks[i];
+        if (b->addr == g_reuse && b->size == size && !b->live) {
+            memset(GP(g_reuse), zero ? 0 : 0xcd, size);
+            b->zero = zero;
+            b->live = 1;
+            addr = g_reuse;
+            g_reuse = 0u;
+            LeaveCriticalSection(&g_lock);
+            return addr;
+        }
+    }
     addr = g_top;
     b = &g_blocks[g_nblocks];
     MUST(g_nblocks < sizeof g_blocks / sizeof g_blocks[0]);
@@ -1756,6 +1770,272 @@ static void test_ring_of(uint32_t size) {
     free(model);
 }
 
+/* A Map made on one thread and its Unmap on another (d3d11_bridge.c, above b11_map_record). */
+typedef struct other_map {
+    uint32_t buf, *m, unmap, hr;
+} other_map;
+static DWORD WINAPI map_on_a_thread(void *p) {
+    other_map *o = p;
+    if (o->unmap) {
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, o->buf, 0u);
+    } else {
+        o->hr = CALL(g_ctx, ID3D11DeviceContext, Map, o->buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(o->m));
+    }
+    return 0u;
+}
+static void on_a_thread(other_map *o) {
+    HANDLE t = CreateThread(NULL, 0u, map_on_a_thread, o, 0u, NULL);
+    CHECK(t != NULL && WaitForSingleObject(t, 120000) == WAIT_OBJECT_0);
+    CloseHandle(t);
+}
+
+/* Map records reused: none of a record's last Map is seen in the next, across threads, and with more maps open
+ * than a thread's list keeps. */
+static void test_map_records(int fast) {
+    enum { N = 11, SIZE = 40000 };
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *m = gmem(12u), *space = gmem(0x2000u), frame, buf[N], staging, i, k;
+    uint8_t *model = calloc(N, SIZE);
+    other_map o;
+    MUST(model != NULL);
+    frame = (G(space) + 0xfffu) & ~0xfffu;
+    d3d11_bridge_fast_calls(fast);
+    d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
+    d3d11_bridge_map_sites(SITE_A, SITE_B);
+    for (i = 0u; i < N; ++i) {
+        *bd = (D3D11_BUFFER_DESC){SIZE, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+        buf[i] = *g_out;
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[i], 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+        memset(GP(m[0]), 0, SIZE);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[i], 0u);
+    }
+    *bd = (D3D11_BUFFER_DESC){SIZE, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    staging = *g_out;
+
+    /* A wrapper's map of 64 bytes leaves a locked range in its record; the next Map is not the wrapper's and writes
+     * elsewhere, all of which has to arrive. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[0], 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, wrapper_frame(frame, SITE_A, 0u, 64u, 5u)));
+    put(*(uint32_t *)GP(frame), model, 0u, 64u, 1u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[0], 0u);
+#ifdef TEST_LIVE
+    {
+        const b11_mapping *spare = b11_spare;
+        CHECK(!fast || (spare != NULL && spare->len == 64u)); /* the record the next Map takes */
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[0], 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+        CHECK(!fast || (b11_maps == spare && b11_maps->len == 0u));
+    }
+#else
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[0], 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+#endif
+    put(m[0], model, 8000u, 5000u, 2u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[0], 0u);
+    CHECK(buffer_holds(buf[0], staging, model, SIZE));
+
+    /* Mapped on another thread and unmapped here, and the other way round. */
+    for (i = 0u; i < 4u; ++i) {
+        o = (other_map){buf[1], m, 0u, 1u};
+        if (i % 2u == 0u) {
+            on_a_thread(&o);
+            CHECK(o.hr == 0u);
+        } else {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[1], 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+        }
+        put(m[0], model + SIZE, 100u * i, 100u, 10u + i);
+        if (i % 2u == 0u) {
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[1], 0u);
+        } else {
+            o.unmap = 1u;
+            on_a_thread(&o);
+        }
+        CHECK(buffer_holds(buf[1], staging, model + SIZE, SIZE));
+    }
+    /* More open at once than a list keeps, twice. */
+    for (k = 0u; k < 2u; ++k) {
+        uint32_t at[N];
+        for (i = 0u; i < N; ++i) {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf[i], 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+            at[i] = m[0];
+        }
+        for (i = 0u; i < N; ++i) {
+            put(at[i], model + (size_t)i * SIZE, 20000u + 4000u * k, 3000u, 20u + i + 16u * k);
+        }
+        for (i = 0u; i < N; ++i) {
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, buf[i], 0u);
+        }
+#ifdef TEST_LIVE
+        CHECK(!fast || b11_spares == B11_SPARE_MAPS);
+#endif
+    }
+    for (i = 0u; i < N; ++i) {
+        CHECK(buffer_holds(buf[i], staging, model + (size_t)i * SIZE, SIZE));
+        CHECK(RELEASE(buf[i]) == 0u);
+    }
+    CHECK(RELEASE(staging) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    CHECK(live_maps() == 0u);
+    d3d11_bridge_map_sites(0u, 0u);
+    d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_OFF);
+    d3d11_bridge_fast_calls(1);
+    no_stop();
+    free(model);
+}
+
+/* The answers b11_host_of keeps per thread (d3d11_bridge.c, above b11_cached): none for a released object, none for
+ * another interface than the object's, and the new object's for a guest address used again. */
+typedef struct cache_thread {
+    uint32_t buf, *desc;
+    HANDLE looked, released;
+} cache_thread;
+static void bind_vertex_buffer(uint32_t buf) {
+    uint32_t *arr = gmem(4u), *strides = gmem(4u), *offsets = gmem(4u);
+    *arr = buf;
+    *strides = 4u;
+    CALL(g_ctx, ID3D11DeviceContext, IASetVertexBuffers, 0u, 1u, G(arr), G(strides), G(offsets));
+}
+static uint32_t buffer_of(uint32_t size) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    return *g_out;
+}
+/* Unbinds, releases and lets the host destroy, then a bridge call that frees the guest's object. */
+static void destroy(uint32_t obj) {
+    const uint32_t objects = live_objects();
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CHECK(RELEASE(obj) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CHECK(live_objects() == objects - 1u);
+}
+static DWORD WINAPI look_twice(void *p) {
+    cache_thread *t = p;
+    bind_vertex_buffer(t->buf);
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    SetEvent(t->looked);
+    WaitForSingleObject(t->released, 120000);
+    bind_vertex_buffer(t->buf);
+    return 0u;
+}
+static void test_lookup_cache(int fast) {
+    D3D11_BUFFER_DESC *got = gmem(sizeof *got);
+    D3D11_RASTERIZER_DESC *rd = gmem(sizeof *rd);
+    uint32_t a, b, state, other;
+    cache_thread t;
+    HANDLE h;
+    d3d11_bridge_fast_calls(fast);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+
+    /* Looked up, released: not found again, here or by a thread that had looked it up. */
+    a = buffer_of(64u);
+    CALL(a, ID3D11Buffer, GetDesc, G(got));
+    bind_vertex_buffer(a);
+    bind_vertex_buffer(a);
+    no_stop();
+    t.buf = a;
+    t.looked = CreateEventA(NULL, FALSE, FALSE, NULL);
+    t.released = CreateEventA(NULL, FALSE, FALSE, NULL);
+    h = CreateThread(NULL, 0u, look_twice, &t, 0u, NULL);
+    CHECK(h != NULL && WaitForSingleObject(t.looked, 120000) == WAIT_OBJECT_0);
+    destroy(a);
+    bind_vertex_buffer(a);
+    expect_stop("is not a bridged Direct3D object");
+    SetEvent(t.released);
+    CHECK(WaitForSingleObject(h, 120000) == WAIT_OBJECT_0);
+    expect_stop("is not a bridged Direct3D object");
+    CloseHandle(h);
+    CloseHandle(t.looked);
+    CloseHandle(t.released);
+
+    /* Another object at the same guest address: it is the one answered for. */
+    g_reuse = a;
+    b = buffer_of(128u);
+    CHECK(b == a && g_reuse == 0u);
+    memset(got, 0, sizeof *got);
+    CALL(b, ID3D11Buffer, GetDesc, G(got));
+    CHECK(got->ByteWidth == 128u);
+    destroy(b);
+    memset(rd, 0, sizeof *rd);
+    rd->FillMode = D3D11_FILL_SOLID;
+    rd->CullMode = D3D11_CULL_NONE;
+    g_reuse = a;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateRasterizerState, G(rd), G(g_out)));
+    state = *g_out;
+    CHECK(state == a && g_reuse == 0u);
+    CALL(g_ctx, ID3D11DeviceContext, RSSetState, state);
+    no_stop();
+    bind_vertex_buffer(state);
+    expect_stop("is bridged as ID3D11RasterizerState where ID3D11Buffer is expected");
+    destroy(state);
+
+    /* Cached as what it is, asked for as something else. */
+    other = buffer_of(64u);
+    bind_vertex_buffer(other);
+    bind_vertex_buffer(other);
+    CALL(g_ctx, ID3D11DeviceContext, RSSetState, other);
+    expect_stop("is bridged as ID3D11Buffer where ID3D11RasterizerState is expected");
+    destroy(other);
+
+    /* More objects than the cache has entries, so that some share one, and enough to grow the table while entries
+     * point at what is in it: each answers with its own host object. */
+    {
+        enum { MANY = 2500 };
+        static uint32_t many[MANY];
+        const uint32_t objects = live_objects();
+        uint32_t i, k;
+        D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+        for (i = 0u; i < MANY; ++i) {
+            *bd = (D3D11_BUFFER_DESC){16u + 4u * i, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0u, 0u, 0u};
+            CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+            many[i] = *g_out;
+        }
+        for (k = 0u; k < 2u; ++k) {
+            for (i = 0u; i < MANY; ++i) {
+                got->ByteWidth = 0u;
+                CALL(many[i], ID3D11Buffer, GetDesc, G(got));
+                MUST(got->ByteWidth == 16u + 4u * i);
+            }
+            CHECK(i == MANY);
+        }
+        for (i = 0u; i < MANY; ++i) {
+            MUST(RELEASE(many[i]) == 0u);
+        }
+        CALL0(g_ctx, ID3D11DeviceContext, Flush);
+        CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+        CHECK(live_objects() == objects);
+    }
+    d3d11_bridge_fast_calls(1);
+    no_stop();
+}
+
+/* Unmap is timed while calls are counted, or with the fast calls off; else no clock is read. */
+static void test_unmap_times(void) {
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *m = gmem(12u), dyn, k, i;
+    uint64_t t0[D3D11_BRIDGE_UNMAP_TIMES], t[D3D11_BRIDGE_UNMAP_TIMES];
+    *bd = (D3D11_BUFFER_DESC){1u << 20, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    dyn = *g_out;
+    for (k = 0u; k < 3u; ++k) { /* 0: fast; 1: fast and counting; 2: not fast */
+        d3d11_bridge_fast_calls(k != 2u);
+        d3d11_bridge_count_maps(k == 1u);
+        d3d11_bridge_unmap_times(t0);
+        for (i = 0u; i < 8u; ++i) {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, dyn, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+            memset(GP(m[0]), (int)i, 1u << 20);
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, dyn, 0u);
+        }
+        d3d11_bridge_unmap_times(t);
+        CHECK(k == 0u ? t[0] == t0[0] && t[1] == t0[1] && t[2] == t0[2] : t[1] > t0[1]);
+    }
+    d3d11_bridge_fast_calls(1);
+    d3d11_bridge_count_maps(0);
+    CHECK(RELEASE(dyn) == 0u);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    no_stop();
+}
+
 static void test_exact_range(void) {
     uint64_t k0[D3D11_BRIDGE_CHECK_STATS], k1[D3D11_BRIDGE_CHECK_STATS];
     d3d11_bridge_exact_range(D3D11_BRIDGE_RANGE_ON);
@@ -2022,6 +2302,14 @@ static void test_guarded_regions(void) {
             CHECK(mir->closed[r]);
             /* Without the runner's look at the arguments, the kernel's write fails where the guest's would not. */
             CHECK(!ReadFile(f, GP(m[0] + at), 9000u, &got, NULL) && GetLastError() == ERROR_NOACCESS);
+            {   /* The runner's inline look: only an argument inside the guarded addresses asks for the call. */
+                const uint32_t lo = d3d11_bridge_guard_lo, hi = d3d11_bridge_guard_hi;
+                const uint32_t outside[4] = {0u, lo - 1u, hi, 0xffffffffu}, first[1] = {lo}, last[3] = {0u, 0u, hi - 1u};
+                CHECK(lo <= mir->shadow && hi >= mir->shadow + size && lo != 0u);
+                CHECK(!d3d11_bridge_import_guarded(outside, 4u) && !d3d11_bridge_import_guarded(args, 0u));
+                CHECK(d3d11_bridge_import_guarded(first, 1u) && d3d11_bridge_import_guarded(last, 3u));
+                CHECK(!d3d11_bridge_import_guarded(last, 2u) && d3d11_bridge_import_guarded(args, 5u));
+            }
             d3d11_bridge_before_import(args, 5u);
             /* Open from that region to the end of the shadow; the first region, before it, stays closed. */
             CHECK(r > 0u && mir->closed[0] && closed_regions(mir) == r);
@@ -2075,6 +2363,12 @@ static void test_guarded_regions(void) {
     CHECK(live_maps() == maps);
     free(model);
     no_stop();
+    CALL0(g_ctx, ID3D11DeviceContext, ClearState);
+    CALL0(g_ctx, ID3D11DeviceContext, Flush);
+    {   /* Nothing guarded any more: no import call asks for the bridge. */
+        const uint32_t args[3] = {0u, shadow, 0xffffffffu};
+        CHECK(d3d11_bridge_guard_lo == d3d11_bridge_guard_hi && !d3d11_bridge_import_guarded(args, 3u));
+    }
 }
 
 /* Checked Unmaps (d3d11_bridge_check_unmaps): each Unmap of a mirrored dynamic buffer is compared with what the
@@ -3343,6 +3637,11 @@ int main(int argc, char **argv) {
     test_swapchain();
     test_display_mode();
     test_threads();
+    test_map_records(0); /* after test_threads: the record numbers threads in the order of their first call */
+    test_map_records(1);
+    test_lookup_cache(0);
+    test_lookup_cache(1);
+    test_unmap_times();
     test_stops();
     test_teardown();
     test_trace();

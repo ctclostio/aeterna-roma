@@ -174,7 +174,8 @@ void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 /* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
  * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies (for a guarded mirror, also
  * closing its idle regions: d3d11_bridge_guard_stats [3]), [1] the copies back to the host mapping, [2] the host's
- * Unmap. live.exe's report gives them for the --import-times window. */
+ * Unmap. live.exe's report gives them for the --import-times window. With d3d11_bridge_fast_calls, the default, only
+ * the Unmaps made while d3d11_bridge_count_maps is on, as that window has it, are timed. */
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
 
@@ -230,6 +231,14 @@ void d3d11_bridge_range_stats(uint64_t out[D3D11_BRIDGE_RANGE_STATS]);
 #define D3D11_BRIDGE_SPEED_FILL 4u
 void d3d11_bridge_speed(unsigned mask);
 
+/* Less work of the bridge's own on the calls the game makes thousands of a frame (on by default; live.exe
+ * --d3d11-fast-calls 0 turns it off): a Map record is reused instead of allocated and freed (d3d11_bridge.c, above
+ * b11_map_record), and the host pointer behind a guest object is kept per thread instead of looked up in the table under
+ * the bridge's lock each time (above b11_cached); live.exe also
+ * calls d3d11_bridge_before_import only when d3d11_bridge_import_guarded says there is something to do; and Unmap
+ * reads no clock unless calls are being counted (d3d11_bridge_unmap_times). The results are the same either way. */
+void d3d11_bridge_fast_calls(int on);
+
 /* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
  * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
  * ticks closing regions (made read-only and listed once more), [4] ticks in the fault handler, [5] bytes of open
@@ -243,6 +252,21 @@ void d3d11_bridge_guard_stats(uint64_t out[D3D11_BRIDGE_GUARD_STATS]);
  * an argument that points into a guarded shadow opens it from there to its end first. A host without guarded
  * mirrors (memory without MEM_WRITE_WATCH) need not call it. */
 void d3d11_bridge_before_import(const uint32_t *args, uint32_t n);
+
+/* Whether that call has anything to do: whether an argument lies in the guest addresses that hold every guarded
+ * shadow (none when nothing is guarded). Inline so that the millions of import calls that point nowhere near them
+ * cost a compare an argument and no call; d3d11_bridge_before_import makes the same test itself. */
+extern volatile uint32_t d3d11_bridge_guard_lo, d3d11_bridge_guard_hi;
+static __inline int d3d11_bridge_import_guarded(const uint32_t *args, uint32_t n) {
+    const uint32_t lo = d3d11_bridge_guard_lo, span = d3d11_bridge_guard_hi - lo;
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (args[i] - lo < span) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /* Checked Unmaps (live.exe --d3d11-check-unmaps 1; off by default): after the host's Unmap of a dynamic buffer
  * the bridge keeps a shadow of for its lifetime (a WRITE_DISCARD or WRITE_NO_OVERWRITE map of it), the buffer
