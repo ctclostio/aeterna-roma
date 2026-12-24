@@ -270,10 +270,13 @@ class Startup100ed3c0EmptyPreloopStaticGateTests(unittest.TestCase):
         early_result = self.source.replace(
             "    result_out->child_receiver = guest_receiver;\n", "", 1
         ).replace(
-            "    frame_bytes = (uint8_t *)frame_span.host_start;\n",
+            "    frame_bytes =\n",
             "    result_out->child_receiver = guest_receiver;\n"
-            "    frame_bytes = (uint8_t *)frame_span.host_start;\n",
+            "    frame_bytes =\n",
             1,
+        )
+        self.assertEqual(
+            early_result.count("result_out->child_receiver = guest_receiver;"), 1
         )
         self.assert_finding(gate.inspect_source_text(early_result), "commit sequence")
         loop = self.source.replace(
