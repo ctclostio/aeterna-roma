@@ -8,11 +8,14 @@ live.exe's ptrace_write prints (a test input, not a record of a run).
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -325,6 +328,14 @@ class OriginalTests(unittest.TestCase):
                          [(0, 1000), (50_000, 1000), (100_000, 1000), (150_000, 1000)])
         self.assertEqual(got, {7: base + 30_000, 8: base + 130_000})
         self.assertEqual(w.tick_opens, [])
+
+    def test_a_tick_log_missing_between_the_ends(self):
+        watched = mock.Mock(events=8, providers={}, tick_opens=[], sync={}, presents={5: [(t, t + 1000) for t in range(0, 5_000_000, 100_000)]})
+        with mock.patch.object(pace_trace, "read_watched", return_value=watched), \
+                mock.patch.object(pace_trace, "tick_filetimes", return_value={7: 1_030_000, 8: 2_030_000, 10: 4_030_000}), \
+                contextlib.redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(pace_trace.main(["original", "t.xml", "--ticks", "ticks", "--from-tick", "7"]), 0)
+        self.assertIn("a tick log's write after its interval's Present started, ms:", text.getvalue())
 
 
 if __name__ == "__main__":

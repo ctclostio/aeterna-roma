@@ -507,7 +507,7 @@ def original(args) -> int:
     print(f"    inside Present (its start to its return), ms: {spread(inside)}")
     print(f"    from a Present's return to the next Present, ms: {spread(outside)}")
     holding, at = set(), []
-    for k in range(lo, hi + 1):
+    for k in (k for k in range(lo, hi + 1) if k in tk):
         n = bisect.bisect(starts, tk[k])
         if 0 < n < len(starts):
             holding.add(n)
