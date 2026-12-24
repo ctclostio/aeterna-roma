@@ -136,8 +136,8 @@ def find_matching_paren(s: str, open_idx: int) -> int:
     return -1
 
 
-def split_top_level_args(s: str) -> list[str]:
-    """Split comma-separated call arguments respecting nested (), [], "", ''."""
+def split_top_level_args(s: str, sep: str = ",") -> list[str]:
+    """Split `sep`-separated call arguments respecting nested (), [], "", ''."""
     s = s.strip()
     if not s:
         return []
@@ -164,7 +164,7 @@ def split_top_level_args(s: str) -> list[str]:
                 depth += 1
             elif c in (")", "]"):
                 depth -= 1
-            elif c == "," and depth == 0:
+            elif c == sep and depth == 0:
                 args.append(s[start:i].strip())
                 start = i + 1
         i += 1
@@ -640,7 +640,7 @@ def _split_top_level_assign(stmt: str) -> tuple[str, str] | None:
 
 
 def _strip_condition_wrapper(stmt: str) -> list[str]:
-    """Extract sub-expressions from `if (...)`, `while (...)`, `else ...` or return `[stmt]`."""
+    """Extract sub-expressions from `if (...)`, `while (...)`, `for (...)`, `else ...` or return `[stmt]`."""
     s = stmt.strip()
     # Peel leading labels e.g. `LAB_10001234:`, `case 0x10:`, `case ':':`
     while m := RE_LEADING_LABEL.match(s):
@@ -649,15 +649,19 @@ def _strip_condition_wrapper(stmt: str) -> list[str]:
         s = s[4:].strip()
     if not s:
         return []
-    # Check if starts with if/while/switch
-    m = re.match(r"^(?:if|while|switch)\s*\(", s)
+    # Check if starts with if/while/switch/for
+    m = re.match(r"^(if|while|switch|for)\s*\(", s)
     if m:
         open_idx = s.find("(", m.start())
         close_idx = find_matching_paren(s, open_idx)
         if close_idx > 0:
             cond = s[open_idx + 1:close_idx].strip()
             tail = s[close_idx + 1:].strip()
-            out = [cond] if cond else []
+            if m.group(1) == "for":
+                # `init; cond; step`, each possibly a comma list
+                out = [part for clause in split_top_level_args(cond, ";") for part in split_top_level_args(clause) if part]
+            else:
+                out = [cond] if cond else []
             if tail:
                 out.extend(_strip_condition_wrapper(tail))
             return out

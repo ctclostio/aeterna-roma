@@ -262,6 +262,37 @@ void decomp_fn_10020000(int *param_1)
             [("deref", ("add", ("var", "param_1"), ("const", off))) for off in (4, 8, 12, 16)],
         )
 
+    def test_assignments_in_for_header(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+  int iVar2;
+
+  for (piVar1 = (int *)param_1[2], iVar2 = 0; piVar1 != (int *)0x0; piVar1 = (int *)piVar1[1]) {
+    (**(code **)(*piVar1 + 4))();
+  }
+  for (; iVar2 != 0; iVar2 = (**(code **)(*param_1 + 8))(iVar2)) {
+    decomp_fn_10020010(iVar2);
+  }
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual(
+            [op[2:] for op in ir["ops"] if op[0] == "assign"],
+            [
+                ("piVar1", ("deref", ("add", ("var", "param_1"), ("const", 8)))),
+                ("iVar2", ("const", 0)),
+                ("piVar1", ("deref", ("add", ("var", "piVar1"), ("const", 4)))),
+                ("iVar2", ("icall_ref", 1)),
+            ],
+        )
+        self.assertEqual([ic["slot_offset"] for ic in ir["icalls"]], [4, 8])
+        self.assertEqual([op[2] for op in ir["ops"] if op[0] == "dcall"], ["10020010"])
+
 
 class AlignmentAndLatticeUnitTests(unittest.TestCase):
     def test_absval_join_and_external_peeling_alignment(self) -> None:
