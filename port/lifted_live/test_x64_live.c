@@ -543,6 +543,23 @@ static void query_walk(void) {
     printf("[t] a walk of the address space: %s\n", ok ? "ends" : "FAILED");
 }
 
+/* Decommitting past an allocation's end is refused and leaves the allocation after it alone. */
+static void decommit_past(void) {
+    lift_ctx *c = g_c;
+    const uint32_t both = MEM_RESERVE | MEM_COMMIT, p = sh_VirtualAlloc(c, (uint32_t[]){0u, 0x20000u, MEM_RESERVE, PAGE_NOACCESS});
+    int ok = p != 0u && sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p, 0x10000u, both, PAGE_READWRITE}) == p;
+    ok &= sh_VirtualAlloc(c, (uint32_t[]){p + 0x10000u, 0x10000u, both, PAGE_READWRITE}) == p + 0x10000u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0x2000u, MEM_DECOMMIT}) == 0u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0xfffff000u, MEM_DECOMMIT}) == 0u;
+    ok &= guest_writable(p, p + 0x20000u);
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0xf000u, 0x1000u, MEM_DECOMMIT}) != 0u;
+    ok &= guest_writable(p, p + 0xf000u) && !guest_writable(p + 0xf000u, p + 0x10000u) && guest_writable(p + 0x10000u, p + 0x20000u);
+    ok &= sh_VirtualFree(c, (uint32_t[]){p, 0u, MEM_RELEASE}) != 0u;
+    ok &= sh_VirtualFree(c, (uint32_t[]){p + 0x10000u, 0u, MEM_RELEASE}) != 0u;
+    printf("[t] decommitting past an allocation: %s\n", ok ? "refused" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -696,6 +713,7 @@ static int test_body(void) {
     places();
     commit_again();
     query_walk();
+    decommit_past();
     file_views();
     files();
     strings();

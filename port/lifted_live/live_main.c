@@ -559,6 +559,11 @@ static int vm_free_locked(uint32_t addr, uint32_t size, uint32_t type) {
             }
             hi = (pn + n) << 12;
         }
+        for (n = pn; n < hi >> 12 && n < g_vm_hi >> 12 && g_pstate[n] != PG_FREE && g_pbase[n] == g_pbase[pn]; ++n) {
+        }
+        if (hi <= addr || n != hi >> 12) { /* a range that leaves the allocation is refused whole */
+            return 0;
+        }
         vm_set(addr & ~0xfffu, hi, PG_RESERVED, KEEP_BASE);
         return 1;
     }
