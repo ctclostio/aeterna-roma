@@ -1481,6 +1481,28 @@ evidence: `port/lifted_live/milestones.json`.
     held, 87.5 MiB of it Direct3D mirror shadows. Every run's `status.json`
     has these under `memory`.
 
+- [x] The x64 build at the original's speed in the battle (2026-12-23),
+  landed the same day. From `origin/main` `c6eb98f`:
+  - `--sem-waker` (on by default): the pool threads' wake-ups made by a
+    thread of the runner's in place of the dispatcher; `--d3d11-fast-calls`
+    (on by default): Map records reused, host pointers kept per thread, the
+    guard test inline, no clock in Unmap; `--cs-spin` (1 by default): a
+    contended critical section is spun on first, for its own count. Each has
+    its off setting, its checks against Windows or the bridge's test, and its
+    deliberate errors (`docs/lifted_tier.md`, "In the game").
+  - In front at 2560x1440, the Pydna replay's ticks 285-385, four rounds in
+    turns: 226.1, 224.4, 227.5 and 224.4 frames a second against 196.0,
+    198.9, 199.2 and 198.9 on main's build; the original 206.9 and 222.1
+    between the rounds, 209.0 and 210.2 that morning. No differing tick in
+    any run.
+  - Not at the original's speed: the campaign map, 143.9 and 147.1 frames a
+    second against the original's 183.9 (a new campaign as Rome, in front,
+    one run each); its first frame comes after 20.5 to 20.7 s against
+    21.5 s. `run_original.py campaign` launches the original there.
+  - `gate.py --record` at `147fe9d` passed every step (run log
+    `20261223-201454-147fe9dbe5`): br_windowed 388 of 388 ticks identical,
+    8 of 9 rungs compared, the display mode the same before and after.
+
 ## Type-recovery layers
 
 Step 2 of the project: types, layouts, and ownership. The code-recovery agent

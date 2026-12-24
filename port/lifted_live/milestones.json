@@ -1,11 +1,11 @@
 {
   "run": {
-    "instructions_executed": 166992219183,
+    "instructions_executed": 167238322204,
     "stopped_at": null,
-    "log_sha256": "9130a3b4fb4cc3285b76585ba47ceb241a469c2306421949202dfd3144780a03",
-    "archive": "20261223-094105-d79188ec42",
+    "log_sha256": "21bd1ded73088db532820bc56f59cb923c5adc9e289ab0b32be1489f63914cbc",
+    "archive": "20261223-201454-147fe9dbe5",
     "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-    "live_exe_sha256": "64e6c92680b2e43826360dd0fe91a6b642c7d4ddcd5de476f0491416c09c8efc",
+    "live_exe_sha256": "e26d1102e33dd6d92079450bac5eaaacc6e7197b169951db1d660d3814657a8c",
     "lifted_dll_sha256": "9d38b823accef37356d6fd51ac6c7f3bae9fdbc1b960e01f6d4efa4ae9fb4497",
     "live_args": [
       "--max-insns",
@@ -19,7 +19,7 @@
     ],
     "client_area": "3840x2160",
     "compat_layer": "none",
-    "source_commit": "d79188ec42d5cd25993859922f80962978e8473a",
+    "source_commit": "147fe9dbe5a1cb9148e48e4b36607f4b7b81d111",
     "source_changed": false
   },
   "rungs": [
@@ -49,7 +49,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (20955ms delta, 20992ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (17345ms delta, 17377ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": true,
       "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same"
     },
@@ -89,7 +89,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 453 times",
+      "evidence": "IDXGISwapChain#8 called 455 times",
       "compared": false,
       "comparison": "compare_d3d.py on the watched records through the first \"IDXGISwapChain::Present(\" line: 260 lines of the lifted run against the original's 267, threads that differ: 1; thread 1 is the same for 75 calls, then original: create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true) | lifted: create Texture2D(pID3D11Resource=* pIDXGISurface=* pID3D11Device=* Dimension=3 Usage=0 Width=2560 Height=1440 Depth=1 MipLevels=1 ArraySize=1 Format=28 SampleCount=1 SampleQuality=0 BindFlags=32 CPUAccessFlags=0 MiscFlags=8 StructureByteStride=0 hKMResource=h hUMResource=* UMResourceMiscFlags=8)"
     },
@@ -99,7 +99,7 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 81seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 72seconds",
       "compared": true,
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)"
     },
@@ -109,7 +109,7 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 184.956 s, thread 24788",
+      "evidence": "REACHED: guest address 1018583f, first at 175.039 s, thread 28476",
       "compared": true,
       "comparison": "battle_ticks.py compare of the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick), SHA-256 9371485c6b4c1aca...: 388 ticks logged on both sides (original 388, lifted 388), 388 identical (5,738 entries), tick 0 identical; the conflict phase (MANAGER::set_battle_phase 7) at tick 276 on both; no replay desync"
     }
