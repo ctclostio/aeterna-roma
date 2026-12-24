@@ -85,7 +85,7 @@ layers.
   copies about 2.8 GiB in 41,000 views, 1.8 s of it under the runner's lock).
   Direct3D 11 goes through `d3d11_bridge.c` and DirectSound 8
   through `audio_bridge.c` (the lifted Wwise plays sound; XAudio2 stays refused
-  because it calls the guest back on its own threads); 379 of 615 static
+  because it calls the guest back on its own threads); 436 of 615 static
   imports have a shim. It renders the main menu: the game's own "TIME TO FIRST
   FRAME" line came after 132 to 186 s in the runs recorded from 2026-11-28,
   with the 400 hottest functions of `hot_functions.tsv` compiled `/O2`, and
