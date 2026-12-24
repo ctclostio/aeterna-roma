@@ -325,6 +325,30 @@ class AlignmentAndLatticeUnitTests(unittest.TestCase):
         self.assertEqual(aligned[2][3], "trap")
 
 
+class RelocSemanticsUnitTests(unittest.TestCase):
+    def _writes(self, opcode: bytes) -> set[int]:
+        """Scan one `.text` instruction `opcode` + a relocated operand that points at a `.data` global."""
+        pe = ric.PEOracle.__new__(ric.PEOracle)
+        pe.data = b"\x90\x90\x90\x90" + opcode + b"\x00\x00\x10\x12"
+        pe.secs = [(".text", TEXT_LO, len(pe.data), 0, len(pe.data))]
+        pe.text_lo, pe.text_hi = TEXT_LO, TEXT_LO + len(pe.data)
+        pe.rdata_lo = pe.rdata_hi = 0
+        pe.data_lo, pe.data_hi = 0x12100000, 0x12100004
+        pe.iat_map = {}
+        pe.reloc_targets = {TEXT_LO + 4 + len(opcode): 0x12100000}
+        pe.data_reloc_writes = set()
+        pe._scan_reloc_semantics()
+        return pe.data_reloc_writes
+
+    def test_global_whose_address_is_loaded_counts_as_written(self) -> None:
+        for opcode in (b"\xb8", b"\xb9", b"\xbf", b"\x68", b"\xa3", b"\x89\x0d", b"\xc7\x04\x24"):
+            with self.subTest(opcode=opcode.hex()):
+                self.assertEqual(self._writes(opcode), {0x12100000})
+        for opcode in (b"\xa1", b"\x8b\x0d", b"\xff\x15"):
+            with self.subTest(opcode=opcode.hex()):
+                self.assertEqual(self._writes(opcode), set())
+
+
 class PropagationUnitTests(unittest.TestCase):
     def test_normalize_ir_globals(self) -> None:
         ir_map = {

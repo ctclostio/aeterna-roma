@@ -673,7 +673,7 @@ class PEOracle:
                             or (b2 == 0x89 and (b3 & 0xC7) == 0x05)  # MOV [disp32], reg
                             or (b2 == 0x8D and (b3 & 0xC7) == 0x05)  # LEA reg, [disp32]
                             or (b2 == 0xC7 and b3 == 0x05)  # MOV dword ptr [disp32], imm32
-                            or b2 in (0xB8, 0xB9, 0xBA, 0xBB, 0xBE, 0xBF)  # MOV reg, imm32 (addr taken!)
+                            or b3 in (0xB8, 0xB9, 0xBA, 0xBB, 0xBE, 0xBF)  # MOV reg, imm32 (addr taken!)
                             or (b1 == 0xC7 and b2 == 0x04)
                         )
                         if is_write:
