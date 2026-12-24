@@ -15,4 +15,4 @@ for /f "tokens=1 delims=" %%F in ('python scripts/pick_samples.py') do (
   cl /nologo /c /W0 /EHsc /I "%INC%" "%%F" /Fo"%OUTDIR%\\" >nul 2>%OUTDIR%\last_err.txt
   if errorlevel 1 (set /a FAIL+=1) else (set /a OK+=1)
 )
-echo RESULT: compiled=!OK! failed=!FAIL! of !COUNT!
+echo RESULT: compiled=%OK% failed=%FAIL% of %COUNT%

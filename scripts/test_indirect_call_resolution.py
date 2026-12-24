@@ -208,6 +208,91 @@ undefined4 decomp_fn_10500000(int param_1)
         dcalls = [op for op in ir["ops"] if op[0] == "dcall" and op[2] == "10500100"]
         self.assertEqual(dcalls[0][5], "iVar2")
 
+    def test_comment_markers_inside_string_literals(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+
+  /* WARNING: Ghidra's own block comment */
+  decomp_fn_10020010("http://a/*.pack");
+  piVar1 = (int *)param_1[2]; // trailing "note
+  (**(code **)(*piVar1 + 8))();
+  decomp_fn_10020010("*/");
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual([ic["slot_offset"] for ic in ir["icalls"]], [8])
+        self.assertEqual(
+            [op[3] for op in ir["ops"] if op[0] == "dcall"],
+            [(("str", "http://a/*.pack"),), (("str", "*/"),)],
+        )
+        self.assertIn(("assign", 1, "piVar1", ("deref", ("add", ("var", "param_1"), ("const", 8)))), ir["ops"])
+
+    def test_assignment_after_case_label(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+
+  piVar1 = (int *)param_1[1];
+  switch(param_1[5]) {
+  case 1:
+    piVar1 = (int *)param_1[2];
+    break;
+  case 0x10:
+  case ':':
+    piVar1 = (int *)param_1[3];
+    break;
+  default:
+    piVar1 = (int *)param_1[4];
+  }
+  (**(code **)(*piVar1 + 4))();
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual(
+            [op[3] for op in ir["ops"] if op[0] == "assign" and op[2] == "piVar1"],
+            [("deref", ("add", ("var", "param_1"), ("const", off))) for off in (4, 8, 12, 16)],
+        )
+
+    def test_assignments_in_for_header(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+  int iVar2;
+
+  for (piVar1 = (int *)param_1[2], iVar2 = 0; piVar1 != (int *)0x0; piVar1 = (int *)piVar1[1]) {
+    (**(code **)(*piVar1 + 4))();
+  }
+  for (; iVar2 != 0; iVar2 = (**(code **)(*param_1 + 8))(iVar2)) {
+    decomp_fn_10020010(iVar2);
+  }
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual(
+            [op[2:] for op in ir["ops"] if op[0] == "assign"],
+            [
+                ("piVar1", ("deref", ("add", ("var", "param_1"), ("const", 8)))),
+                ("iVar2", ("const", 0)),
+                ("piVar1", ("deref", ("add", ("var", "piVar1"), ("const", 4)))),
+                ("iVar2", ("icall_ref", 1)),
+            ],
+        )
+        self.assertEqual([ic["slot_offset"] for ic in ir["icalls"]], [4, 8])
+        self.assertEqual([op[2] for op in ir["ops"] if op[0] == "dcall"], ["10020010"])
+
 
 class AlignmentAndLatticeUnitTests(unittest.TestCase):
     def test_absval_join_and_external_peeling_alignment(self) -> None:
@@ -238,6 +323,46 @@ class AlignmentAndLatticeUnitTests(unittest.TestCase):
         self.assertEqual(aligned[1][3], "exact_1to1")
         self.assertEqual(aligned[1][2]["slot_offset"], 0x18)
         self.assertEqual(aligned[2][3], "trap")
+
+
+class ExternalInterfaceTableTests(unittest.TestCase):
+    def test_d3d9_resource_interfaces_start_after_the_shared_methods(self) -> None:
+        # d3d9.h: IDirect3DResource9 has 11 methods (GetType is slot 10), so what derives from it starts at 0x2c.
+        for iface, first in (
+            ("IDirect3DSurface9", "GetContainer"),
+            ("IDirect3DVertexBuffer9", "Lock"),
+            ("IDirect3DIndexBuffer9", "Lock"),
+        ):
+            with self.subTest(iface=iface):
+                slots = ric.EXT_INTERFACES[iface]
+                self.assertEqual(slots[0x2C][0], first)
+                self.assertNotIn(0x28, slots)
+        surface = ric.EXT_INTERFACES["IDirect3DSurface9"]
+        self.assertEqual((surface[0x34][0], surface[0x38][0], surface[0x40][0]), ("LockRect", "UnlockRect", "ReleaseDC"))
+
+
+class RelocSemanticsUnitTests(unittest.TestCase):
+    def _writes(self, opcode: bytes) -> set[int]:
+        """Scan one `.text` instruction `opcode` + a relocated operand that points at a `.data` global."""
+        pe = ric.PEOracle.__new__(ric.PEOracle)
+        pe.data = b"\x90\x90\x90\x90" + opcode + b"\x00\x00\x10\x12"
+        pe.secs = [(".text", TEXT_LO, len(pe.data), 0, len(pe.data))]
+        pe.text_lo, pe.text_hi = TEXT_LO, TEXT_LO + len(pe.data)
+        pe.rdata_lo = pe.rdata_hi = 0
+        pe.data_lo, pe.data_hi = 0x12100000, 0x12100004
+        pe.iat_map = {}
+        pe.reloc_targets = {TEXT_LO + 4 + len(opcode): 0x12100000}
+        pe.data_reloc_writes = set()
+        pe._scan_reloc_semantics()
+        return pe.data_reloc_writes
+
+    def test_global_whose_address_is_loaded_counts_as_written(self) -> None:
+        for opcode in (b"\xb8", b"\xb9", b"\xbf", b"\x68", b"\xa3", b"\x89\x0d", b"\xc7\x04\x24"):
+            with self.subTest(opcode=opcode.hex()):
+                self.assertEqual(self._writes(opcode), {0x12100000})
+        for opcode in (b"\xa1", b"\x8b\x0d", b"\xff\x15"):
+            with self.subTest(opcode=opcode.hex()):
+                self.assertEqual(self._writes(opcode), set())
 
 
 class PropagationUnitTests(unittest.TestCase):
