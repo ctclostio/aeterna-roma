@@ -37,15 +37,17 @@ ARTIFACTS = {
     "swarm-fixtures": "out/pi-swarm",
 }
 
-# Files that reference an artifact path or read it directly.
-PROBE = re.compile(
-    r"Total War Rome II/empire\.retail\.dll"
-    r"|src_canonical_out"
-    r"|src_out"
-    r"|generated/canonical"
-    r"|out/pi-swarm",
-    re.IGNORECASE,
-)
+# How a module names each artifact: as a path in one string, or joined onto a *ROOT constant.
+PROBES = {
+    key: re.compile(pattern, re.IGNORECASE)
+    for key, pattern in {
+        "game-dll": r"Total War Rome II/empire\.retail\.dll|ROOT\s*/\s*[\"']Total War Rome II\b",
+        "canonical-export": r"\bsrc_canonical_out\b",
+        "decomp-export": r"\bsrc_out\b",
+        "canonical-stage": r"\bgenerated/canonical\b|ROOT\s*/\s*[\"']generated[\"']\s*/\s*[\"']canonical\b",
+        "swarm-fixtures": r"\bout/pi-swarm\b|ROOT\s*/\s*[\"']out[\"']\s*/\s*[\"']pi-swarm\b",
+    }.items()
+}
 
 
 def classify(path: Path) -> list[str]:
@@ -53,11 +55,7 @@ def classify(path: Path) -> list[str]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    hits = []
-    for key, needle in ARTIFACTS.items():
-        if PROBE.search(text) and needle.split("/")[0] in text:
-            hits.append(key)
-    return hits
+    return [key for key, probe in PROBES.items() if probe.search(text)]
 
 
 def main() -> int:
