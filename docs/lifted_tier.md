@@ -2472,8 +2472,11 @@ In the game (2026-12-22, `8b36b77` and after; one run each unless said; the lift
 | the game's TIME TO FIRST FRAME, started to the menu | 8.7 to 9.5 s (five runs, 2026-12-22) | 79 s (2026-12-21) | 8.9 to 9.7 s (three runs) |
 | the same, started into the Pydna replay | 12.7 to 14.1 s | | 11.9 and 13.5 s |
 | the replay's battle, in front, 2560x1440 (`--dpi-aware 0`, the original's condition), 2026-12-23, `526de1f` | 186.6, 199.4, 195.4 and 185.7 a second (ticks 285-385) | not run | 209.0 and 210.2, launched in turns with the first two |
+| the same, 2026-12-23 evening, `ce8ff55` (the sections' spin, the bridge's fast calls, the semaphore waker: below) | 226.1, 224.4, 227.5 and 224.4 a second; main's build `c6eb98f` in the same rounds 196.0, 198.9, 199.2, 198.9 | not run | 206.9 and 222.1, launched between the rounds |
 | the same at 3840x2160 | 182.4 and 188.1; 134 and 140 on 2026-12-22, before the ring's length and the semaphores | 20.8 | it renders 2560x1440: it declares no DPI awareness |
 | ticks a second in it | 10.05 | 7.8 (it lost the foreground) | 10.16 |
+| a new campaign as Rome, left on its map (`run_original.py campaign`; `battle_ticks.py run --mode campaign --mode-arg main_rome`), in front, 2560x1440, 2026-12-23: the game's TIME TO FIRST FRAME | 20.7 and 20.5 s | not run | 21.5 s |
+| frames a second on that map, over 60 s | 143.9; 147.1 with the waker | not run | 183.9 |
 | campaign end turn, "ROUND TIME for AI" | 5.8 s | 217.4 s | not measured |
 | the same end turn by `campaign_identity.py` (`docs/gameplay_identity.md`) | the lifted build's | the reference | not compared |
 | options: resolution 2560x1440, and "Run in window" | both work; the desktop's mode is left as it was | not run | |
@@ -2564,7 +2567,9 @@ So `--sem-spin` stays 0: what the main thread gains is within 1.4%, and the work
 Then the bridge's own work on the calls the game makes most (`--d3d11-fast-calls 1`, the default; 0 is the
 build before). The battle makes about 640 Map/Unmap pairs and 3,700 context calls a frame, and the bridge was 16.5%
 of the main thread's processor time there in a profile of 2026-12-23 (window in front). Shares of that thread's
-cycles in that profile for what this changes; what it saves is not measured yet:
+cycles in that profile for what this changes (the shares are of whole items, of which the change removes a part:
+`b11_lookup`'s includes Map's look at its resource, about 0.5%, which stays; the import test still looks at every
+argument while a shadow is guarded, and saves the call):
 
 - A Map record is reused from a list of its thread's (at most 8) instead of allocated and freed each time
   (`_malloc_base` under Map: 0.73%).
@@ -2581,7 +2586,12 @@ cycles in that profile for what this changes; what it saves is not measured yet:
 Behind other windows the Pydna replay's ticks 0-387 are the original's with 1, with 0, with `--d3d11-exact-range
 check` (246,452 locked ranges, 0 written outside one) and with `--d3d11-check-unmaps 1` (120,582 Unmaps compared,
 none with a byte that differs). `test_d3d11_bridge.c` (without its window tests, both builds): 12 deliberate errors,
-each caught.
+each caught, and four more that a second reader found passing (the cache answering or a record kept with the switch
+off, the cache never filled): the test now looks at the cache's entry and the list's length with the switch on and off.
+
+In front (2560x1440, ticks 285-385, four rounds in turns, 2026-12-23): 208.7 frames a second with the fast calls
+(204.8 to 210.9) against 199.6 without (198.9 to 200.4), the main thread at 12.67 against 13.25 million cycles a
+frame. How many of the cache's looks hit is not counted.
 
 Looked at and left as they are: Map and Unmap each still take the critical section once for the list of open maps,
 and Unmap and its copies still add to shared counters with interlocked instructions.
@@ -2623,7 +2633,34 @@ sections against 270 ms, but 1.38 s against 1.33 s in semaphore waits, and the r
 (median 5.22 ms in both). The section with the pool's count (`SpinCount` 020007d0, the most contended in every run)
 slept on 1.0% of its entries with the spin and 48% without. That is one pair on a shared machine, not a speed
 measurement, but it gives no sign that the sleeps on sections were what the joins waited for. `--cs-spin 0` is not
-quite the build before: the counters and the look at the owner stay. **Its effect on frames in front is owed.**
+quite the build before: the counters and the look at the owner stay.
+
+In front (2560x1440, ticks 285-385, four rounds in turns, 2026-12-23): 208.7 frames a second with `--cs-spin 1`
+(204.8 to 210.9) against 206.1 with 0 (204.5 to 207.6); the main thread's cycles a frame are the same (12.67 and
+12.70 million), the time it is blocked 0.82 against 0.87 ms a frame, the process's cycles 57.2 against 59.5 million.
+A gain of about 1%, inside the spread of single runs; the default stays 1, as Windows does it.
+
+### The pool's wake-ups from a thread of the runner's (`--sem-waker`, on by default)
+
+A parallel loop's dispatcher, the main thread in the battle, releases the semaphore of each of the pool's 23 threads
+(`0x11386330`) before it starts on the loop's jobs itself, about 650 releases a frame. Each one that finds its thread
+asleep is a call into Windows, and those calls were 17.8% of the main thread's cycles in the profile of 2026-12-23
+(window in front). With `--sem-waker 1` a thread that serves several sleepers in a row (posts less than 100,000
+time-stamp ticks apart) makes the first `--sem-waker-own N` (1) itself and hands the others to the waker, a thread
+of the runner's that makes them. The count is given at once, as before; only the sleeper's wake-up comes from another
+thread. A served sleeper keeps its place until it has its post, and the host semaphore stays with the place, so a
+late post finds the right sleeper (the rule the semaphores already had for the gap between the count and the post).
+The posts wait in a ring of 4,096; a release that finds it full makes its posts itself.
+
+`check_sync.py` runs the semaphore scenarios with the default, with every wake-up through the waker
+(`--sem-waker-own 0`), the same with a ring of 2 so that releases find it full, and with `--sem-waker 0`, and one check
+of a wake-up handed over while the waker is on its way to sleep: 11 deliberate errors in the waker, each caught.
+The Pydna replay's ticks 0-387 are the original's with the default, with `--sem-waker-own 0` and with `--sem-waker 0`.
+
+In front (the same four rounds): 225.6 frames a second with the waker (224.4 to 227.5; `--sem-waker-own 0`: 223.4)
+against 208.7 without, the main thread at 11.39 against 12.67 million cycles a frame, the process at 64.3 against
+57.2 (the waker's own calls and the workers' earlier starts). The original in that session: 206.9 and 222.1, and
+209.0 and 210.2 that morning. On the campaign map, where the pool does little, 147.1 against 143.9 (one run each).
 
 ### One function as native C (`--x64-native`, on by default)
 

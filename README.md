@@ -380,8 +380,10 @@ layers.
   executes all among them, at 1.69 cycles per instruction against 9.45. In the
   game (2026-12-22) all 388 ticks of the Pydna replay are the original's, the
   menu comes after 8.7 to 9.5 s in place of 79 (the original: 8.9 to 9.7), that
-  battle runs at 186 to 199 frames a second in place of 20.8 (2026-12-23, at the
-  original's 2560x1440; the original: 209 and 210), and an AI round of
+  battle runs at 224 to 228 frames a second in place of 20.8 (2026-12-23, at the
+  original's 2560x1440; the original: 207 to 222), a new campaign's map comes
+  after 20.6 s (the original: 21.5) and shows 144 to 147 frames a second (the
+  original: 184), and an AI round of
   the campaign takes 5.8 s in place of 217, with the lifted build's checksums,
   events, log and save. It is no
   decompilation and changes none of the figures above
