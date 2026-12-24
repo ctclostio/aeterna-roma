@@ -526,6 +526,23 @@ static void commit_again(void) {
     printf("[t] committing again: %s\n", ok ? "read-write" : "FAILED");
 }
 
+/* A walk of the address space, region by region, ends above the highest address GetSystemInfo gives. */
+static void query_walk(void) {
+    lift_ctx *c = g_c;
+    const uint32_t mbi = galloc(28u, 1), si = galloc(36u, 1), err = FS_BASE + TEB_LAST_ERROR;
+    uint32_t p = 0u, n = 0u, top;
+    int ok = 1;
+    sh_GetSystemInfo(c, &si);
+    top = rd32(si + 12u);
+    wr32(err, 0u);
+    while (ok && sh_VirtualQuery(c, (uint32_t[]){p, mbi, 28u}) == 28u) {
+        ok &= rd32(mbi) == p && p + rd32(mbi + 12u) > p && ++n < 0x100000u;
+        p += rd32(mbi + 12u);
+    }
+    ok &= p == top + 1u && rd32(err) == ERROR_INVALID_PARAMETER;
+    printf("[t] a walk of the address space: %s\n", ok ? "ends" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -678,6 +695,7 @@ static int test_body(void) {
     }
     places();
     commit_again();
+    query_walk();
     file_views();
     files();
     strings();

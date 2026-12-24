@@ -1314,6 +1314,10 @@ SHIM(VirtualQuery) {
     if (a[2] < 28u) {
         return 0u;
     }
+    if (a[0] > g_vm_hi + 0xffffu) { /* above GetSystemInfo's highest address: a walk of the address space ends here */
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
     vm_query(a[0], a[1]);
     return 28u;
 }
