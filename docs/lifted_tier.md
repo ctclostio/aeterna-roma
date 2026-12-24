@@ -1562,12 +1562,11 @@ different ticks; a replay is what repeats one battle exactly.
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 
-On record: nothing. No tick log is committed, `port/lifted_live/verify_battle.json`
-does not exist, and the original's side has never been run:
-`run_original.py replay` exists, but the original has not been launched since
-its one run to the menu, because the stop note `run_original.blocked` stands.
-Two lifted runs, or one side alone, never count for the battle rung
-(`milestones.battle_check`).
+On record: `port/lifted_live/verify_battle.json`, the original's windowed run
+of the Pydna replay (`run_original.py replay`, run `20261201_212129`) against
+a lifted windowed run of it: 388 of 388 ticks identical (5,738 entries), the
+conflict phase at tick 276 on both. No tick log is committed. Two lifted runs,
+or one side alone, never count for the battle rung (`milestones.battle_check`).
 
 A campaign has no such file (`docs/gameplay_identity.md`). For a change
 meant to leave a campaign's behaviour as it was,
