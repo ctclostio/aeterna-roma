@@ -23,8 +23,7 @@ front end (the "Live gameplay record" row below). Its start-up is compared
 with the original game as far as the "Live x64 run milestones" row says, and
 it runs far slower than the original (Open work). Native-width code is
 twenty-three hand-written stand-ins, all of them on by default, last admitted
-by `scripts/lift/verify_native.py` on 2026-12-20 (their sources have changed
-since, so a new admission is owed), and the hand-reconstructed C17 of
+by `scripts/lift/verify_native.py` on 2026-12-22, and the hand-reconstructed C17 of
 `port/recovered_types/` is a set of small, test-only slices, now frozen.
 
 <a href="https://ctclostio.github.io/aeterna-roma/">
@@ -315,9 +314,11 @@ layers.
   build of eighteen, which links and inlines the lifted function (means of 3
   runs of 2026-12-21 and 12 of 2026-12-14); so its core now runs 15 of the
   calls, to two leaves, itself and passes over a probe's slots that hold
-  neither key in one loop. Both harnesses pass with it; the replay, the
-  admission of all twenty-three for the present sources, `0x112da500`'s
-  measurement and the gate are owed (progress.md, "Live runner"). Not
+  neither key in one loop. All twenty-three were admitted again on
+  2026-12-22 for these sources, the 388 ticks identical off and on;
+  `m_vfs.load_mods` then took 1.32 to 1.38 s with `0x112da500` on and 22.6
+  to 23.5 s with it off (three pairs, behind another window; progress.md,
+  "Live runner"). Not
   started: structure
   headers at original layout,
   adapters between native and lifted code, upstream x64 libcurl bound at its
