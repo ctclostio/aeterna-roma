@@ -239,11 +239,11 @@ def phase_bounds(texts: list[str]) -> list[tuple[str, int | None]]:
             if ms.isdigit():
                 lines.append((int(ms), rest.partition("\t")[2]))
     lines.sort(key=lambda x: x[0])
-    out, after = [], -1
+    out, after = [], 0  # after: the lines up to the end of the part before; two lines may share a millisecond
     for text in texts:
-        hit = next((ms for ms, line in lines if ms > after and text in line), None) if after is not None else None
-        out.append((text, hit))
-        after = hit
+        hit = next((k for k in range(after, len(lines)) if text in lines[k][1]), None)
+        out.append((text, None if hit is None else lines[hit][0]))
+        after = len(lines) if hit is None else hit + 1
     return out
 
 

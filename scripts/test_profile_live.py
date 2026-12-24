@@ -165,6 +165,11 @@ class SamplesFileTests(unittest.TestCase):
                           (110, "1", "R", 25), (120, "1", "G", 5)])
         self.assertEqual(profile_live.sample_clock()[1], 1500.0)  # 3000 ticks in 20 / 10 seconds
 
+    def test_phases_that_end_in_the_same_millisecond(self) -> None:
+        (self.out / "line_times.tsv").write_text("100\tout\tA\n100\tout\tB\n250\tout\tA again\n", encoding="utf-8", newline="\n")
+        self.assertEqual(profile_live.phase_bounds(["A", "B", "A"]), [("A", 100), ("B", 100), ("A", 250)])
+        self.assertEqual(profile_live.phase_bounds(["B", "B", "A"]), [("B", 100), ("B", None), ("A", None)])
+
     def test_look_rounds(self) -> None:
         rows = profile_live.load_samples()
         self.assertEqual(profile_live.look_rounds(rows, "1"),
