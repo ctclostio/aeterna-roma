@@ -1,10 +1,14 @@
 """Tests of the M5 raising prototype (scripts/lift/raise/): the raiser's reading of lifted statements, its flag
 liveness, the contract scan's reading of instructions, and the mutations check_raised.py puts in. The tests that lift
 a real function need the game image and are skipped without it."""
+import contextlib
+import io
 import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -170,6 +174,36 @@ class Mutations(unittest.TestCase):
         self.assertIsNone(check_raised.mutate(self.CODE, "fpguard"))
         self.assertIsNone(check_raised.mutate("void raised_1(lift_ctx *c) {\n}\n", "cond"))
 
+
+@NEEDS_CAPSTONE
+class HarnessResults(unittest.TestCase):
+    """What check_raised.py makes of harness.c's output and exit code."""
+    RANDOM = "RESULT random {e} compared=5 mismatches=0\n"
+
+    def setUp(self):
+        import check_raised  # noqa: PLC0415
+        self.cr = check_raised
+        self.entry = min(check_raised.NATIVE)
+        self.random = self.RANDOM.format(e=f"{self.entry:08x}")
+        self.assertIsNotNone(check_raised.RESULT.match(self.random))
+
+    def functional(self, code: int, text: str) -> tuple[dict, list]:
+        r = SimpleNamespace(entry=self.entry, stats={"instructions": 1, "handed_back": 0}, lifted_lines=1)
+        out = lambda exe, mode, *rest: (0, self.random, 1.0) if mode == "random" else (code, text, 1.0)  # noqa: E731
+        with mock.patch.multiple(self.cr, run=out, case_files=lambda: [Path("a.bin")]), contextlib.redirect_stdout(io.StringIO()):
+            report, failed = self.cr.functional(Path("x.exe"), [r], SimpleNamespace(cases=5, seed="1"))
+        return report[f"{self.entry:08x}"], failed
+
+    def test_recorded_calls_that_end_before_their_result_fail(self):
+        for code, text in ((5, "HANG 12\n"), (0xC0000005, ""), (124, "TIMEOUT after 900 s")):
+            row, failed = self.functional(code, text)
+            self.assertEqual(failed, [f"{self.entry:08x}"], text)
+            self.assertEqual([(x["file"], x["exit"], x["output"]) for x in row["recorded"]], [("a.bin", code, text.splitlines())])
+
+    def test_recorded_calls_of_other_functions_do_not(self):
+        for code, text in ((2, "not a cases file\n"), (0, f"RESULT recorded {self.entry:08x} cases=0 mismatches=0\n")):
+            row, failed = self.functional(code, text)
+            self.assertEqual((failed, row["recorded"]), ([], "no cases file holds a call of this function"))
 
 @NEEDS_CAPSTONE
 @unittest.skipUnless(IMAGE_PATH.exists(), "no game image in this checkout")

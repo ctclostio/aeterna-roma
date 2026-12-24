@@ -190,7 +190,9 @@ def functional(exe: Path, rs: list, args) -> tuple[dict, list]:
             for f in case_files():
                 code2, text2, secs2 = run(exe, "cases", e, f)
                 res = parse(text2).get("recorded")
-                if res and res.get("cases", 0):
+                if res is None and code2 != 2:  # ended before its RESULT line: a crash, HANG, UNCOVERED, TIMEOUT; 2: unreadable
+                    res = {"cases": None, "mismatches": None}
+                if res and res["cases"] != 0:
                     rec.append({"file": f.name, "exit": code2, "seconds": round(secs2, 1), **res,
                                 "output": [ln for ln in text2.splitlines() if not ln.startswith("RESULT")][:20]})
                     ok = ok and code2 == 0
