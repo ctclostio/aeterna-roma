@@ -67,17 +67,15 @@ def main():
             funcs = struct.unpack_from(f'<{nfun}I', data, fo) if fo else []
             names_offs = struct.unpack_from(f'<{nnames}I', data, no) if no else []
             ords = struct.unpack_from(f'<{nnames}H', data, oo) if oo else []
-            addr2name = {}
             names = []
             for i, noff in enumerate(names_offs):
                 nm = cstr(data, rva_to_off(data, noff, sections))
                 ord_idx = ords[i]
                 if ord_idx < len(funcs):
-                    addr2name[funcs[ord_idx]] = nm
-                    names.append((hex(funcs[ord_idx]), nm))
+                    names.append((funcs[ord_idx], nm))
             exports = names
             with open(out_dir / f"{path.stem}_exports.txt", 'w') as f:
-                for a, n in sorted(addr2name.items()):
+                for a, n in sorted(names):
                     f.write(f"0x{a+image_base:08x}\t{n}\n")
             print(f"  -> wrote {len(exports)} named exports")
 
