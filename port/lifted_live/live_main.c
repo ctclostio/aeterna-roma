@@ -3940,9 +3940,9 @@ SHIM(RegisterClassW) {
     cls_p = rd32(w + 36u);
     wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
     wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
-    win_set_class(wc.lpszClassName, proc);
     r = RegisterClassExW(&wc);
     LAST_ERROR();
+    if (r != 0u) win_set_class(wc.lpszClassName, proc); /* a name taken keeps its own */
     return (uint32_t)r;
 }
 
@@ -3968,9 +3968,9 @@ SHIM(RegisterClassExW) {
     wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
     wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
     wc.hIconSm = H32(HICON, rd32(w + 44u));
-    win_set_class(wc.lpszClassName, proc);
     r = RegisterClassExW(&wc);
     LAST_ERROR();
+    if (r != 0u) win_set_class(wc.lpszClassName, proc); /* a name taken keeps its own */
     return (uint32_t)r;
 }
 

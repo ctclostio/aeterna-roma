@@ -560,6 +560,26 @@ static void decommit_past(void) {
     printf("[t] decommitting past an allocation: %s\n", ok ? "refused" : "FAILED");
 }
 
+/* Registering a class name again fails and leaves the class its window procedure. */
+static void class_again(void) {
+    static const wchar_t name[] = L"x64_live_class";
+    lift_ctx *c = g_c;
+    const uint32_t w = galloc(48u, 1), cls = gdup(name, sizeof name), err = FS_BASE + TEB_LAST_ERROR;
+    int ok;
+    wr32(w + 4u, 0x11111111u); /* WNDCLASSW: the procedure, which is never called */
+    wr32(w + 36u, cls);
+    ok = sh_RegisterClassW(c, &w) != 0u && win_find_class(name) == 0x11111111u;
+    wr32(w + 4u, 0x22222222u);
+    ok &= sh_RegisterClassW(c, &w) == 0u && rd32(err) == ERROR_CLASS_ALREADY_EXISTS && win_find_class(name) == 0x11111111u;
+    memset(GP(w), 0, 48u);
+    wr32(w, 48u); /* WNDCLASSEXW */
+    wr32(w + 8u, 0x33333333u);
+    wr32(w + 40u, cls);
+    ok &= sh_RegisterClassExW(c, &w) == 0u && win_find_class(name) == 0x11111111u;
+    ok &= sh_UnregisterClassW(c, (uint32_t[]){cls, 0u}) != 0u && win_find_class(name) == 0u;
+    printf("[t] a class name registered again: %s\n", ok ? "refused" : "FAILED");
+}
+
 /* Views of a file, read into guest memory (--view-read 1) and mapped and copied (0): the same bytes, from any offset, up
  * to the file's end, zero after it, also after the guest closed its handle, whose position stays. */
 static void file_views(void) {
@@ -714,6 +734,7 @@ static int test_body(void) {
     commit_again();
     query_walk();
     decommit_past();
+    class_again();
     file_views();
     files();
     strings();
