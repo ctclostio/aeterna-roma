@@ -167,14 +167,20 @@ def write_ranges(functions) -> int:
 
 
 def atomic_functions(functions, extras) -> list:
-    """The inventory functions that need an atomic/live-only form (live_ops.py); cached in core/atomic.tsv."""
+    """The inventory functions that need an atomic/live-only form (live_ops.py); cached in core/atomic.tsv. The extra
+    functions are only looked through for LOCK-prefixed instructions without an atomic form, again whenever
+    extra_functions.tsv is newer than the cache: write_extra would lift such an instruction to its plain form."""
     path = CORE / "atomic.tsv"
-    ops_path = Path(live_ops.__file__)
-    if not path.exists() or path.stat().st_mtime < ops_path.stat().st_mtime:
-        entries, unhandled = live_ops.scan([*functions, *extras])
+    made = path.stat().st_mtime if path.exists() else None
+    whole = made is None or made < Path(live_ops.__file__).stat().st_mtime
+    if whole or live_extra.TABLE.exists() and made < live_extra.TABLE.stat().st_mtime:
+        entries, unhandled = live_ops.scan([*functions, *extras] if whole else extras)
         if unhandled:
             raise toolchain.BuildError("LOCK-prefixed instructions without an atomic form:\n" + "\n".join(unhandled[:40]))
-        _write(path, "".join(f"{entry:08x}\n" for entry in entries))
+        if whole:
+            _write(path, "".join(f"{entry:08x}\n" for entry in entries))
+        else:
+            path.touch()
     wanted = {int(line, 16) for line in path.read_text().split()}
     return [f for f in functions if f.addr in wanted]
 

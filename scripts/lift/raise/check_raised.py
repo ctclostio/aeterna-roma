@@ -161,13 +161,21 @@ def builds_running() -> list[str]:
                    if line.split(",")[0].strip('"').lower() in ("cl.exe", "link.exe")})
 
 
+def number(text: str) -> float | int | None:
+    """A RESULT line's number; None for one that is none ("-nan(ind)": bench with no case it could time)."""
+    try:
+        return float(text) if "." in text else int(text)
+    except ValueError:
+        return None
+
+
 def parse(text: str) -> dict:
     out = {}
     for line in text.splitlines():
         m = RESULT.match(line)
         if m:
             fields = dict(kv.split("=", 1) for kv in m.group(3).split())
-            out[m.group(1)] = {k: (float(v) if "." in v else int(v)) for k, v in fields.items()}
+            out[m.group(1)] = {k: number(v) for k, v in fields.items()}
     return out
 
 
@@ -190,7 +198,9 @@ def functional(exe: Path, rs: list, args) -> tuple[dict, list]:
             for f in case_files():
                 code2, text2, secs2 = run(exe, "cases", e, f)
                 res = parse(text2).get("recorded")
-                if res and res.get("cases", 0):
+                if res is None and code2 != 2:  # ended before its RESULT line: a crash, HANG, UNCOVERED, TIMEOUT; 2: unreadable
+                    res = {"cases": None, "mismatches": None}
+                if res and res["cases"] != 0:
                     rec.append({"file": f.name, "exit": code2, "seconds": round(secs2, 1), **res,
                                 "output": [ln for ln in text2.splitlines() if not ln.startswith("RESULT")][:20]})
                     ok = ok and code2 == 0
@@ -260,7 +270,7 @@ def main(argv=None) -> int:
                 continue
             code, text, secs = run(exe, "random", e, args.cases, args.seed)
             res = parse(text).get("random", {})
-            found = code != 0 or res.get("mismatches", 0) > 0
+            found = code not in (0, 2) or res.get("mismatches", 0) > 0  # 2: the harness could not run
             report["functions"][e] = {"found": found, "exit": code, **res,
                                       "first": next((ln for ln in text.splitlines() if ln.startswith(("MISMATCH", "UNCOVERED", "HANG", "TIMEOUT"))), "")}
             print(f"{e} {args.mutate}: {'found' if found else 'NOT FOUND'} (exit {code}, {res})", flush=True)

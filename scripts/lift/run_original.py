@@ -464,9 +464,10 @@ def command(exe: Path, args: tuple[str, ...] = ARGS) -> list[str]:
 
 
 def parse_reg(text: str) -> dict[str, dict[str, str]]:
-    """A reg export (its text) as key -> value name -> data as written; continuation lines joined."""
+    """A reg export (its text) as key -> value name -> data as written; continuation lines joined. A string's line
+    break is a line break in the export: its further lines stay with the value."""
     keys: dict[str, dict[str, str]] = {}
-    current = None
+    current = name = None
     pending = ""
     for raw in text.replace("\r\n", "\n").split("\n"):
         line = pending + raw.strip() if pending else raw.rstrip()
@@ -475,16 +476,18 @@ def parse_reg(text: str) -> dict[str, dict[str, str]]:
             continue
         pending = ""
         if line.startswith("[") and line.endswith("]"):
-            current = keys.setdefault(line[1:-1], {})
+            current, name = keys.setdefault(line[1:-1], {}), None
         elif current is not None and "=" in line and (line.startswith('"') or line.startswith("@")):
             if line.startswith("@"):
                 name, data = "@", line.split("=", 1)[1]
             else:
                 end = 1
-                while end < len(line) and not (line[end] == '"' and line[end - 1] != "\\"):
-                    end += 1
+                while end < len(line) and line[end] != '"':
+                    end += 2 if line[end] == "\\" else 1  # \\ and \" are one character of the name
                 name, data = line[1:end], line[end + 2:]
             current[name] = data
+        elif name is not None and line:
+            current[name] += "\n" + line
     return keys
 
 
