@@ -161,13 +161,21 @@ def builds_running() -> list[str]:
                    if line.split(",")[0].strip('"').lower() in ("cl.exe", "link.exe")})
 
 
+def number(text: str) -> float | int | None:
+    """A RESULT line's number; None for one that is none ("-nan(ind)": bench with no case it could time)."""
+    try:
+        return float(text) if "." in text else int(text)
+    except ValueError:
+        return None
+
+
 def parse(text: str) -> dict:
     out = {}
     for line in text.splitlines():
         m = RESULT.match(line)
         if m:
             fields = dict(kv.split("=", 1) for kv in m.group(3).split())
-            out[m.group(1)] = {k: (float(v) if "." in v else int(v)) for k, v in fields.items()}
+            out[m.group(1)] = {k: number(v) for k, v in fields.items()}
     return out
 
 

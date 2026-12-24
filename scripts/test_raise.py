@@ -216,6 +216,12 @@ class HarnessResults(unittest.TestCase):
                 report = json.loads(Path(d, "r.json").read_text(encoding="utf-8"))
             self.assertEqual((got, report["functions"][f"{self.entry:08x}"]["found"]), (int(not found), found), code)
 
+    def test_a_result_that_is_no_number(self):
+        for nan in ("-nan(ind)", "nan", "inf"):
+            self.assertEqual(self.cr.parse(f"RESULT bench {self.entry:08x} used=0 cycles={nan} ns=1.5\n"),
+                             {"bench": {"used": 0, "cycles": None, "ns": 1.5}})
+
+
 @NEEDS_CAPSTONE
 @unittest.skipUnless(IMAGE_PATH.exists(), "no game image in this checkout")
 class RaiseARealFunction(unittest.TestCase):
