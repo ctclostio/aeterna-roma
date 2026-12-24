@@ -232,6 +232,36 @@ void decomp_fn_10020000(int *param_1)
         )
         self.assertIn(("assign", 1, "piVar1", ("deref", ("add", ("var", "param_1"), ("const", 8)))), ir["ops"])
 
+    def test_assignment_after_case_label(self) -> None:
+        sample_c = """\
+// Entry: 0x10020000
+void decomp_fn_10020000(int *param_1)
+
+{
+  int *piVar1;
+
+  piVar1 = (int *)param_1[1];
+  switch(param_1[5]) {
+  case 1:
+    piVar1 = (int *)param_1[2];
+    break;
+  case 0x10:
+  case ':':
+    piVar1 = (int *)param_1[3];
+    break;
+  default:
+    piVar1 = (int *)param_1[4];
+  }
+  (**(code **)(*piVar1 + 4))();
+  return;
+}
+"""
+        ir = eir.extract_function_ir(sample_c, "10020000")
+        self.assertEqual(
+            [op[3] for op in ir["ops"] if op[0] == "assign" and op[2] == "piVar1"],
+            [("deref", ("add", ("var", "param_1"), ("const", off))) for off in (4, 8, 12, 16)],
+        )
+
 
 class AlignmentAndLatticeUnitTests(unittest.TestCase):
     def test_absval_join_and_external_peeling_alignment(self) -> None:

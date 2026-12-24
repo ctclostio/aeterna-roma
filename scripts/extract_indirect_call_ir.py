@@ -34,6 +34,7 @@ RE_MI_ADJUST = re.compile(
     r"^\(\s*int\s*\*\s*\)\s*\(\s*-\s*\(\s*uint\s*\)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*!=\s*0\s*\)\s*&\s*"
     r"\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*-\s*(0x[0-9a-fA-F]+|\d+)U?\s*\)?\s*\)$"
 )
+RE_LEADING_LABEL = re.compile(r"(?:case\s+(?:'(?:\\.|[^'\\])*'|[^:']+)|[A-Za-z_][A-Za-z0-9_]*)\s*:")
 RE_CONTROL_PREFIX = re.compile(r"\b(?:if|while|for|switch)\s*$")
 
 
@@ -641,9 +642,9 @@ def _split_top_level_assign(stmt: str) -> tuple[str, str] | None:
 def _strip_condition_wrapper(stmt: str) -> list[str]:
     """Extract sub-expressions from `if (...)`, `while (...)`, `else ...` or return `[stmt]`."""
     s = stmt.strip()
-    # Peel leading labels e.g. `LAB_10001234:`
-    while re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", s):
-        s = s.split(":", 1)[1].strip()
+    # Peel leading labels e.g. `LAB_10001234:`, `case 0x10:`, `case ':':`
+    while m := RE_LEADING_LABEL.match(s):
+        s = s[m.end():].strip()
     if s.startswith("else") and len(s) > 4 and s[4] in " \t\r\n":
         s = s[4:].strip()
     if not s:
