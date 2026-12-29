@@ -479,7 +479,7 @@ can replace the 638-function block once the adapters below exist. The block then
 
 **Blockers.**
 
-1. The native tier that hosts the adapters (`port/native/` in the plan; it holds three hand-written stand-ins, admitted by
+1. The native tier that hosts the adapters (`port/native/` in the plan; it holds hand-written stand-ins, admitted by
    `scripts/lift/verify_native.py`, and no structure headers or adapter generator), with an entry to
    the runner's `guest_call`. The re-entrant, per-thread `guest_call` that the write callback needs on the worker
    thread is already in the runner (section 7).

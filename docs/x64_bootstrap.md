@@ -179,8 +179,10 @@ unless:
 A generated `canonical_identity.h` is the single source for both the DLL and
 host. The load test therefore checks the built DLL against the accepted stage,
 not against a second hand-copied fingerprint literal. The accepted snapshot is
-currently 63,326 functions and 4,143 addressable data symbols with fingerprint
-`0a7281990e144bc4ed54d432c4fd59aaa98b32c7bb9711e565bae2a304c2ff70`.
+currently 81,280 functions and 2,750 addressable data symbols with fingerprint
+`f0caa97fbcb663124542c80eaebc440031e3d65708ec0630678beb77d85a884a`; the
+provenance CTests still pin the one before it (63,326 functions,
+`0a7281990e14...`; `docs/code_recovery_wave.md`, "Downstream re-baseline").
 
 ## Loader and binary policy
 

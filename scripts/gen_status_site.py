@@ -102,7 +102,7 @@ def parse_tracker(readme: str) -> list[dict]:
 def parse_open_work(readme: str) -> list[dict]:
     """`- **Label:** body` bullets of the README open-work section."""
     return [{"label": m.group(1), "html": inline_md(collapse(m.group(2)))}
-            for m in re.finditer(r"^- \*\*(.+?):\*\* (.+?)(?=\n- |\Z)",
+            for m in re.finditer(r"^- \*\*(.+?):\*\*\s+(.+?)(?=\n- |\Z)",
                                  section(readme, "Open work").strip(), re.M | re.S)]
 
 

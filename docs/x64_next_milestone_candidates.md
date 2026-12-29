@@ -1,10 +1,11 @@
 # Next x64 execution milestone: on the lifted tier
 
-Status: the next x64 milestone is on the lifted tier: M4 of the native-width
-plan (`progress.md`, "Live runner"), an admission gate `verify_native.py` that
-holds a native function bit-exact against the lifted one it replaces (not
-written yet), with a pilot measured by it, and the rung of the gameplay record
-not established, BattleCompleted (README, "Next x64 milestone"). The
+Status: the next x64 milestone is on the lifted tier: a playable lifted build,
+one session through the game's own UI (README, "Next x64 milestone"). Each part
+of that session is reached by a scripted run of its own (the gameplay record),
+not yet by one session. M4 of the native-width plan (`progress.md`, "Live
+runner"), the admission gate `verify_native.py` that holds a native function
+bit-exact against the lifted one it replaces, is done, with its pilot. The
 handwritten route this file records has no successor frozen: its caller-closure
 binder was admitted (`docs/x64_startup_100edd70_caller_closure.md`) and then
 composed with the selector and registration-data interval into the structural

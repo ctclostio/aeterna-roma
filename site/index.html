@@ -200,7 +200,7 @@ footer { font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
 
     // Scale grid: one square per 100 functions
     if (total) {
-      var cells = Math.round(total / 100), typed = Math.max(1, Math.round(c.functions / 100)), lifted = Math.floor(L.verified / 100);
+      var cells = Math.round(total / 100), typed = Math.max(1, Math.round(c.functions / 100)), lifted = L.verified >= total ? cells : Math.floor(L.verified / 100);
       var g = $('grid'), frag = document.createDocumentFragment();
       for (var i = 0; i < cells; i++) {
         var sq = document.createElement('span');

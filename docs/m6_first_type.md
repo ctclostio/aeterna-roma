@@ -167,7 +167,7 @@ that touch it, and enough bytes to show. By owner:
 
   The functions that touch them, found: `0x11563740` (allocates both), `0x115635a0` (the levels), `0x11567d10`
   (frees both: its fields `[0x27]` and `[0x29]`), `0x115c0940` (hands `+0x9c` to `0x1156d710`), `0x1156d710`
-  (counts up; native in `port/native/tile_feedback.h` and admitted, off by default), `0x11576670` (reads the counts
+  (counts up; native in `port/native/tile_feedback.h` and admitted, on by default), `0x11576670` (reads the counts
   through their addresses, doubles and zeroes them, and tells which grid an address is in by comparing it with the
   grid's bounds), and for `+0xa4`, per their canonical decompilations, `0x1159e3f0`, `0x115b17d0`, `0x115a0690` and
   `0x115855c0`, which read the level array, and `0x11554da0`, `0x11554fa0`, `0x115559d0` and `0x11555bd0`, which
