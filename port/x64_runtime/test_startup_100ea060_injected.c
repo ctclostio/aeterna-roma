@@ -126,12 +126,90 @@ static uint32_t test_peek_queue(
     return 0U;
 }
 
+/* Hand out the same handler cell twice. */
+static rome2_guest_addr32 test_allocate_duplicate_handler(
+    void *context,
+    uint32_t byte_count,
+    uint32_t allocation_class)
+{
+    rome2_test_context *ctx = (rome2_test_context *)context;
+
+    if (ctx->handler_calls == 1U) {
+        ctx->next_handler_offset = UINT32_C(0x1000);
+    }
+    return test_allocate_handler(context, byte_count, allocation_class);
+}
+
+/* Hand out the vector header itself as the first handler cell. */
+static rome2_guest_addr32 test_allocate_vector_handler(
+    void *context,
+    uint32_t byte_count,
+    uint32_t allocation_class)
+{
+    rome2_test_context *ctx = (rome2_test_context *)context;
+
+    if (ctx->handler_calls == 0U) {
+        ctx->next_handler_offset = ROME2_TEST_VECTOR_OFFSET;
+    }
+    return test_allocate_handler(context, byte_count, allocation_class);
+}
+
+/* Return grown storage on top of the first registered handler. */
+static rome2_guest_addr32 test_allocate_backing_over_handler(
+    void *context,
+    uint32_t byte_count,
+    uint32_t allocation_class)
+{
+    rome2_test_context *ctx = (rome2_test_context *)context;
+
+    if (ctx->backing_calls == 1U) {
+        ctx->next_backing_offset = UINT32_C(0x1000);
+    }
+    return test_allocate_backing(context, byte_count, allocation_class);
+}
+
 static void write_u32(uint8_t *p, uint32_t val)
 {
     p[0] = (uint8_t)val;
     p[1] = (uint8_t)(val >> 8);
     p[2] = (uint8_t)(val >> 16);
     p[3] = (uint8_t)(val >> 24);
+}
+
+static int test_expect_failure(
+    const char *label,
+    rome2_guest_addr32 receiver,
+    const rome2_guest_write_view *state_view,
+    const rome2_guest_read_view *vtable_view,
+    rome2_100ea060_effects effects,
+    rome2_test_context *context,
+    rome2_100ea060_handler_allocate_effect_fn allocate_handler,
+    rome2_100e2460_allocate_effect_fn allocate_backing,
+    rome2_100ea060_status expected_status,
+    uint32_t expected_handler_calls)
+{
+    rome2_100ea060_status status;
+
+    /* Empty vector and rewound allocators; vtables and argument stay. */
+    memset(state_view->host_base + ROME2_TEST_VECTOR_OFFSET, 0, 16U);
+    memset(context, 0, sizeof(*context));
+    context->state_bytes = state_view->host_base;
+    context->next_handler_offset = UINT32_C(0x1000);
+    context->next_backing_offset = UINT32_C(0x8000);
+    effects.allocate_handler = allocate_handler;
+    effects.router_effects.allocate = allocate_backing;
+
+    status = rome2_port_100ea060_register_handlers(
+        receiver, state_view, vtable_view, &effects);
+    if (status != expected_status ||
+        context->handler_calls != expected_handler_calls) {
+        (void)fprintf(stderr,
+            "100ea060 %s: expected status %d after %u handlers, got %d after %u\n",
+            label, (int)expected_status, expected_handler_calls,
+            (int)status, context->handler_calls);
+        return 1;
+    }
+    return 0;
 }
 
 int main(void)
@@ -234,6 +312,23 @@ int main(void)
             capacity, count);
         failed = 1;
     }
+
+    /* Allocations that would destroy a registration must not report OK */
+    failed |= test_expect_failure(
+        "duplicate handler", receiver, &state_view, &vtable_view,
+        effects, &context,
+        test_allocate_duplicate_handler, test_allocate_backing,
+        ROME2_100EA060_ALLOCATION_RESULT_INVALID, 2U);
+    failed |= test_expect_failure(
+        "handler over vector", receiver, &state_view, &vtable_view,
+        effects, &context,
+        test_allocate_vector_handler, test_allocate_backing,
+        ROME2_100EA060_ALLOCATION_RESULT_INVALID, 1U);
+    failed |= test_expect_failure(
+        "backing over handler", receiver, &state_view, &vtable_view,
+        effects, &context,
+        test_allocate_handler, test_allocate_backing_over_handler,
+        ROME2_100EA060_HANDLER_GRAPH_CORRUPTED, 2U);
 
     /* Defensive test: null effects rejection */
     status = rome2_port_100ea060_register_handlers(

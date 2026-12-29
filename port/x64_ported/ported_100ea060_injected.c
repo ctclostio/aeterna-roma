@@ -153,6 +153,61 @@ static rome2_100ea060_status rome2_100ea060_resolve_span(
     return ROME2_100EA060_OK;
 }
 
+static int rome2_100ea060_handler_aliases(
+    const rome2_guest_read_view *vtable_view,
+    const rome2_100ea060_span *handler,
+    const rome2_100ea060_span *vector,
+    const rome2_100ea060_span *argument,
+    const rome2_100ea060_span *earlier_handlers,
+    uint32_t earlier_count)
+{
+    const uint8_t *vector_bytes = (const uint8_t *)vector->host_start;
+    uint64_t backing_byte_count =
+        (uint64_t)rome2_100ea060_read_u32_le(vector_bytes + 4) * UINT64_C(4);
+    rome2_100ea060_span vtable_interval;
+    uint32_t index;
+
+    vtable_interval.guest_start = (uint64_t)vtable_view->guest_base;
+    vtable_interval.host_start = (uintptr_t)vtable_view->host_base;
+    vtable_interval.byte_count = vtable_view->byte_count;
+    vtable_interval.view_offset = 0U;
+
+    /* The backing shares the state view, so its guest span decides alone. */
+    if (rome2_100ea060_mapped_spans_alias(handler, vector) ||
+        rome2_100ea060_mapped_spans_alias(handler, argument) ||
+        rome2_100ea060_mapped_spans_alias(handler, &vtable_interval) ||
+        rome2_100ea060_spans_overlap(
+            handler->guest_start,
+            handler->byte_count,
+            (uint64_t)rome2_100ea060_read_u32_le(vector_bytes + 12),
+            backing_byte_count)) {
+        return 1;
+    }
+    for (index = 0U; index < earlier_count; ++index) {
+        if (rome2_100ea060_mapped_spans_alias(
+                handler, &earlier_handlers[index])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int rome2_100ea060_handler_graph_is_exact(
+    const rome2_100ea060_span *handlers,
+    uint32_t handler_count)
+{
+    uint32_t index;
+
+    for (index = 0U; index < handler_count; ++index) {
+        if (rome2_100ea060_read_u32_le(
+                (const uint8_t *)handlers[index].host_start) !=
+            rome2_100ea060_vtables[index]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 rome2_100ea060_status rome2_port_100ea060_register_handlers(
     rome2_guest_addr32 receiver,
     const rome2_guest_write_view *state_view,
@@ -225,6 +280,11 @@ rome2_100ea060_status rome2_port_100ea060_register_handlers(
             allocated, ROME2_PORT_100EA060_HANDLER_ALLOCATION_BYTES, &handler);
         if (status != ROME2_100EA060_OK) return status;
 
+        if (rome2_100ea060_handler_aliases(
+                vtable_view, &handler, &vector, &argument, handlers, index)) {
+            return ROME2_100EA060_ALLOCATION_RESULT_INVALID;
+        }
+
         handlers[index] = handler;
         rome2_100ea060_write_u32_le(
             (uint8_t *)handler.host_start, rome2_100ea060_vtables[index]);
@@ -239,6 +299,10 @@ rome2_100ea060_status rome2_port_100ea060_register_handlers(
             64U, /* max_peek_calls */
             &router_return);
 
+        if (!rome2_100ea060_handler_graph_is_exact(
+                handlers, index + UINT32_C(1))) {
+            return ROME2_100EA060_HANDLER_GRAPH_CORRUPTED;
+        }
         if (router_status != ROME2_100E2460_BRANCH_OK) {
             return ROME2_100EA060_ROUTER_FAILED;
         }

@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+import unittest
 from pathlib import Path
 from typing import Sequence
 
@@ -120,6 +121,14 @@ rome2_guest_read_u16_le rome2_guest32_runtime:guest32.c.obj
     extra_member = good + "\nextra rome2_guest32_runtime:unrelated.c.obj\n"
     assert any("membership is not exact" in item for item in _inspect(extra_member))
     print("probe containment gate self-test passed")
+
+
+def load_tests(
+    loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None
+) -> unittest.TestSuite:
+    """Give scripts/run_public_tests.py, which runs unittest cases, the self-test."""
+    tests.addTest(unittest.FunctionTestCase(_self_test))
+    return tests
 
 
 def _parser() -> argparse.ArgumentParser:

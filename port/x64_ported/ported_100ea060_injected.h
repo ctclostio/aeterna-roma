@@ -44,8 +44,13 @@ typedef struct rome2_100ea060_effects {
  *   0x1173f2a4, 0x1173f2cc, 0x1173f2d4
  *
  * Each is allocated via allocate_handler(context, 4, 0), initialized with its
- * vtable pointer, and pushed into the vector at receiver + 0x824 via the
- * 0x100e2460 growth router.
+ * vtable pointer, and pushed into the vector at receiver + 0x854 via the
+ * 0x100e2460 growth router, with receiver + 0x824 as the dispatch argument.
+ *
+ * As in 0x100ea4d0, a handler allocation that aliases the vector, the
+ * argument, the live backing, the vtable view, or an earlier handler returns
+ * ALLOCATION_RESULT_INVALID before the vtable store.  Router storage returned
+ * on top of a registered handler returns HANDLER_GRAPH_CORRUPTED.
  */
 rome2_100ea060_status rome2_port_100ea060_register_handlers(
     rome2_guest_addr32 receiver,

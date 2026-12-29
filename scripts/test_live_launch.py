@@ -270,7 +270,7 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn('printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\\n"', text)
         main = text[text.index("\nint main(int argc, char **argv) {"):]
         self.assertIn("g_event_stop_hit != 0", main[main.rindex("return (stopped"):])
-        self.assertIn("INP_STOP_USAGE", self.between(main, 'die("usage: live', ");"))
+        self.assertIn("INP_STOP_USAGE", self.between(main, 'die("usage: live', "INP_USAGE);"))
 
     def test_every_run_prints_frame_rates_and_thread_counts(self):
         text = self.source()
