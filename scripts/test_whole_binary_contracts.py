@@ -19,6 +19,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import build_whole_binary_contracts as bwc
+import extract_indirect_call_ir as eir
 import validate_whole_binary_contracts as vwc
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -43,6 +45,29 @@ def _edit_tsv_row(path: Path, row_index: int, mutate_fn) -> None:
         w = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t", lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
+
+
+class MemberFieldScanTests(unittest.TestCase):
+    def test_offsets_through_an_alias_use_the_alias_stride(self) -> None:
+        text = """\
+// Entry: 0x10020000
+void __thiscall decomp_fn_10020000(undefined4 *param_1)
+
+{
+  undefined4 *puVar1;
+  int iVar2;
+
+  puVar1 = param_1;
+  iVar2 = (int)param_1;
+  *(undefined1 *)(puVar1 + 3) = 0;
+  *(undefined1 *)(param_1 + 4) = 0;
+  *(undefined1 *)(iVar2 + 0x15) = 0;
+  return;
+}
+"""
+        ir = eir.extract_function_ir(text, "10020000")
+        fields, _ = bwc._extract_member_fields_from_c(text, "param_1", 4, ir["var_sizes"])
+        self.assertEqual(sorted(fields), [0xC, 0x10, 0x15])
 
 
 class PublicWholeBinaryContractTests(unittest.TestCase):

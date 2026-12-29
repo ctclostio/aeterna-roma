@@ -67,17 +67,15 @@ def main():
             funcs = struct.unpack_from(f'<{nfun}I', data, fo) if fo else []
             names_offs = struct.unpack_from(f'<{nnames}I', data, no) if no else []
             ords = struct.unpack_from(f'<{nnames}H', data, oo) if oo else []
-            addr2name = {}
             names = []
             for i, noff in enumerate(names_offs):
                 nm = cstr(data, rva_to_off(data, noff, sections))
                 ord_idx = ords[i]
                 if ord_idx < len(funcs):
-                    addr2name[funcs[ord_idx]] = nm
-                    names.append((hex(funcs[ord_idx]), nm))
+                    names.append((funcs[ord_idx], nm))
             exports = names
             with open(out_dir / f"{path.stem}_exports.txt", 'w') as f:
-                for a, n in sorted(addr2name.items()):
+                for a, n in sorted(names):
                     f.write(f"0x{a+image_base:08x}\t{n}\n")
             print(f"  -> wrote {len(exports)} named exports")
 
@@ -92,16 +90,18 @@ def main():
             dll = cstr(data, rva_to_off(data, name_rva, sections))
             thunk_rva = oft or ft
             syms = []
+            # import lookup entries are pointer-sized: the ordinal flag is their top bit
+            entry, size, by_ordinal = ('<Q', 8, 1 << 63) if is_pe32p else ('<I', 4, 1 << 31)
             to = rva_to_off(data, thunk_rva, sections)
             while to:
-                val = struct.unpack_from('<I', data, to)[0]
+                val = struct.unpack_from(entry, data, to)[0]
                 if val == 0: break
-                if val & 0x80000000:
+                if val & by_ordinal:
                     syms.append(f"ord_{val & 0xffff}")
                 else:
                     ho = rva_to_off(data, val & 0x7fffffff, sections)
                     if ho: syms.append(cstr(data, ho+2))
-                to += 4
+                to += size
             imports[dll] = syms
             o += 20
         with open(out_dir / f"{path.stem}_imports.json", 'w') as f:
