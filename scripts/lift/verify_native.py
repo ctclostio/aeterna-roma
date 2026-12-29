@@ -524,7 +524,7 @@ def cmd_admit(args) -> int:
                          "recorded": harness["original"].get("recorded", {}).get(hexa(entry))},
             "lifted": {"randomised": harness["lifted"].get("random", {}).get(hexa(entry)),
                        "recorded": harness["lifted"].get("recorded", {}).get(hexa(entry))},
-            "replay": {"on": ((identity.get("sides") or {}).get("on") or {}).get("native", {}).get(hexa(entry)),
+            "replay": {"on": (((identity.get("sides") or {}).get("on") or {}).get("native") or {}).get(hexa(entry)),
                        "recorded": (((identity.get("sides") or {}).get("off") or {}).get("capture") or {}).get(hexa(entry))}})
     for p in problems:
         print(f"    {p}")

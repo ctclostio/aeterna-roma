@@ -21,9 +21,9 @@ whether it has changes, the time of its last run's log, whether a live-run slot'
 compatibility layer Windows gives its live.exe path (run_log.compat_layer: a run there gets that layer).
 
 remove: refused while the worktree has changes (commit or discard them first: whatever force, nothing of a lane's own
-work is deleted here), while a live-run slot's holder runs from it, and while its branch has commits that --base does
-not (unless --force). Every junction and symbolic link in the worktree is then deleted on its own, without following
-it (os.rmdir of the link: the folder it points to keeps its files), and the folder each pointed to is checked to be
+work is deleted here), while a live-run slot's holder runs from it, and while its branch, or its detached HEAD, has
+commits that --base does not (unless --force). Every junction and symbolic link in the worktree is then deleted on
+its own, without following it (os.rmdir of the link: the folder it points to keeps its files), and the folder each pointed to is checked to be
 still there; the tree is searched without entering any link. Only then git worktree remove (which deletes the ignored
 generated\ folder) and git branch -D. Never rm -rf or Remove-Item -Recurse a lane: either follows the junction into
 the game install.
@@ -210,7 +210,8 @@ def slot_holders(path: Path) -> list[str]:
 
 def remove(name: str, force: bool = False, base: str = BASE, repo: Path = REPO, sandbox: Path = SANDBOX, say=print) -> None:
     path, branch = lane_path(name, sandbox), f"lane/{name}"
-    if not any(same(path, wt) for wt in worktrees(repo)):
+    here = next((b for wt, b in worktrees(repo).items() if same(path, wt)), None)
+    if here is None:
         raise LaneError(f"{path} is not a worktree of {repo}")
     found = links(path)
     dirty = changes(path, found)
@@ -219,9 +220,12 @@ def remove(name: str, force: bool = False, base: str = BASE, repo: Path = REPO, 
     held = slot_holders(path)
     if held:
         raise LaneError(f"a live run of {path} holds a slot: " + "; ".join(held))
-    ahead = int(git("rev-list", "--count", f"{base}..{branch}", cwd=repo).strip())
+    # A detached HEAD's commits (a rebase under way, say) are on no branch: they go with the worktree.
+    detached = [] if here else [git("rev-parse", "HEAD", cwd=path).strip()]
+    ahead = int(git("rev-list", "--count", branch, *detached, f"^{base}", cwd=repo).strip())
     if ahead and not force:
-        raise LaneError(f"{branch} has {ahead} commits that {base} does not: merge them, or --force to drop them")
+        raise LaneError(f"{branch}{' and the detached HEAD of its worktree have' if detached else ' has'} {ahead} commits "
+                        f"that {base} does not: merge them, or --force to drop them")
     for link in found:
         unlink(link, say)
     git("worktree", "remove", str(path), cwd=repo)

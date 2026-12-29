@@ -86,6 +86,19 @@ class MirrorTests(unittest.TestCase):
         self.assertIn("linked 1", said[0])
         self.assertIn("removed 1", said[0])
 
+    def test_a_name_that_changed_kind_is_made_again(self) -> None:
+        self.build()
+        (self.game / "Rome2.exe").unlink()  # a file that is a folder now, and a folder that is a file now
+        (self.game / "Rome2.exe").mkdir()
+        (self.game / "Rome2.exe" / "x.txt").write_bytes(b"x")
+        (self.game / "empty folder").rmdir()
+        (self.game / "empty folder").write_bytes(b"file")
+        code, said = self.build()
+        self.assertEqual(code, 0, said)
+        self.assertIn("removed 2", said[0])
+        self.assertTrue(os.path.samefile(self.game / "Rome2.exe" / "x.txt", self.mirror / "Rome2.exe" / "x.txt"))
+        self.assertTrue(os.path.samefile(self.game / "empty folder", self.mirror / "empty folder"))
+
     def test_build_never_writes_into_an_existing_file(self) -> None:
         self.build()
         (self.mirror / "Rome2.exe").unlink()

@@ -9,12 +9,15 @@ numbers are not a record of any run.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -326,6 +329,22 @@ class IdentityTest(unittest.TestCase):
         self.assertTrue(vn.identity_problems(r))
         r = identity(conditions={"same": False, "different": ["replay"], "not_recorded": []})
         self.assertTrue(vn.identity_problems(r))
+
+
+class AdmitTest(unittest.TestCase):
+    def test_a_run_with_no_report_line_is_refused(self):
+        record = identity()
+        record["sides"]["on"]["native"] = None  # run_lines: the run ended before its report
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "replay_identity.json"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            with mock.patch.multiple(vn, IDENTITY=path, ADMITTED=Path(d) / "admitted.json", LIVE_OUT=Path(d), all_sources=dict,
+                                     find_cases=lambda sha: None, built_lifting=lambda entry: {"core_lift_sha256": None, "hot_live_sha256": None},
+                                     run_harnesses=lambda n, cases: ({"original": {}, "lifted": {}}, [])), \
+                    contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(vn.main(["admit"]), 1)
+            self.assertFalse((Path(d) / "admitted.json").exists())
+        self.assertIn("admit: FAILED", text.getvalue())
 
 
 class CheckRecordTest(unittest.TestCase):

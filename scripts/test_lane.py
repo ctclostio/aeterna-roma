@@ -144,6 +144,18 @@ class LaneTest(unittest.TestCase):
         self.assertFalse(lane.branch_exists(self.repo, "lane/demo"))
         self.assert_inputs_intact()
 
+    def test_remove_keeps_a_detached_head_with_unmerged_commits_unless_forced(self):
+        path = self.create(public_inputs=False)
+        git(path, "checkout", "-q", "--detach")  # as in a rebase that stopped between two commits
+        (path / "README.md").write_text("lane work\n", encoding="utf-8", newline="\n")
+        git(path, "commit", "-q", "-am", "lane work on no branch")
+        with self.assertRaisesRegex(lane.LaneError, "detached HEAD of its worktree have 1 commits that origin/main does not"):
+            self.remove()
+        self.assertTrue(self.worktree_listed(path))
+        self.remove(force=True)
+        self.assertFalse(self.worktree_listed(path))
+        self.assert_inputs_intact()
+
     def test_remove_refuses_a_lane_whose_run_holds_a_slot(self):
         path = self.create(seed_from=None)
         info = {"pid": 1, "what": "live.exe (build_live.py --run)", "since": "2026-12-01 00:00:00", "checkout": str(path)}

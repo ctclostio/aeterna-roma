@@ -8,11 +8,14 @@ live.exe's ptrace_write prints (a test input, not a record of a run).
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -281,6 +284,35 @@ class RuleTests(unittest.TestCase):
         got = pace_trace.replay(polls, rs, first, fms)
         self.assertEqual([round(p - 0.2, 1) for p in got], [1000.0, 1080.0, 1240.0, 1320.0])
 
+    def test_a_trace_that_starts_after_from_tick(self):
+        # live.exe --probe-trace-last keeps the end of a run: the first pop is tick 283, not --from-tick's 280
+        head = ("# live.exe --probe-trace: qpc_frequency 10000000 started_qpc 0 now_qpc 0 now_filetime 0 hits 0 kept 0 "
+                "frames 0\nkind\tus\tprobe\ttid\tmain\teax\tecx\tedx\tebx\tesp\tebp\tesi\tedi\n")
+        rows = []
+        for k in range(283, 287):
+            t = (k - 280) * 100_000
+            rows += [f"P\t{t}\t100dc2de\t1\t1\t0\t0\t0\t0\t0\t{100:08x}\t0\t0",
+                     f"P\t{t + 100}\t102060de\t1\t1\t0\t{k * 100:08x}\t{(k - 1) * 100:08x}\t0\t0\t0\t0\t0",
+                     f"P\t{t + 1000}\t1030fc29\t7\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+                     f"P\t{t + 60_100}\t1030fc2e\t7\t0\t0\t0\t0\t0\t0\t0\t0\t0"]
+        # the watched run: a tick log every 40 ms up to tick 283, then every 100 ms; a Present every 10 ms
+        logs = {k: (k - 280) * 400_000 if k <= 283 else 1_200_000 + (k - 283) * 1_000_000 for k in range(280, 290)}
+        watched = mock.Mock(presents={5: [(t, t + 1000) for t in range(-100_000, 9_000_000, 100_000)]})
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.tsv"
+            path.write_text(head + "\n".join(rows) + "\n", encoding="utf-8", newline="\n")
+            with mock.patch.object(pace_trace, "read_watched", return_value=watched), \
+                    mock.patch.object(pace_trace, "tick_filetimes", return_value=logs), \
+                    contextlib.redirect_stdout(io.StringIO()) as text:
+                pace_trace.main(["rule", str(path), "--presents", "w.xml", "--presents-ticks", "ticks"])
+            with contextlib.redirect_stdout(io.StringIO()) as listed:
+                pace_trace.main(["report", str(path), "--list"])
+        # R is 60 ms; the original's ticks 283-286 are 100 ms apart, its ticks 280-283 40 ms
+        self.assertIn("the lifted R is longer than that at 0 of 3 ticks", text.getvalue())
+        self.assertIn("its own ticks 283-286:", text.getvalue())
+        table = listed.getvalue().split("end->pop\n")[1].splitlines()
+        self.assertEqual([line.split()[0] for line in table], ["284", "285", "286"])
+
     def test_bound_from_the_logs(self):
         logged = {280: 0.0, 281: 33.5, 282: 67.0, 283: 134.1}
         self.assertEqual(pace_trace.bound([83.6, 80.9, 70.0, 75.0], logged, 280),
@@ -325,6 +357,14 @@ class OriginalTests(unittest.TestCase):
                          [(0, 1000), (50_000, 1000), (100_000, 1000), (150_000, 1000)])
         self.assertEqual(got, {7: base + 30_000, 8: base + 130_000})
         self.assertEqual(w.tick_opens, [])
+
+    def test_a_tick_log_missing_between_the_ends(self):
+        watched = mock.Mock(events=8, providers={}, tick_opens=[], sync={}, presents={5: [(t, t + 1000) for t in range(0, 5_000_000, 100_000)]})
+        with mock.patch.object(pace_trace, "read_watched", return_value=watched), \
+                mock.patch.object(pace_trace, "tick_filetimes", return_value={7: 1_030_000, 8: 2_030_000, 10: 4_030_000}), \
+                contextlib.redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(pace_trace.main(["original", "t.xml", "--ticks", "ticks", "--from-tick", "7"]), 0)
+        self.assertIn("a tick log's write after its interval's Present started, ms:", text.getvalue())
 
 
 if __name__ == "__main__":

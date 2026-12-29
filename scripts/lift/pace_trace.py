@@ -184,6 +184,12 @@ def frames_of(hits: list[Hit]) -> list[Frame]:
     return out
 
 
+def tick_number(pop: Hit) -> int:
+    """The tick a pop takes: it moves N from (k-1) to k tick lengths. (Tick 0 is logged at the battle's set-up, before
+    any pop.)"""
+    return pop.r["ecx"] // max(1, pop.r["ecx"] - pop.r["edx"])
+
+
 def pct(values: list[float], q: float) -> float:
     s = sorted(values)
     return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
@@ -220,9 +226,8 @@ def report(args) -> int:
     for a, (n, what) in PROBES.items():
         k = sum(1 for h in hits if h.name == n)
         print(f"  {a:08x} {n:12s} {k:7d}  {what}")
-    # a pop moves N from (k-1) to k tick lengths: it takes tick k (tick 0 is logged at the battle's set-up, before any
-    # pop); with --ticks, check that against the tick logs' times (0x1030f9e0 writes the log after the pop)
-    tick_of = {id(p): p.r["ecx"] // max(1, p.r["ecx"] - p.r["edx"]) for p in pops}
+    # with --ticks, check the pops' tick numbers against the tick logs' times (0x1030f9e0 writes the log after the pop)
+    tick_of = {id(p): tick_number(p) for p in pops}
     lo, hi = args.from_tick, args.to_tick if args.to_tick is not None else max(tick_of.values(), default=0)
     if args.ticks:
         logged = tick_times(Path(args.ticks), head)
@@ -351,8 +356,8 @@ def report(args) -> int:
                       f"(p90 {pct(v, 0.9):.2f}, n {len(v)})")
     if args.list:
         print("\n  tick  pop_ms   gap   frames busy early  job_ms  end->pop")
-        for p, (k, x), g in zip(win[1:], enumerate(per_tick, lo + 1), gaps):
-            print(f"  {k:4d} {p.us / 1000:9.1f} {g:6.1f} {x[0]:5d} {x[1]:4d} {x[2]:5d}  "
+        for p, x, g in zip(win[1:], per_tick, gaps):
+            print(f"  {tick_of[id(p)]:4d} {p.us / 1000:9.1f} {g:6.1f} {x[0]:5d} {x[1]:4d} {x[2]:5d}  "
                   f"{'' if x[3] is None else f'{x[3]:6.1f}'}  {'' if x[4] is None else f'{x[4]:6.1f}'}")
     return 0
 
@@ -507,7 +512,7 @@ def original(args) -> int:
     print(f"    inside Present (its start to its return), ms: {spread(inside)}")
     print(f"    from a Present's return to the next Present, ms: {spread(outside)}")
     holding, at = set(), []
-    for k in range(lo, hi + 1):
+    for k in (k for k in range(lo, hi + 1) if k in tk):
         n = bisect.bisect(starts, tk[k])
         if 0 < n < len(starts):
             holding.add(n)
@@ -559,7 +564,7 @@ def rate(pops: list[float]) -> float:
 def traced_r(hits: list[Hit], lo: int, hi: int) -> tuple[list[Hit], list[float]]:
     """The pops of ticks lo-hi in a lifted trace, and for each but the last its R: the pop to the end of the model tick
     the worker started after it (the job whose start is the last before the next pop), ms."""
-    pops = [h for h in hits if h.name == "pop" and lo <= h.r["ecx"] // max(1, h.r["ecx"] - h.r["edx"]) <= hi]
+    pops = [h for h in hits if h.name == "pop" and lo <= tick_number(h) <= hi]
     open_job, span = {}, []
     for h in hits:
         if h.name == "job_tick":
@@ -624,6 +629,7 @@ def rule(args) -> int:
     import collections
     hits, _, _ = read_trace(Path(args.trace))
     pops, rs = traced_r(hits, args.from_tick, args.to_tick)
+    first = tick_number(pops[0])  # past --from-tick when the trace has no pop of it (tick 0, a trace that starts later)
     print(f"R (a pop to the end of the model tick started after it) from {args.trace}, ticks {args.from_tick}-"
           f"{args.to_tick}: {spread(rs)}; traced {rate([p.us / 1000 for p in pops]):.3f} ticks a second")
     sources = []
@@ -636,10 +642,10 @@ def rule(args) -> int:
     if args.presents:
         if not args.presents_ticks:
             raise SystemExit("--presents needs --presents-ticks (the watched run's ticks folder)")
-        polls, logged = present_polls(Path(args.presents), Path(args.presents_ticks), args.from_tick, args.pid)
-        seen = [logged[k] for k in range(args.from_tick, args.from_tick + len(rs) + 1) if k in logged]
+        polls, logged = present_polls(Path(args.presents), Path(args.presents_ticks), first, args.pid)
+        seen = [logged[k] for k in range(first, first + len(rs) + 1) if k in logged]
         sources.append((f"the Presents of {args.presents}", polls, None, args.lead, seen))
-        b = bound(rs, logged, args.from_tick)
+        b = bound(rs, logged, first)
         over = [(k, r, g) for k, r, g in b if r > g]
         print(f"the original's tick to tick (ms), the most its R can be at each tick: {spread([g for _, _, g in b])}")
         print(f"  the lifted R is longer than that at {len(over)} of {len(b)} ticks; lifted R / that: "
@@ -648,7 +654,7 @@ def rule(args) -> int:
     for name, polls, fms, leads, seen in sources:
         gaps = [b - a for a, b in zip(polls, polls[1:])]
         print(f"frames: {name}: poll to poll (ms) {spread(gaps[:int(len(rs) * TICK_MS / max(1e-9, statistics.median(gaps)))])}"
-              + (f"; its own ticks {args.from_tick}-{args.from_tick + len(seen) - 1}: {rate(seen):.3f} a second, tick to "
+              + (f"; its own ticks {first}-{first + len(seen) - 1}: {rate(seen):.3f} a second, tick to "
                  f"tick max {max(b - a for a, b in zip(seen, seen[1:])):.1f} ms" if seen else ""))
         for lead in leads:
             for s in args.r_scale:

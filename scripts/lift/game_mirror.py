@@ -151,10 +151,11 @@ def build(game: Path, mirror: Path, written: tuple[str, ...] = WRITTEN) -> tuple
     have, mirror_points = listing(mirror)
     if mirror_points:  # not removed here: a tool that deletes through a junction deletes the game's files
         return 2, [f"REFUSED: the mirror holds reparse points; remove each by its own name (os.rmdir of a junction): {mirror_points[:5]}"]
-    for rel in sorted((r for r in have if r not in files), key=len, reverse=True):
+    # What the game folder lacks, and a name that is a folder on one side and a file on the other.
+    for rel in sorted((r for r in have if r not in files or (have[r] < 0) != (files[r] < 0)), key=len, reverse=True):
         target = mirror / rel
         if have[rel] < 0:
-            shutil.rmtree(target)  # a folder the game folder lacks: holds no reparse point (listing), so nothing is followed
+            shutil.rmtree(target)  # not a folder in the game folder: holds no reparse point (listing), so nothing is followed
         elif target.exists():
             target.unlink()
         done["removed"] += 1

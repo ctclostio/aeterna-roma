@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -113,6 +114,57 @@ class CoreGuardTest(unittest.TestCase):
         code, text = self.check()
         self.assertEqual(code, 1)
         self.assertIn("core/: lifted again by the next build: no core/.lift_stamp", text)
+
+
+class AtomicCacheTest(unittest.TestCase):
+    """build_live.atomic_functions and its cache core/atomic.tsv: which functions live_ops.scan is given, and when."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.table = self.tmp / "extra_functions.tsv"
+        self.table.write_text("", encoding="ascii")
+        self.scanned, self.unhandled = [], []
+        ops_file = self.tmp / "live_ops.py"
+        ops_file.write_text("", encoding="ascii")
+        os.utime(ops_file, (0, 0))
+        for patch in (mock.patch.object(build_live, "CORE", self.tmp), mock.patch.object(build_live.live_extra, "TABLE", self.table),
+                      mock.patch.object(build_live.live_ops, "__file__", str(ops_file)),
+                      mock.patch.object(build_live.live_ops, "scan", self.scan)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.functions = [Function(a, f"f_{a:08x}", ((a, a + 16),), "0" * 64, 0, False) for a in (0x10001000, 0x10002000)]
+        self.extras = [Function(0x10003000, "extra_10003000", ((0x10003000, 0x10003010),), "0" * 64, 0, False)]
+
+    def scan(self, functions):
+        self.scanned.append([f.addr for f in functions])
+        return [f.addr for f in functions if f.addr != 0x10001000], [u for u in self.unhandled if int(u[:8], 16) in self.scanned[-1]]
+
+    def atomic(self) -> list[int]:
+        return [f.addr for f in self.build_live.atomic_functions(self.functions, self.extras)]
+
+    def test_the_cache_spares_the_inventory_scan(self):
+        self.assertEqual(self.atomic(), [0x10002000])
+        self.assertEqual(self.atomic(), [0x10002000])
+        self.assertEqual(self.scanned, [[0x10001000, 0x10002000, 0x10003000]])
+
+    def test_extras_added_since_the_cache_are_scanned(self):
+        self.atomic()
+        self.extras.append(Function(0x10004000, "extra_10004000", ((0x10004000, 0x10004010),), "0" * 64, 0, False))
+        now = self.table.stat().st_mtime
+        os.utime(self.tmp / "atomic.tsv", (now - 60, now - 60))  # the table was written after the cache
+        self.unhandled = ["10004000 lock add dword ptr [eax], ecx"]
+        for _ in range(2):  # and again by the next build, not only by the first
+            with self.assertRaisesRegex(self.build_live.toolchain.BuildError, "without an atomic form:\n10004000 lock add"):
+                self.atomic()
+        self.unhandled = []
+        self.assertEqual([self.atomic(), self.atomic()], [[0x10002000]] * 2)  # the second from the cache
+        self.assertEqual(self.scanned[1:], [[0x10003000, 0x10004000]] * 3)
 
 
 if __name__ == "__main__":
